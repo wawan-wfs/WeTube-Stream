@@ -844,11 +844,86 @@ pub fn channel_search(channel_id: &str, query: &str) -> Result<Page> {
     Ok(collect_items(&r))
 }
 
-pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
-    let r = browse(&format!("VL{playlist_id}"), None)?;
+fn extract_mix_seed_video_id(playlist_id: &str) -> Option<&str> {
+    let rest = playlist_id
+        .strip_prefix("RDAMVM")
+        .or_else(|| playlist_id.strip_prefix("RD"))?;
+    (rest.len() == 11 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(rest)
+}
+
+fn parse_watch_next_playlist_panel(playlist_id: &str, r: &Value) -> Option<PlaylistPage> {
+    let panel = r.pointer("/contents/twoColumnWatchNextResults/playlist/playlist")?;
+    let page = collect_items(panel);
+    let videos: Vec<VideoItem> = page
+        .items
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Video(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    if videos.is_empty() {
+        return None;
+    }
+    let title = s(panel, "/title")
+        .or_else(|| opt_text(panel.get("titleText")))
+        .unwrap_or_else(|| playlist_id.to_string());
+    let channel_name = opt_text(panel.get("ownerName"))
+        .or_else(|| opt_text(panel.get("shortBylineText")));
+    let video_count_text = opt_text(panel.get("totalVideosText"))
+        .or_else(|| Some(format!("{} videos", videos.len())));
+    let info = PlaylistItem {
+        id: playlist_id.to_string(),
+        title,
+        thumbnail: videos.first().map(|v| v.thumbnail.clone()),
+        channel_name,
+        channel_id: None,
+        video_count_text,
+        first_video_id: videos.first().map(|v| v.id.clone()),
+    };
+    Some(PlaylistPage {
+        info,
+        description: None,
+        videos,
+        continuation: page.continuation,
+    })
+}
+
+fn playlist_via_next(playlist_id: &str) -> Result<PlaylistPage> {
+    let seed = extract_mix_seed_video_id(playlist_id);
+    let mut body = json!({
+        "playlistId": playlist_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    });
+    if let Some(vid) = seed {
+        body["videoId"] = json!(vid);
+    }
+    let r = call("next", body)?;
+    if let Some(page) = parse_watch_next_playlist_panel(playlist_id, &r) {
+        return Ok(page);
+    }
+    if seed.is_some() {
+        let r2 = call(
+            "next",
+            json!({
+                "playlistId": playlist_id,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            }),
+        )?;
+        if let Some(page) = parse_watch_next_playlist_panel(playlist_id, &r2) {
+            return Ok(page);
+        }
+    }
+    Err(anyhow!("Playlist has no playable items"))
+}
+
+fn playlist_via_browse(clean_id: &str) -> Result<PlaylistPage> {
+    let r = browse(&format!("VL{clean_id}"), None)?;
     let content = r.get("contents").cloned().unwrap_or(Value::Null);
     let page = collect_items(&content);
-    let mut info = PlaylistItem { id: playlist_id.to_string(), ..Default::default() };
+    let mut info = PlaylistItem { id: clean_id.to_string(), ..Default::default() };
     if let Some(md) = r.pointer("/metadata/playlistMetadataRenderer") {
         info.title = s(md, "/title").unwrap_or_default();
     }
@@ -890,6 +965,25 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
     info.thumbnail = videos.first().map(|v| v.thumbnail.clone());
     info.first_video_id = videos.first().map(|v| v.id.clone());
     Ok(PlaylistPage { info, description, videos, continuation: page.continuation })
+}
+
+pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
+    let trimmed = playlist_id.trim();
+    let clean_id = trimmed.strip_prefix("VL").unwrap_or(trimmed);
+    if clean_id.is_empty() {
+        return Err(anyhow!("Empty playlist ID"));
+    }
+    if clean_id.starts_with("RD") {
+        if let Ok(page) = playlist_via_next(clean_id) {
+            return Ok(page);
+        }
+        return playlist_via_browse(clean_id);
+    }
+    match playlist_via_browse(clean_id) {
+        Ok(page) if !page.videos.is_empty() => Ok(page),
+        Ok(page) => Ok(playlist_via_next(clean_id).unwrap_or(page)),
+        Err(e) => playlist_via_next(clean_id).map_err(|_| e),
+    }
 }
 
 // ───────────────────────── watch / next ─────────────────────────
@@ -1037,7 +1131,7 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
             }
         }
         // macro markers may include "key moments" duplicates; keep unique sorted
-        chapters.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+        chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
         chapters.dedup_by(|a, b| a.start == b.start);
     }
     if chapters.is_empty() {
@@ -1475,6 +1569,61 @@ pub fn live_chat(token: &str) -> Result<ChatBatch> {
 
 #[cfg(test)]
 mod heatmap_tests {
+    use super::*;
+
+    #[test]
+    fn extract_mix_seed_video_id_parses_rd_and_rdamvm() {
+        assert_eq!(extract_mix_seed_video_id("RDayZJzbSyPm8"), Some("ayZJzbSyPm8"));
+        assert_eq!(extract_mix_seed_video_id("RDAMVMdQw4w9WgXcQ"), Some("dQw4w9WgXcQ"));
+        assert_eq!(extract_mix_seed_video_id("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs"), None);
+        assert_eq!(extract_mix_seed_video_id("PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i"), None);
+    }
+
+    #[test]
+    fn parse_watch_next_playlist_panel_extracts_mix_videos_without_secondary_results() {
+        let sample = json!({
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "playlist": {
+                        "playlist": {
+                            "title": "Mix - Test Mix",
+                            "ownerName": { "simpleText": "YouTube" },
+                            "totalVideosText": { "simpleText": "25+ videos" },
+                            "contents": [
+                                {
+                                    "playlistPanelVideoRenderer": {
+                                        "videoId": "ayZJzbSyPm8",
+                                        "title": { "simpleText": "Track One" },
+                                        "shortBylineText": { "runs": [{ "text": "Artist A" }] },
+                                        "lengthText": { "simpleText": "4:12" }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "secondaryResults": {
+                        "secondaryResults": {
+                            "results": [
+                                {
+                                    "compactVideoRenderer": {
+                                        "videoId": "shouldNotMixIn",
+                                        "title": { "simpleText": "Related Item" }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let page = parse_watch_next_playlist_panel("RDayZJzbSyPm8", &sample).expect("parsed mix");
+        assert_eq!(page.info.title, "Mix - Test Mix");
+        assert_eq!(page.info.channel_name.as_deref(), Some("YouTube"));
+        assert_eq!(page.info.video_count_text.as_deref(), Some("25+ videos"));
+        assert_eq!(page.videos.len(), 1);
+        assert_eq!(page.videos[0].id, "ayZJzbSyPm8");
+    }
+
     #[test]
     #[ignore]
     fn live_heatmap() {

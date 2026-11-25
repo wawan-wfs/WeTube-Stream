@@ -190,9 +190,11 @@ fn parse_xml(s: &str) -> Node {
             // close up to the matching element (tolerates stray tags)
             if stack.iter().skip(1).any(|n| n.name == name) {
                 while stack.len() > 1 {
-                    let n = stack.pop().unwrap();
+                    let Some(n) = stack.pop() else { break };
                     let done = n.name == name;
-                    stack.last_mut().unwrap().children.push(n);
+                    if let Some(parent) = stack.last_mut() {
+                        parent.children.push(n);
+                    }
                     if done {
                         break;
                     }
@@ -216,14 +218,18 @@ fn parse_xml(s: &str) -> Node {
             a = &v[close + 2..];
         }
         if self_closing {
-            stack.last_mut().unwrap().children.push(node);
+            if let Some(parent) = stack.last_mut() {
+                parent.children.push(node);
+            }
         } else {
             stack.push(node);
         }
     }
     while stack.len() > 1 {
-        let n = stack.pop().unwrap();
-        stack.last_mut().unwrap().children.push(n);
+        let Some(n) = stack.pop() else { break };
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(n);
+        }
     }
     stack.pop().unwrap_or_default()
 }

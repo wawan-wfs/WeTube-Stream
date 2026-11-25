@@ -79,7 +79,7 @@ pub fn sponsor_segments(video_id: &str, server: &str, categories: &[String]) -> 
             });
         }
     }
-    out.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok(out)
 }
 
@@ -159,6 +159,7 @@ pub fn dearrow_thumbnail_url(video_id: &str, time: f64) -> String {
 // ───────────────────────── Return YouTube Dislike ─────────────────────────
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct Votes {
     pub likes: u64,
     pub dislikes: u64,
