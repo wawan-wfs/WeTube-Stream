@@ -10,6 +10,32 @@ use std::process::Command;
 const VR_VERSION: &str = "1.65.10";
 const VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
+const ANDROID_SDK_VERSION: &str = "20.10.38";
+const ANDROID_SDK_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip";
+
+static VISITOR_DATA: parking_lot::Mutex<Option<(String, std::time::Instant)>> = parking_lot::Mutex::new(None);
+static IOS_VISITOR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+pub fn reset_visitor_data() {
+    *VISITOR_DATA.lock() = None;
+    IOS_VISITOR.lock().clear();
+}
+
+fn is_bot_or_login_err(err: &anyhow::Error) -> bool {
+    let msg = err.to_string().to_lowercase();
+    msg.contains("bot") || msg.contains("sign in") || msg.contains("login_required") || msg.contains("confirm")
+}
+
+/// yt-dlp extractor arguments for the iOS client, including the formats yt-dlp
+/// would otherwise hold back for lack of a PO token.
+pub const YTDLP_IOS: &str = "youtube:player_client=ios;formats=missing_pot";
+
+/// Whether a failed yt-dlp run is worth retrying through the iOS client.
+pub fn retry_with_ios(err: &str) -> bool {
+    let e = err.to_lowercase();
+    !e.contains("cancelled") && (e.contains("not available") || e.contains("unavailable") || e.contains("requested format") || e.contains("reloaded"))
+}
+
 /// Resolves playable streams for a video (cached for a few hours).
 ///
 /// YouTube now cuts anonymous Innertube stream URLs off after ~1 MB unless the
@@ -57,14 +83,21 @@ pub fn prefetch_on_hover(video_id: &str) {
 
 fn resolve(video_id: &str) -> Result<StreamInfo> {
     let mode = crate::store::settings_snapshot().stream_backend.clone();
+    let has_playable = |i: &StreamInfo| !i.video.is_empty() || !i.muxed.is_empty() || i.hls_url.is_some();
     match mode.as_str() {
-        "ytdlp" => ytdlp_streams(video_id),
-        // a chosen client first, the other built-in one if it fails
+        "ytdlp" if !cfg!(target_os = "android") => ytdlp_streams(video_id),
+        // a chosen client first, the other built-in ones if it fails
         "visionos" | "innertube" => visionos(video_id)
             .or_else(|e| ios(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
-            .or_else(|e| android_vr(video_id).map_err(|e2| anyhow!("{e}\n{e2}"))),
+            .or_else(|e| {
+                android_vr(video_id)
+                    .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+                    .map_err(|e2| anyhow!("{e}\n{e2}"))
+            })
+            .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\n{e2}"))),
         "android_vr" => android_vr(video_id)
-            .and_then(|i| if i.video.is_empty() && i.hls_url.is_none() { Err(anyhow!("Android VR returned no playable formats")) } else { Ok(i) })
+            .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+            .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
             .or_else(|e| visionos(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
             .or_else(|e| ios(video_id).map_err(|e2| anyhow!("{e}\n{e2}"))),
         _ => {
@@ -88,6 +121,12 @@ fn resolve(video_id: &str) -> Result<StreamInfo> {
                 Ok(info) => return Ok(info),
                 Err(e) => anyhow!("{vision_err}\n{e}"),
             };
+            if cfg!(target_os = "android") {
+                return android_vr(video_id)
+                    .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+                    .map_err(|e| anyhow!("{vision_err}\nAndroid VR: {e}"))
+                    .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\nAndroid: {e2}")));
+            }
             let id = video_id.to_string();
             let vr = std::thread::spawn(move || android_vr(&id));
             let yd = ytdlp_streams(video_id);
@@ -104,9 +143,9 @@ fn resolve(video_id: &str) -> Result<StreamInfo> {
                 }
                 (Ok(y), Err(_)) => Ok(y),
                 // without yt-dlp, Innertube formats are the best we have
-                (Err(_), Ok(v)) if !v.video.is_empty() || v.hls_url.is_some() => Ok(v),
-                (Err(e1), Ok(_)) => Err(anyhow!("{vision_err}\nyt-dlp: {e1}")),
-                (Err(e1), Err(e2)) => Err(anyhow!("{vision_err}\nyt-dlp: {e1}\nInnertube: {e2}")),
+                (Err(_), Ok(v)) if has_playable(&v) => Ok(v),
+                (Err(e1), Ok(_)) => android_sdk(video_id).map_err(|e3| anyhow!("{vision_err}\nyt-dlp: {e1}\nAndroid: {e3}")),
+                (Err(e1), Err(e2)) => android_sdk(video_id).map_err(|e3| anyhow!("{vision_err}\nyt-dlp: {e1}\nInnertube: {e2}\nAndroid: {e3}")),
             }
         }
     }
@@ -143,6 +182,7 @@ pub fn clear_cache() {
 
 pub fn invalidate(id: &str) {
     cache().lock().remove(id);
+    reset_visitor_data();
 }
 
 fn inflight_lock(id: &str) -> std::sync::Arc<parking_lot::Mutex<()>> {
@@ -158,17 +198,15 @@ fn inflight_lock(id: &str) -> std::sync::Arc<parking_lot::Mutex<()>> {
 /// Anonymous visitor id. Player requests carrying one are far less likely to be
 /// answered with "Sign in to confirm you're not a bot". Cached for the session.
 pub fn visitor_data() -> Option<String> {
-    use parking_lot::Mutex;
-    static VD: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
-    if let Some((v, t)) = VD.lock().clone() {
-        if t.elapsed() < std::time::Duration::from_secs(6 * 3600) {
-            return Some(v);
-        }
+    if let Some((v, t)) = VISITOR_DATA.lock().clone()
+        && t.elapsed() < std::time::Duration::from_secs(6 * 3600)
+    {
+        return Some(v);
     }
     let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": crate::api::innertube::WEB_VERSION, "hl": "en", "gl": "US" } } });
     let r = http::post_json("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false", &body, &[]).ok()?;
     let v = r.pointer("/responseContext/visitorData")?.as_str()?.to_string();
-    *VD.lock() = Some((v.clone(), std::time::Instant::now()));
+    *VISITOR_DATA.lock() = Some((v.clone(), std::time::Instant::now()));
     Some(v)
 }
 
@@ -236,8 +274,6 @@ fn ios(video_id: &str) -> Result<StreamInfo> {
 /// The visitor id that last got the iOS client an HLS manifest. YouTube puts
 /// some visitors in a SABR-only experiment that leaves the manifest out, so a
 /// visitor that works is kept.
-static IOS_VISITOR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
-
 fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
     let s = crate::store::settings_snapshot();
     let label = c.label;
@@ -274,29 +310,48 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
     };
     let has_hls = |r: &Value| r.pointer("/streamingData/hlsManifestUrl").is_some();
     let r = if c.visitor {
-        call(&visitor_data().unwrap_or_default())?
+        match call(&visitor_data().unwrap_or_default()) {
+            Ok(res) => res,
+            Err(e) if is_bot_or_login_err(&e) => {
+                reset_visitor_data();
+                match call("") {
+                    Ok(res) => res,
+                    Err(e2) if is_bot_or_login_err(&e2) => call(&visitor_data().unwrap_or_default())?,
+                    Err(e2) => return Err(e2),
+                }
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         // the kept visitor first, then fresh ones (each new request is a new visitor)
-        let mut last = None;
-        for attempt in 0..5 {
+        let mut last: Option<Result<Value>> = None;
+        for attempt in 0..4 {
             let kept = IOS_VISITOR.lock().clone();
             let vd = if attempt % 2 == 0 { kept.clone() } else { String::new() };
-            let r = call(&vd)?;
-            if has_hls(&r) {
-                if vd.is_empty() {
-                    if let Some(v) = r.pointer("/responseContext/visitorData").and_then(Value::as_str) {
+            match call(&vd) {
+                Ok(r) if has_hls(&r) => {
+                    if vd.is_empty()
+                        && let Some(v) = r.pointer("/responseContext/visitorData").and_then(Value::as_str)
+                    {
                         *IOS_VISITOR.lock() = v.to_string();
                     }
+                    last = Some(Ok(r));
+                    break;
                 }
-                last = Some(r);
-                break;
+                Ok(r) => {
+                    if !kept.is_empty() && vd == kept && attempt >= 2 {
+                        IOS_VISITOR.lock().clear();
+                    }
+                    last = Some(Ok(r));
+                }
+                Err(e) if is_bot_or_login_err(&e) => {
+                    IOS_VISITOR.lock().clear();
+                    last = Some(Err(e));
+                }
+                Err(e) => return Err(e),
             }
-            if !kept.is_empty() && vd == kept && attempt >= 2 {
-                IOS_VISITOR.lock().clear();
-            }
-            last = Some(r);
         }
-        last.ok_or_else(|| anyhow!("{label}: no response"))?
+        last.unwrap_or_else(|| Err(anyhow!("{label}: no response")))?
     };
     let mut info = parse_player(&r);
     let hls = info.hls_url.clone().ok_or_else(|| anyhow!("{label}: no HLS manifest"))?;
@@ -411,33 +466,80 @@ pub fn hls_audio_choice(info: &StreamInfo, picked: Option<&str>) -> Option<Strin
 
 fn android_vr(video_id: &str) -> Result<StreamInfo> {
     let s = crate::store::settings_snapshot();
+    let call = |vd: &str| -> Result<StreamInfo> {
+        let mut client = json!({
+            "clientName": "ANDROID_VR", "clientVersion": VR_VERSION,
+            "deviceMake": "Oculus", "deviceModel": "Quest 3",
+            "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
+            "hl": s.language, "gl": s.region
+        });
+        let mut headers = vec![
+            ("User-Agent", VR_UA),
+            ("X-YouTube-Client-Name", "28"),
+            ("X-YouTube-Client-Version", VR_VERSION),
+        ];
+        if !vd.is_empty() {
+            client["visitorData"] = json!(vd);
+            headers.push(("X-Goog-Visitor-Id", vd));
+        }
+        let body = json!({
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+            "context": { "client": client }
+        });
+        let r = http::post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body, &headers)?;
+        let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
+        if status != "OK" {
+            let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
+            return Err(anyhow!("{reason}"));
+        }
+        let mut info = parse_player(&r);
+        info.source = "innertube";
+        Ok(info)
+    };
     let vd = visitor_data().unwrap_or_default();
+    match call(&vd) {
+        Ok(info) => Ok(info),
+        Err(e) if is_bot_or_login_err(&e) => {
+            reset_visitor_data();
+            call("")
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn android_sdk(video_id: &str) -> Result<StreamInfo> {
+    let s = crate::store::settings_snapshot();
     let body = json!({
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
         "context": { "client": {
-            "clientName": "ANDROID_VR", "clientVersion": VR_VERSION,
-            "deviceMake": "Oculus", "deviceModel": "Quest 3",
-            "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
-            "hl": s.language, "gl": s.region, "visitorData": vd
+            "clientName": "ANDROID", "clientVersion": ANDROID_SDK_VERSION,
+            "androidSdkVersion": 35, "osName": "Android", "osVersion": "15",
+            "hl": s.language, "gl": s.region
         }}
     });
     let r = http::post_json(
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
         &body,
-        &[("User-Agent", VR_UA), ("X-YouTube-Client-Name", "28"), ("X-YouTube-Client-Version", VR_VERSION), ("X-Goog-Visitor-Id", &vd)],
+        &[
+            ("User-Agent", ANDROID_SDK_UA),
+            ("X-YouTube-Client-Name", "3"),
+            ("X-YouTube-Client-Version", ANDROID_SDK_VERSION),
+        ],
     )?;
     let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
     if status != "OK" {
-        let reason = r
-            .pointer("/playabilityStatus/reason")
-            .and_then(Value::as_str)
-            .unwrap_or(status);
+        let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
         return Err(anyhow!("{reason}"));
     }
     let mut info = parse_player(&r);
-    info.source = "innertube";
+    if info.video.is_empty() && info.muxed.is_empty() && info.hls_url.is_none() {
+        return Err(anyhow!("Android client returned no playable formats"));
+    }
+    info.source = "android";
     Ok(info)
 }
 
@@ -632,10 +734,10 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
     cmd.arg(format!("https://www.youtube.com/watch?v={video_id}"));
     hide_window(&mut cmd);
     let mut out = cmd.output()?;
-    if !out.status.success() && crate::downloads::retry_with_ios(&String::from_utf8_lossy(&out.stderr)) {
+    if !out.status.success() && retry_with_ios(&String::from_utf8_lossy(&out.stderr)) {
         // videos made for kids: yt-dlp's default clients refuse them, its iOS client doesn't
         let mut retry = Command::new(ytdlp_path().unwrap_or_default());
-        retry.args(cmd.get_args()).arg("--extractor-args").arg(crate::downloads::YTDLP_IOS);
+        retry.args(cmd.get_args()).arg("--extractor-args").arg(YTDLP_IOS);
         hide_window(&mut retry);
         if let Ok(o) = retry.output() {
             if o.status.success() {
@@ -797,7 +899,7 @@ pub fn pick_formats<'a>(
 pub fn mpv_source(video: Option<&StreamFormat>, audio: Option<&StreamFormat>, duration: u64) -> Option<String> {
     let _ = duration;
     let edl_part = |u: &str| format!("%{}%{}", u.len(), u);
-    let local = |f: &StreamFormat| crate::player::proxy::local_url(&f.url, f.content_length, &f.mime);
+    let local = |f: &StreamFormat| crate::proxy::local_url(&f.url, f.content_length, &f.mime);
     match (video, audio) {
         (Some(v), Some(a)) => Some(format!(
             "edl://!no_clip;!no_chapters;{};!new_stream;!no_clip;!no_chapters;{}",
