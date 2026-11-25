@@ -97,6 +97,7 @@ pub struct WatchInfo {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct WatchPlaylist {
     pub id: String,
     pub title: String,
@@ -134,6 +135,7 @@ pub struct CommentPage {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct ChannelTab {
     pub title: String,
     pub params: Option<String>,
@@ -157,6 +159,7 @@ pub struct PlaylistPage {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct StreamFormat {
     pub itag: u32,
     pub url: String,
@@ -215,6 +218,7 @@ impl Storyboard {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct StreamInfo {
     pub id: String,
     pub title: String,
