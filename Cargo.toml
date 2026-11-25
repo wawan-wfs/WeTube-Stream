@@ -1,11 +1,16 @@
+[workspace]
+members = [".", "crates/wetube-core", "crates/wetube-android-ffi"]
+
 [package]
-name = "streamtube"
+name = "wetube-stream"
 version = "0.7.2-alpha"
 edition = "2024"
-description = "A YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
+authors = ["WFS Project"]
+description = "WeTube Stream by WFS Project: a YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
 license = "MIT"
 
 [dependencies]
+wetube-core = { path = "crates/wetube-core" }
 gpui-kit = "0.10"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
