@@ -1,0 +1,1698 @@
+//! Pure-Rust JSON service layer for WeTube Stream Android (unit-testable on host).
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use wetube_core::api::{innertube, services, streams, transcript, types::*};
+use wetube_core::{feed, i18n, import, locale, proxy, recommend, store};
+
+pub fn ok_json<T: Serialize>(data: T) -> String {
+    json!({ "ok": true, "data": data }).to_string()
+}
+
+pub fn err_json(msg: impl Into<String>) -> String {
+    json!({ "ok": false, "error": msg.into() }).to_string()
+}
+
+pub const MOBILE_I18N_KEYS: &[&str] = &[
+    "nav.home",
+    "nav.shorts",
+    "nav.subscriptions",
+    "nav.downloads",
+    "nav.you",
+    "nav.history",
+    "nav.playlists",
+    "nav.watch_later",
+    "nav.favorites",
+    "nav.settings",
+    "nav.watch",
+    "nav.channel",
+    "topbar.search_placeholder",
+    "topbar.incognito",
+    "topbar.incognito_on",
+    "topbar.incognito_off",
+    "set.ui_lang",
+    "set.ui_lang_desc",
+    "set.theme",
+    "set.accent",
+    "set.region",
+    "set.content_lang",
+    "theme.dark",
+    "theme.light",
+    "theme.system",
+    "theme.oled",
+    "theme.high_contrast",
+    "home.all",
+    "home.for_you",
+    "home.popular",
+    "home.continue_watching",
+    "watch.share",
+    "watch.save",
+    "watch.chapters",
+    "watch.notes",
+    "watch.add",
+    "cards.download",
+    "shorts.comments",
+    "shorts.share",
+    "shorts.full_watch",
+    "subs.refresh",
+    "subs.all",
+    "chan.subscribe",
+    "chan.subscribed",
+    "hist.insights",
+    "hist.videos",
+    "hist.watch_time",
+    "hist.completed",
+    "hist.streak",
+    "lib.new_playlist",
+    "lib.notes_section",
+    "player.quality",
+    "player.quality_auto",
+    "player.quality_auto_desc",
+    "player.speed",
+    "player.captions",
+    "player.audio_only",
+    "player.ambient",
+    "player.stats",
+    "privacy.incognito",
+    "sec.general",
+    "sec.player",
+    "sec.downloads",
+    "sec.sponsorblock",
+    "sec.privacy",
+    "sec.about",
+    "common.cancel",
+    "common.retry",
+    "common.load_more",
+    "common.view_all",
+    "common.clear",
+    "common.delete",
+    "common.ok",
+    "common.off",
+    "common.more",
+    "mobile.videos",
+    "mobile.live",
+    "mobile.tap_to_view",
+    "mobile.autoplay_next",
+    "mobile.downloaded",
+    "mobile.downloading",
+    "mobile.offline_ready",
+    "mobile.no_downloads",
+    "mobile.no_downloads_hint",
+    "mobile.go_to_channel",
+    "mobile.delete_download_confirm",
+    "mobile.local_profile",
+    "mobile.no_history",
+    "mobile.no_subs_hint",
+    "mobile.no_uploads_hint",
+    "mobile.bg_play",
+    "mobile.ipv4_only",
+    "mobile.sb_autoskip",
+    "mobile.dearrow_titles",
+    "mobile.ryd_toggle",
+    "mobile.save_history",
+    "mobile.queue",
+    "mobile.play_next",
+    "mobile.add_to_queue",
+    "mobile.queue_empty",
+    "mobile.clear_queue",
+    "mobile.sleep_timer",
+    "mobile.sleep_end_of_video",
+    "mobile.sleep_minutes",
+    "mobile.lock_screen",
+    "mobile.tap_to_unlock",
+    "mobile.screen_locked",
+    "mobile.audio_fx",
+    "mobile.stable_volume",
+    "mobile.audio_boost",
+    "mobile.eq_preset",
+    "mobile.ambient_mode",
+    "mobile.jump_ahead",
+    "mobile.stats_for_nerds",
+    "mobile.transcript",
+    "mobile.search_transcript",
+    "mobile.no_transcript",
+    "mobile.live_chat",
+    "mobile.jump_to_live",
+    "mobile.replies",
+    "mobile.sort_top",
+    "mobile.sort_newest",
+    "mobile.search_filters",
+    "mobile.voice_search",
+    "mobile.filter_all",
+    "mobile.filter_today",
+    "mobile.filter_week",
+    "mobile.filter_month",
+    "mobile.filter_short",
+    "mobile.filter_medium",
+    "mobile.filter_long",
+    "mobile.sort_relevance",
+    "mobile.sort_date",
+    "mobile.sort_views",
+    "mobile.play_all",
+    "mobile.shuffle",
+    "mobile.download_all",
+    "mobile.save_playlist",
+    "mobile.saved_playlists",
+    "mobile.rename_playlist",
+    "mobile.delete_playlist",
+    "mobile.search_channel",
+    "mobile.unwatched",
+    "mobile.channel_groups",
+    "mobile.block_channel",
+    "mobile.blocked_channels",
+    "mobile.blocked_keywords",
+    "mobile.hide_shorts",
+    "mobile.content_filters",
+    "mobile.wifi_only_downloads",
+    "mobile.smart_downloads",
+    "mobile.smart_downloads_limit",
+    "mobile.run_smart_downloads",
+    "mobile.backup_restore",
+    "mobile.export_backup",
+    "mobile.import_backup",
+    "mobile.trim_history_30d",
+    "mobile.optimize_db",
+    "mobile.db_size",
+    "mobile.zoom_fill",
+    "mobile.zoom_fit",
+    "mobile.brightness",
+    "mobile.volume",
+    "mobile.music_gallery",
+    "mobile.music_gallery_desc",
+    "mobile.grid_view",
+    "mobile.list_view",
+    "mobile.songs",
+    "mobile.albums",
+    "mobile.artists",
+    "mobile.folders",
+    "mobile.grant_audio_permission",
+    "mobile.no_music_found",
+    "mobile.cast_remote",
+    "mobile.cast_connect",
+    "mobile.cast_connected",
+    "mobile.cast_scanning",
+    "mobile.cast_manual_ip",
+    "mobile.cast_pin",
+    "mobile.cast_play_on_desktop",
+    "mobile.cast_queue_on_desktop",
+    "mobile.cast_disconnect",
+    "mobile.desktop_search",
+    "mobile.resume_playback",
+    "mobile.check_updates",
+    "mobile.auto_check_updates",
+    "mobile.up_to_date",
+    "mobile.outdated",
+    "mobile.update_now",
+];
+
+#[derive(Serialize)]
+pub struct LanguageOption {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct CategoryDto {
+    pub index: usize,
+    pub title: String,
+}
+
+#[derive(Serialize)]
+pub struct TranslationsPayload {
+    pub lang: String,
+    pub strings: BTreeMap<String, String>,
+    pub languages: Vec<LanguageOption>,
+}
+
+#[derive(Serialize)]
+pub struct BlockedChannelDto {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct SettingsDto {
+    pub ui_language: String,
+    pub theme: String,
+    pub accent: u32,
+    pub oled_black: bool,
+    pub high_contrast: bool,
+    pub default_quality: u32,
+    pub sponsorblock: bool,
+    pub dearrow_titles: bool,
+    pub ryd: bool,
+    pub background_play: bool,
+    pub ipv4_only: bool,
+    pub incognito: bool,
+    pub history_enabled: bool,
+    pub region: String,
+    pub content_language: String,
+    pub hide_shorts: bool,
+    pub blocked_keywords: Vec<String>,
+    pub blocked_channels: Vec<BlockedChannelDto>,
+    pub ambient_mode: bool,
+    pub stable_volume: bool,
+    pub audio_preset: String,
+    pub jump_ahead: bool,
+    pub resume_playback: bool,
+    pub check_updates: bool,
+    pub version: String,
+}
+
+fn current_settings_dto() -> SettingsDto {
+    let s = store::settings_snapshot();
+    SettingsDto {
+        ui_language: s.ui_language.clone(),
+        theme: s.theme.clone(),
+        accent: s.accent,
+        oled_black: s.oled_black,
+        high_contrast: s.high_contrast,
+        default_quality: s.default_quality,
+        sponsorblock: s.sponsorblock,
+        dearrow_titles: s.dearrow_titles,
+        ryd: s.ryd,
+        background_play: s.background_play,
+        ipv4_only: s.ipv4_only,
+        incognito: store::incognito(),
+        history_enabled: s.history_enabled,
+        region: s.region.clone(),
+        content_language: s.language.clone(),
+        hide_shorts: s.hide_shorts,
+        blocked_keywords: s.blocked_keywords.clone(),
+        blocked_channels: s
+            .blocked_channels
+            .iter()
+            .map(|(id, name)| BlockedChannelDto {
+                id: id.clone(),
+                name: name.clone(),
+            })
+            .collect(),
+        ambient_mode: s.ambient_mode,
+        stable_volume: s.stable_volume,
+        audio_preset: s.audio_preset.clone(),
+        jump_ahead: s.jump_ahead,
+        resume_playback: s.resume_playback,
+        check_updates: s.check_updates,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+pub fn translations_payload(lang: &str) -> TranslationsPayload {
+    let resolved = if i18n::is_supported(lang) { lang } else { "en" };
+    let mut strings = BTreeMap::new();
+    for &key in MOBILE_I18N_KEYS {
+        strings.insert(key.to_string(), i18n::t_for(resolved, key).to_string());
+    }
+    let languages = i18n::UI_LANGUAGES
+        .iter()
+        .map(|(code, name)| LanguageOption {
+            code: (*code).to_string(),
+            name: (*name).to_string(),
+        })
+        .collect();
+    TranslationsPayload {
+        lang: resolved.to_string(),
+        strings,
+        languages,
+    }
+}
+
+pub fn init_core(data_dir: &str) -> String {
+    if !data_dir.trim().is_empty() {
+        store::set_data_dir(PathBuf::from(data_dir.trim()));
+    }
+    store::init();
+    let settings = current_settings_dto();
+    let i18n_bundle = translations_payload(&settings.ui_language);
+    let categories: Vec<CategoryDto> = std::iter::once(CategoryDto {
+        index: 0,
+        title: i18n::t_for(&settings.ui_language, "home.all").to_string(),
+    })
+    .chain(innertube::EXPLORE.iter().enumerate().map(|(i, (name, _))| CategoryDto {
+        index: i + 1,
+        title: (*name).to_string(),
+    }))
+    .collect();
+    ok_json(json!({
+        "settings": settings,
+        "i18n": i18n_bundle,
+        "categories": categories,
+    }))
+}
+
+#[derive(Serialize)]
+struct FeedPayload {
+    videos: Vec<VideoItem>,
+    channels: Vec<ChannelItem>,
+    playlists: Vec<PlaylistItem>,
+    continuation: Option<String>,
+}
+
+fn split_items(items: Vec<Item>, s: &store::Settings) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
+    let mut videos = Vec::new();
+    let mut channels = Vec::new();
+    let mut playlists = Vec::new();
+    for item in items {
+        match item {
+            Item::Video(v) => {
+                if !store::is_filtered(&v, s) {
+                    videos.push(v);
+                }
+            }
+            Item::Channel(c) => channels.push(c),
+            Item::Playlist(p) => playlists.push(p),
+        }
+    }
+    (videos, channels, playlists)
+}
+
+pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
+    let s = store::settings_snapshot();
+    if let Some(tok) = continuation.filter(|t| !t.trim().is_empty()) {
+        return match innertube::browse_continue(tok) {
+            Ok(p) => {
+                let (videos, channels, playlists) = split_items(p.items, &s);
+                ok_json(FeedPayload {
+                    videos,
+                    channels,
+                    playlists,
+                    continuation: p.continuation,
+                })
+            }
+            Err(e) => err_json(e.to_string()),
+        };
+    }
+
+    if tab_idx > 0 {
+        let idx = (tab_idx - 1) as usize;
+        let Some((_, chan_id)) = innertube::EXPLORE.get(idx) else {
+            return err_json("Invalid category index");
+        };
+        return match innertube::explore(chan_id) {
+            Ok(p) => {
+                let (videos, channels, playlists) = split_items(p.items, &s);
+                ok_json(FeedPayload {
+                    videos,
+                    channels,
+                    playlists,
+                    continuation: p.continuation,
+                })
+            }
+            Err(e) => err_json(e.to_string()),
+        };
+    }
+
+    if recommend::available() {
+        let recs = recommend::for_you();
+        if !recs.is_empty() {
+            let (videos, channels, playlists) = split_items(recs, &s);
+            return ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: None,
+            });
+        }
+    }
+
+    if !store::subscriptions().is_empty() {
+        let (mut subs_feed, oldest) = feed::cached_feed(None);
+        let stale = oldest
+            .map(|o| wetube_core::api::json::now() - o > 3600)
+            .unwrap_or(true);
+        if subs_feed.is_empty() || stale {
+            subs_feed = feed::refresh(None, |_, _| {}).0;
+        }
+        if !subs_feed.is_empty() {
+            let videos: Vec<VideoItem> = subs_feed
+                .into_iter()
+                .filter(|v| !store::is_filtered(v, &s))
+                .take(80)
+                .collect();
+            return ok_json(FeedPayload {
+                videos,
+                channels: Vec::new(),
+                playlists: Vec::new(),
+                continuation: None,
+            });
+        }
+    }
+
+    let lists: Vec<Vec<Item>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = innertube::EXPLORE
+            .iter()
+            .take(4)
+            .map(|(_, id)| sc.spawn(move || innertube::explore(id).map(|p| p.items).unwrap_or_default()))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let mut videos = Vec::new();
+    let mut iters: Vec<_> = lists
+        .into_iter()
+        .map(|l| l.into_iter().filter_map(|i| match i {
+            Item::Video(v) => Some(v),
+            _ => None,
+        }))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let mut any = false;
+        for it in iters.iter_mut() {
+            if let Some(v) = it.next() {
+                any = true;
+                if !store::is_filtered(&v, &s) && seen.insert(v.id.clone()) {
+                    videos.push(v);
+                }
+            }
+        }
+        if !any || videos.len() >= 80 {
+            break;
+        }
+    }
+    if videos.is_empty() {
+        return err_json("Could not load home feed");
+    }
+    ok_json(FeedPayload {
+        videos,
+        channels: Vec::new(),
+        playlists: Vec::new(),
+        continuation: None,
+    })
+}
+
+pub fn search_videos_filtered(
+    query: &str,
+    sort: i32,
+    date: i32,
+    duration: i32,
+    kind: i32,
+    continuation: Option<&str>,
+) -> String {
+    let s = store::settings_snapshot();
+    let res = if let Some(tok) = continuation.filter(|t| !t.trim().is_empty()) {
+        innertube::search_continue(tok)
+    } else {
+        if query.trim().is_empty() {
+            return ok_json(FeedPayload {
+                videos: Vec::new(),
+                channels: Vec::new(),
+                playlists: Vec::new(),
+                continuation: None,
+            });
+        }
+        store::search_history_add(query.trim());
+        let filter = innertube::SearchFilter {
+            sort: sort.clamp(0, 3) as u8,
+            date: date.clamp(0, 5) as u8,
+            duration: duration.clamp(0, 3) as u8,
+            kind: kind.clamp(0, 3) as u8,
+            ..Default::default()
+        };
+        innertube::search(query.trim(), &filter)
+    };
+    match res {
+        Ok(p) => {
+            let (videos, channels, playlists) = split_items(p.items, &s);
+            ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: p.continuation,
+            })
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn search_videos(query: &str, continuation: Option<&str>) -> String {
+    search_videos_filtered(query, 0, 0, 0, 0, continuation)
+}
+
+pub fn get_search_history(prefix: &str) -> String {
+    ok_json(store::search_history(prefix.trim(), 20))
+}
+
+pub fn remove_search_history(query: &str) -> String {
+    store::search_history_remove(query.trim());
+    ok_json(true)
+}
+
+pub fn clear_search_history() -> String {
+    store::search_history_clear();
+    ok_json(true)
+}
+
+pub fn get_suggestions(query: &str) -> String {
+    let q = query.trim();
+    let mut out = store::search_history(q, 5);
+    if !q.is_empty()
+        && let Ok(remote) = innertube::suggestions(q)
+    {
+        for r in remote {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+    }
+    out.truncate(10);
+    ok_json(out)
+}
+
+#[derive(Serialize)]
+struct ChapterDto {
+    title: String,
+    start_secs: f64,
+}
+
+#[derive(Serialize)]
+struct CaptionDto {
+    lang: String,
+    name: String,
+    url: String,
+    auto: bool,
+}
+
+#[derive(Serialize)]
+struct SponsorSegmentDto {
+    uuid: String,
+    category: String,
+    category_name: String,
+    action: String,
+    start_secs: f64,
+    end_secs: f64,
+}
+
+#[derive(Serialize)]
+struct WatchBundleDto {
+    video: VideoItem,
+    title: String,
+    dearrow_applied: bool,
+    views_text: String,
+    date_text: String,
+    likes_text: Option<String>,
+    dislikes: Option<u64>,
+    likes_count: Option<u64>,
+    description: String,
+    channel_id: String,
+    channel_name: String,
+    channel_avatar: Option<String>,
+    subscribers_text: Option<String>,
+    is_subscribed: bool,
+    is_live: bool,
+    duration_secs: u64,
+    resume_secs: f64,
+    video_url: Option<String>,
+    audio_url: Option<String>,
+    muxed_url: Option<String>,
+    muxed_height: Option<u32>,
+    hls_url: Option<String>,
+    hls_only: bool,
+    stream_source: String,
+    comments_token: Option<String>,
+    comment_count_text: Option<String>,
+    comments_sort_top: Option<String>,
+    comments_sort_new: Option<String>,
+    live_chat_token: Option<String>,
+    live_chat_all_token: Option<String>,
+    heatmap_peak_secs: Option<f64>,
+    user_rating: i8,
+    qualities: Vec<u32>,
+    selected_quality: u32,
+    chapters: Vec<ChapterDto>,
+    captions: Vec<CaptionDto>,
+    sponsor_segments: Vec<SponsorSegmentDto>,
+    related: Vec<VideoItem>,
+}
+
+pub fn get_watch_bundle(video_id: &str, quality: i32, audio_only: bool) -> String {
+    get_watch_bundle_inner(video_id, quality, audio_only, true)
+}
+
+pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, record_history: bool) -> String {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return err_json("Empty video ID");
+    }
+    let s = store::settings_snapshot();
+    let target_q: u32 = if quality < 0 { s.default_quality } else { quality as u32 };
+
+    let (watch_res, stream_res, sb_res, ryd_res, dearrow_res) = std::thread::scope(|sc| {
+        let h_watch = sc.spawn(|| innertube::watch_next(vid, None));
+        let h_stream = sc.spawn(|| streams::get_streams(vid));
+        let h_sb = sc.spawn(|| {
+            if !s.sponsorblock {
+                return Vec::new();
+            }
+            let cats: Vec<String> = s
+                .sb_actions
+                .iter()
+                .filter(|(_, a)| a.as_str() != "off")
+                .map(|(c, _)| c.clone())
+                .collect();
+            services::sponsor_segments(vid, &s.sponsorblock_server, &cats).unwrap_or_default()
+        });
+        let h_ryd = sc.spawn(|| {
+            if s.ryd {
+                services::ryd_votes(vid).ok()
+            } else {
+                None
+            }
+        });
+        let h_da = sc.spawn(|| {
+            if s.dearrow_titles || s.dearrow_thumbnails {
+                services::dearrow_branding(vid)
+            } else {
+                None
+            }
+        });
+        (
+            h_watch.join().unwrap_or_else(|_| Err(anyhow::anyhow!("watch thread failed"))),
+            h_stream.join().unwrap_or_else(|_| Err(anyhow::anyhow!("stream thread failed"))),
+            h_sb.join().unwrap_or_default(),
+            h_ryd.join().unwrap_or(None),
+            h_da.join().unwrap_or(None),
+        )
+    });
+
+    let stream_info = match stream_res {
+        Ok(i) => i,
+        Err(e) => return err_json(format!("Failed to resolve streams: {e}")),
+    };
+    let watch = watch_res.unwrap_or_default();
+
+    let prefer_hls_abr = target_q == 0 && !audio_only && stream_info.hls_url.is_some();
+    let pick_q = if target_q == 0 { 1080 } else { target_q };
+    let (picked_v, picked_a) = streams::pick_formats(&stream_info, pick_q, &s.codec_pref, None);
+    let hls_only_mode = stream_info.hls_only || prefer_hls_abr;
+    let video_url = if audio_only || hls_only_mode {
+        None
+    } else {
+        picked_v.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
+    };
+    let audio_url = if hls_only_mode {
+        None
+    } else {
+        picked_a.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
+    };
+    let best_muxed = stream_info.muxed.iter().max_by_key(|m| m.height);
+    let muxed_height = best_muxed.map(|m| m.height).filter(|&h| h > 0);
+    let muxed_url = best_muxed.map(|m| proxy::local_url(&m.url, m.content_length, &m.mime));
+    let use_hls = hls_only_mode || stream_info.is_live || (video_url.is_none() && muxed_url.is_none());
+    let hls_url = if use_hls {
+        stream_info
+            .hls_url
+            .as_deref()
+            .map(|u| {
+                if hls_only_mode {
+                    proxy::local_hls(u, target_q, None)
+                } else {
+                    u.to_string()
+                }
+            })
+    } else {
+        stream_info.hls_url.clone()
+    };
+
+    let mut qualities: Vec<u32> = stream_info
+        .video
+        .iter()
+        .chain(stream_info.muxed.iter())
+        .map(streams::fmt_class)
+        .filter(|&q| q > 0)
+        .collect();
+    qualities.sort_unstable_by(|a, b| b.cmp(a));
+    qualities.dedup();
+    if qualities.is_empty() {
+        qualities = vec![1080, 720, 480, 360];
+    }
+
+    let raw_title = if !watch.title.is_empty() {
+        watch.title.clone()
+    } else {
+        stream_info.title.clone()
+    };
+    let (final_title, dearrow_applied) = if s.dearrow_titles {
+        if let Some(title) = dearrow_res.as_ref().and_then(|b| b.title.as_ref()).filter(|t| !t.is_empty()) {
+            (title.clone(), true)
+        } else {
+            (raw_title, false)
+        }
+    } else {
+        (raw_title, false)
+    };
+
+    let channel_id = if !watch.channel.id.is_empty() {
+        watch.channel.id.clone()
+    } else {
+        stream_info.channel_id.clone()
+    };
+    let channel_name = if !watch.channel.name.is_empty() {
+        watch.channel.name.clone()
+    } else {
+        stream_info.author.clone()
+    };
+    let thumb = if s.dearrow_thumbnails {
+        dearrow_res
+            .as_ref()
+            .and_then(|b| b.thumbnail_time)
+            .map(|t| services::dearrow_thumbnail_url(vid, t))
+            .unwrap_or_else(|| innertube::default_thumb(vid))
+    } else {
+        innertube::default_thumb(vid)
+    };
+
+    let video_item = VideoItem {
+        id: vid.to_string(),
+        title: final_title.clone(),
+        channel_name: channel_name.clone(),
+        channel_id: (!channel_id.is_empty()).then_some(channel_id.clone()),
+        channel_avatar: watch.channel.avatar.clone(),
+        thumbnail: thumb,
+        duration_text: Some(wetube_core::api::json::format_duration(stream_info.length_secs)),
+        duration_secs: Some(stream_info.length_secs),
+        views_text: (!watch.views_text.is_empty()).then_some(watch.views_text.clone()),
+        published_text: (!watch.date_text.is_empty()).then_some(watch.date_text.clone()),
+        published_ts: None,
+        description_snippet: None,
+        is_live: stream_info.is_live || watch.is_live,
+        is_short: false,
+        is_upcoming: false,
+    };
+    if record_history {
+        store::history_add(&video_item);
+    }
+
+    let resume_secs = if s.resume_playback {
+        store::progress_map()
+            .get(vid)
+            .and_then(|(p, d)| (*p > 10.0 && (*d <= 0.0 || *p < d - 15.0)).then_some(*p))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+
+    let chapters = watch
+        .chapters
+        .into_iter()
+        .map(|c| ChapterDto {
+            title: c.title,
+            start_secs: c.start,
+        })
+        .collect();
+    let captions = stream_info
+        .captions
+        .into_iter()
+        .map(|c| CaptionDto {
+            lang: c.lang,
+            name: c.name,
+            url: c.url,
+            auto: c.auto,
+        })
+        .collect();
+    let sponsor_segments = sb_res
+        .into_iter()
+        .map(|seg| {
+            let act = s
+                .sb_actions
+                .get(&seg.category)
+                .map(String::as_str)
+                .unwrap_or("off")
+                .to_string();
+            SponsorSegmentDto {
+                uuid: seg.uuid,
+                category_name: services::sponsor_category_name(&seg.category).to_string(),
+                category: seg.category,
+                action: act,
+                start_secs: seg.start,
+                end_secs: seg.end,
+            }
+        })
+        .collect();
+    let related = watch
+        .related
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Video(v) if !store::is_filtered(&v, &s) => Some(v),
+            _ => None,
+        })
+        .collect();
+
+    let heatmap_peak_secs = watch
+        .heatmap
+        .iter()
+        .filter(|(start, _, intensity)| *start > 15.0 && *intensity >= 0.7)
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(start, _, _)| *start);
+    let user_rating = store::rating(vid);
+
+    ok_json(WatchBundleDto {
+        video: video_item,
+        title: final_title,
+        dearrow_applied,
+        views_text: watch.views_text,
+        date_text: watch.date_text,
+        likes_text: watch.likes_text,
+        dislikes: ryd_res.as_ref().map(|v| v.dislikes),
+        likes_count: ryd_res.as_ref().map(|v| v.likes),
+        description: if watch.description.is_empty() {
+            stream_info.description
+        } else {
+            watch.description
+        },
+        is_subscribed: store::is_subscribed(&channel_id),
+        channel_id,
+        channel_name,
+        channel_avatar: watch.channel.avatar,
+        subscribers_text: watch.channel.subscribers_text,
+        is_live: stream_info.is_live || watch.is_live,
+        duration_secs: stream_info.length_secs,
+        resume_secs,
+        video_url,
+        audio_url,
+        muxed_url,
+        muxed_height,
+        hls_url,
+        hls_only: hls_only_mode,
+        stream_source: stream_info.source.to_string(),
+        comments_token: watch.comments_token,
+        comment_count_text: watch.comment_count_text,
+        comments_sort_top: watch.comments_sort.0,
+        comments_sort_new: watch.comments_sort.1,
+        live_chat_token: watch.live_chat.as_ref().map(|c| c.0.clone()),
+        live_chat_all_token: watch.live_chat.as_ref().map(|c| c.1.clone()),
+        heatmap_peak_secs,
+        user_rating,
+        qualities,
+        selected_quality: target_q,
+        chapters,
+        captions,
+        sponsor_segments,
+        related,
+    })
+}
+
+pub fn get_channel_tab(channel_id: &str, tab_params: Option<&str>) -> String {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return err_json("Empty channel ID");
+    }
+    let s = store::settings_snapshot();
+    let params = tab_params.filter(|t| !t.trim().is_empty());
+    match innertube::channel(cid, params) {
+        Ok(cp) => {
+            let (videos, _, playlists) = split_items(cp.page.items, &s);
+            let tabs: Vec<Value> = cp
+                .tabs
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "title": t.title,
+                        "params": t.params,
+                        "selected": t.selected,
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "info": cp.info,
+                "banner": cp.banner,
+                "tabs": tabs,
+                "videos": videos,
+                "playlists": playlists,
+                "continuation": cp.page.continuation,
+                "is_subscribed": store::is_subscribed(cid),
+            }))
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_channel(channel_id: &str) -> String {
+    get_channel_tab(channel_id, None)
+}
+
+pub fn search_channel(channel_id: &str, query: &str) -> String {
+    let cid = channel_id.trim();
+    let q = query.trim();
+    if cid.is_empty() || q.is_empty() {
+        return ok_json(FeedPayload {
+            videos: Vec::new(),
+            channels: Vec::new(),
+            playlists: Vec::new(),
+            continuation: None,
+        });
+    }
+    let s = store::settings_snapshot();
+    match innertube::channel_search(cid, q) {
+        Ok(p) => {
+            let (videos, channels, playlists) = split_items(p.items, &s);
+            ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: p.continuation,
+            })
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_subscriptions() -> String {
+    let subs: Vec<Value> = store::subscriptions()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "channel_id": s.channel_id,
+                "name": s.name,
+                "avatar": s.avatar,
+            })
+        })
+        .collect();
+    ok_json(subs)
+}
+
+pub fn get_subscriptions_feed(refresh: bool) -> String {
+    let s = store::settings_snapshot();
+    let videos: Vec<VideoItem> = if refresh {
+        feed::refresh(None, |_, _| {}).0
+    } else {
+        let (cached, _) = feed::cached_feed(None);
+        if cached.is_empty() && !store::subscriptions().is_empty() {
+            feed::refresh(None, |_, _| {}).0
+        } else {
+            cached
+        }
+    };
+    let filtered: Vec<VideoItem> = videos
+        .into_iter()
+        .filter(|v| !store::is_filtered(v, &s))
+        .take(150)
+        .collect();
+    ok_json(filtered)
+}
+
+pub fn toggle_subscribe(channel_id: &str, name: &str, avatar: Option<&str>) -> String {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return err_json("Empty channel ID");
+    }
+    let now_sub = if store::is_subscribed(cid) {
+        store::unsubscribe(cid);
+        false
+    } else {
+        store::subscribe(cid, name, avatar);
+        true
+    };
+    ok_json(json!({ "subscribed": now_sub }))
+}
+
+pub fn get_history(query: &str, limit: usize) -> String {
+    let items: Vec<Value> = store::history_list(query, limit.max(1))
+        .into_iter()
+        .map(|h| {
+            json!({
+                "video": h.video,
+                "watched_at": h.watched_at,
+                "progress": h.progress,
+                "duration": h.duration,
+            })
+        })
+        .collect();
+    ok_json(items)
+}
+
+pub fn record_progress(video_json: &str, progress: f64, duration: f64) -> String {
+    let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
+        return err_json("Invalid video JSON");
+    };
+    store::history_add(&v);
+    store::history_progress(&v.id, progress, duration);
+    ok_json(true)
+}
+
+pub fn clear_history() -> String {
+    store::history_clear();
+    ok_json(true)
+}
+
+pub fn get_watch_insights() -> String {
+    let wi = store::watch_insights();
+    let top: Vec<Value> = wi
+        .top_channels
+        .into_iter()
+        .map(|c| {
+            json!({
+                "channel_name": c.channel_name,
+                "channel_id": c.channel_id,
+                "videos": c.videos,
+                "watched_secs": c.watched_secs,
+            })
+        })
+        .collect();
+    ok_json(json!({
+        "total_videos": wi.total_videos,
+        "total_watched_secs": wi.total_watched_secs,
+        "completed_videos": wi.completed_videos,
+        "streak_days": wi.streak_days,
+        "top_channels": top,
+    }))
+}
+
+pub fn get_playlists() -> String {
+    let list: Vec<Value> = store::playlists()
+        .into_iter()
+        .map(|p| {
+            let count = store::playlist_items(p.id).len();
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "count": count,
+            })
+        })
+        .collect();
+    ok_json(list)
+}
+
+pub fn get_playlist_videos(id: i64) -> String {
+    ok_json(store::playlist_items(id))
+}
+
+pub fn create_playlist(name: &str) -> String {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return err_json("Playlist name cannot be empty");
+    }
+    let id = store::playlist_create(clean);
+    ok_json(json!({ "id": id, "name": clean }))
+}
+
+pub fn add_to_playlist(playlist_id: i64, video_json: &str) -> String {
+    let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
+        return err_json("Invalid video JSON");
+    };
+    store::playlist_add(playlist_id, &v);
+    ok_json(true)
+}
+
+pub fn get_notes(video_id: &str) -> String {
+    let notes = if video_id.trim().is_empty() {
+        store::video_notes_all("", 100)
+    } else {
+        store::video_notes_for(video_id.trim())
+    };
+    let rows: Vec<Value> = notes
+        .into_iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "video_id": n.video_id,
+                "video_title": n.video_title,
+                "channel_name": n.channel_name,
+                "thumbnail": n.thumbnail,
+                "timestamp_secs": n.timestamp_secs,
+                "note": n.note,
+                "created_at": n.created_at,
+            })
+        })
+        .collect();
+    ok_json(rows)
+}
+
+pub fn add_note(video_json: &str, time_secs: f64, note: &str) -> String {
+    let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
+        return err_json("Invalid video JSON");
+    };
+    let id = store::video_note_add(&v, time_secs, note);
+    ok_json(json!({ "id": id }))
+}
+
+pub fn delete_note(id: i64) -> String {
+    store::video_note_delete(id);
+    ok_json(true)
+}
+
+pub fn get_settings() -> String {
+    ok_json(current_settings_dto())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct SettingsPatch {
+    pub ui_language: Option<String>,
+    pub theme: Option<String>,
+    pub accent: Option<u32>,
+    pub oled_black: Option<bool>,
+    pub high_contrast: Option<bool>,
+    pub default_quality: Option<u32>,
+    pub sponsorblock: Option<bool>,
+    pub dearrow_titles: Option<bool>,
+    pub ryd: Option<bool>,
+    pub background_play: Option<bool>,
+    pub ipv4_only: Option<bool>,
+    pub incognito: Option<bool>,
+    pub history_enabled: Option<bool>,
+    pub region: Option<String>,
+    pub content_language: Option<String>,
+    pub hide_shorts: Option<bool>,
+    pub blocked_keywords: Option<Vec<String>>,
+    pub ambient_mode: Option<bool>,
+    pub stable_volume: Option<bool>,
+    pub audio_preset: Option<String>,
+    pub jump_ahead: Option<bool>,
+    pub resume_playback: Option<bool>,
+    pub check_updates: Option<bool>,
+}
+
+pub fn update_settings_patch(patch_json: &str) -> String {
+    let Ok(patch) = serde_json::from_str::<SettingsPatch>(patch_json) else {
+        return err_json("Invalid settings patch JSON");
+    };
+    if let Some(incog) = patch.incognito {
+        store::set_incognito(incog);
+    }
+    store::update_settings(|s| {
+        if let Some(lang) = patch.ui_language
+            && i18n::is_supported(&lang)
+        {
+            s.ui_language = lang;
+        }
+        if let Some(theme) = patch.theme
+            && matches!(theme.as_str(), "dark" | "light" | "system")
+        {
+            s.theme = theme;
+        }
+        if let Some(accent) = patch.accent {
+            s.accent = accent;
+        }
+        if let Some(v) = patch.oled_black {
+            s.oled_black = v;
+        }
+        if let Some(v) = patch.high_contrast {
+            s.high_contrast = v;
+        }
+        if let Some(q) = patch.default_quality {
+            s.default_quality = q;
+        }
+        if let Some(v) = patch.sponsorblock {
+            s.sponsorblock = v;
+        }
+        if let Some(v) = patch.dearrow_titles {
+            s.dearrow_titles = v;
+        }
+        if let Some(v) = patch.ryd {
+            s.ryd = v;
+        }
+        if let Some(v) = patch.background_play {
+            s.background_play = v;
+        }
+        if let Some(v) = patch.ipv4_only {
+            s.ipv4_only = v;
+        }
+        if let Some(v) = patch.history_enabled {
+            s.history_enabled = v;
+        }
+        if let Some(r) = patch.region
+            && !r.trim().is_empty()
+        {
+            s.region = r.trim().to_uppercase();
+        }
+        if let Some(cl) = patch.content_language
+            && !cl.trim().is_empty()
+        {
+            s.language = cl.trim().to_string();
+        }
+        if let Some(v) = patch.hide_shorts {
+            s.hide_shorts = v;
+        }
+        if let Some(kw) = patch.blocked_keywords {
+            s.blocked_keywords = kw
+                .into_iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect();
+        }
+        if let Some(v) = patch.ambient_mode {
+            s.ambient_mode = v;
+        }
+        if let Some(v) = patch.stable_volume {
+            s.stable_volume = v;
+        }
+        if let Some(ap) = patch.audio_preset
+            && matches!(ap.as_str(), "flat" | "bass" | "voice" | "cinema" | "night")
+        {
+            s.audio_preset = ap;
+        }
+        if let Some(v) = patch.jump_ahead {
+            s.jump_ahead = v;
+        }
+        if let Some(v) = patch.resume_playback {
+            s.resume_playback = v;
+        }
+        if let Some(v) = patch.check_updates {
+            s.check_updates = v;
+        }
+    });
+    ok_json(current_settings_dto())
+}
+
+pub fn get_translations(lang: &str) -> String {
+    ok_json(translations_payload(lang))
+}
+
+#[derive(Serialize)]
+struct CommentDto {
+    id: String,
+    author: String,
+    author_avatar: Option<String>,
+    text: String,
+    published: String,
+    likes: String,
+    reply_count: String,
+    replies_token: Option<String>,
+    is_creator: bool,
+    is_pinned: bool,
+    hearted: bool,
+}
+
+#[derive(Serialize)]
+struct CommentPageDto {
+    comments: Vec<CommentDto>,
+    continuation: Option<String>,
+    count_text: Option<String>,
+    sort_top_token: Option<String>,
+    sort_new_token: Option<String>,
+}
+
+pub fn invalidate_stream(video_id: &str) -> String {
+    let vid = video_id.trim();
+    if !vid.is_empty() {
+        streams::invalidate(vid);
+    }
+    ok_json(true)
+}
+
+pub fn get_comments(token: &str) -> String {
+    let tok = token.trim();
+    if tok.is_empty() {
+        return ok_json(CommentPageDto {
+            comments: Vec::new(),
+            continuation: None,
+            count_text: None,
+            sort_top_token: None,
+            sort_new_token: None,
+        });
+    }
+    match innertube::comments(tok) {
+        Ok(page) => {
+            let comments = page
+                .comments
+                .into_iter()
+                .map(|c| CommentDto {
+                    id: c.id,
+                    author: c.author,
+                    author_avatar: c.author_avatar,
+                    text: c.text,
+                    published: c.published,
+                    likes: c.likes,
+                    reply_count: c.reply_count,
+                    replies_token: c.replies_token,
+                    is_creator: c.is_creator,
+                    is_pinned: c.is_pinned,
+                    hearted: c.hearted,
+                })
+                .collect();
+            ok_json(CommentPageDto {
+                comments,
+                continuation: page.continuation,
+                count_text: page.count_text,
+                sort_top_token: page.sort_top_token,
+                sort_new_token: page.sort_new_token,
+            })
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_online_playlist(playlist_id: &str) -> String {
+    let pid = playlist_id.trim();
+    if pid.is_empty() {
+        return err_json("Empty playlist ID");
+    }
+    let s = store::settings_snapshot();
+    match innertube::playlist(pid) {
+        Ok(pl) => {
+            let videos: Vec<VideoItem> = pl
+                .videos
+                .into_iter()
+                .filter(|v| !store::is_filtered(v, &s))
+                .collect();
+            ok_json(json!({
+                "info": pl.info,
+                "description": pl.description.unwrap_or_default(),
+                "videos": videos,
+                "continuation": pl.continuation,
+                "is_saved": store::is_playlist_saved(&pl.info.id),
+            }))
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn playlist_rename(id: i64, name: &str) -> String {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return err_json("Playlist name cannot be empty");
+    }
+    store::playlist_rename(id, clean);
+    ok_json(true)
+}
+
+pub fn playlist_delete(id: i64) -> String {
+    store::playlist_delete(id);
+    ok_json(true)
+}
+
+pub fn playlist_remove(id: i64, video_id: &str) -> String {
+    store::playlist_remove(id, video_id.trim());
+    ok_json(true)
+}
+
+pub fn playlist_move(id: i64, video_id: &str, delta: i64) -> String {
+    store::playlist_move(id, video_id.trim(), delta);
+    ok_json(true)
+}
+
+pub fn get_saved_playlists() -> String {
+    ok_json(store::saved_playlists())
+}
+
+pub fn toggle_save_playlist(playlist_json: &str) -> String {
+    let Ok(pl) = serde_json::from_str::<PlaylistItem>(playlist_json) else {
+        return err_json("Invalid playlist JSON");
+    };
+    let save = !store::is_playlist_saved(&pl.id);
+    store::save_playlist(&pl, save);
+    ok_json(json!({ "saved": save }))
+}
+
+pub fn set_video_rating(video_id: &str, rating: i32) -> String {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return err_json("Empty video ID");
+    }
+    let clamped = rating.clamp(-1, 1) as i8;
+    store::set_rating(vid, clamped);
+    ok_json(json!({ "rating": clamped }))
+}
+
+pub fn get_transcript(caption_url: &str) -> String {
+    let u = caption_url.trim();
+    if u.is_empty() {
+        return err_json("Empty caption URL");
+    }
+    match transcript::fetch_vtt(u) {
+        Ok(cues) => {
+            let rows: Vec<Value> = cues
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "start": c.start,
+                        "end": c.end,
+                        "text": c.text,
+                    })
+                })
+                .collect();
+            ok_json(rows)
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_live_chat(token: &str) -> String {
+    let tok = token.trim();
+    if tok.is_empty() {
+        return err_json("Empty live chat token");
+    }
+    match innertube::live_chat(tok) {
+        Ok(batch) => {
+            let messages: Vec<Value> = batch
+                .messages
+                .into_iter()
+                .map(|m| {
+                    let role = match m.role {
+                        ChatRole::Viewer => "viewer",
+                        ChatRole::Member => "member",
+                        ChatRole::Moderator => "moderator",
+                        ChatRole::Owner => "owner",
+                    };
+                    json!({
+                        "id": m.id,
+                        "author": m.author,
+                        "author_photo": m.author_photo,
+                        "text": m.text,
+                        "role": role,
+                        "verified": m.verified,
+                        "paid": m.paid,
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "messages": messages,
+                "next": batch.next,
+                "timeout_ms": batch.timeout_ms,
+            }))
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_locale_options() -> String {
+    let regions: Vec<Value> = locale::REGIONS
+        .iter()
+        .map(|(code, name)| json!({ "code": code, "name": name }))
+        .collect();
+    let languages: Vec<Value> = locale::LANGUAGES
+        .iter()
+        .map(|(code, name)| json!({ "code": code, "name": name }))
+        .collect();
+    ok_json(json!({
+        "regions": regions,
+        "languages": languages,
+    }))
+}
+
+pub fn block_channel(channel_id: &str, name: &str) -> String {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return err_json("Empty channel ID");
+    }
+    let cname = if name.trim().is_empty() { cid } else { name.trim() };
+    store::update_settings(|s| {
+        if !s.blocked_channels.iter().any(|(id, _)| id == cid) {
+            s.blocked_channels.push((cid.to_string(), cname.to_string()));
+        }
+    });
+    ok_json(current_settings_dto())
+}
+
+pub fn unblock_channel(channel_id: &str) -> String {
+    let cid = channel_id.trim();
+    store::update_settings(|s| {
+        s.blocked_channels.retain(|(id, _)| id != cid);
+    });
+    ok_json(current_settings_dto())
+}
+
+pub fn export_backup_json() -> String {
+    match import::export_backup_json() {
+        Ok(body) => ok_json(body),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn import_backup_text(content: &str) -> String {
+    match import::import_text(content) {
+        Ok(rep) => ok_json(json!({
+            "subscriptions": rep.subscriptions,
+            "history": rep.history,
+            "playlists": rep.playlists,
+            "playlist_videos": rep.playlist_videos,
+        })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn trim_old_history(days: i64) -> String {
+    let removed = store::history_clear_older_than(days.max(1));
+    ok_json(json!({ "removed": removed }))
+}
+
+pub fn optimize_database() -> String {
+    match store::optimize_db() {
+        Ok(status) => ok_json(status),
+        Err(e) => err_json(e),
+    }
+}
+
+pub fn get_db_stats() -> String {
+    let bytes = store::db_size_bytes();
+    ok_json(json!({
+        "db_size_bytes": bytes,
+        "db_size_label": store::format_bytes(bytes),
+    }))
+}
+
+pub fn get_profiles() -> String {
+    let rows: Vec<Value> = store::profiles()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "color": p.color,
+                "channels": p.channels,
+            })
+        })
+        .collect();
+    ok_json(rows)
+}
+
+pub fn create_profile(name: &str, color: u32) -> String {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return err_json("Group name cannot be empty");
+    }
+    let id = store::create_profile(clean, color);
+    ok_json(json!({ "id": id, "name": clean }))
+}
+
+pub fn delete_profile(id: i64) -> String {
+    store::delete_profile(id);
+    ok_json(true)
+}
+
+pub fn set_profile_channel(profile_id: i64, channel_id: &str, member: bool) -> String {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return err_json("Empty channel ID");
+    }
+    store::set_profile_channel(profile_id, cid, member);
+    ok_json(true)
+}
+
+pub fn get_shorts_feed(continuation: Option<&str>) -> String {
+    let s = store::settings_snapshot();
+    let tok = continuation.filter(|t| !t.trim().is_empty());
+    match innertube::shorts_feed(tok, None) {
+        Ok((items, cont)) if !items.is_empty() => {
+            let videos: Vec<VideoItem> = items
+                .into_iter()
+                .filter(|v| !store::is_filtered(v, &s))
+                .collect();
+            ok_json(FeedPayload {
+                videos,
+                channels: Vec::new(),
+                playlists: Vec::new(),
+                continuation: cont,
+            })
+        }
+        _ => {
+            let filter = innertube::SearchFilter::default();
+            match innertube::search("#shorts", &filter) {
+                Ok(p) => {
+                    let (mut videos, channels, playlists) = split_items(p.items, &s);
+                    let shorts_only: Vec<VideoItem> = videos
+                        .iter()
+                        .filter(|v| v.is_short || v.duration_secs.map(|d| d <= 90).unwrap_or(false))
+                        .cloned()
+                        .collect();
+                    if !shorts_only.is_empty() {
+                        videos = shorts_only;
+                    }
+                    ok_json(FeedPayload {
+                        videos,
+                        channels,
+                        playlists,
+                        continuation: None,
+                    })
+                }
+                Err(e) => err_json(e.to_string()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+
+    fn ensure_test_dir() {
+        static INIT: OnceLock<()> = OnceLock::new();
+        INIT.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("wetube-ffi-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let res: Value = serde_json::from_str(&init_core(&dir.to_string_lossy())).unwrap();
+            assert_eq!(res["ok"], true);
+        });
+    }
+
+    #[test]
+    fn translations_cover_all_ten_languages_without_leaking_keys() {
+        for (code, _) in i18n::UI_LANGUAGES {
+            let raw = get_translations(code);
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(v["ok"], true);
+            let map = v["data"]["strings"].as_object().unwrap();
+            assert_eq!(map.len(), MOBILE_I18N_KEYS.len());
+            for (k, val) in map {
+                let s = val.as_str().unwrap();
+                assert!(!s.is_empty(), "empty translation for {code}:{k}");
+                assert_ne!(s, k, "raw key leaked for {code}:{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_patch_updates_language_and_theme_safely() {
+        ensure_test_dir();
+        let res: Value = serde_json::from_str(&update_settings_patch(
+            r#"{"ui_language":"id","theme":"dark","oled_black":true}"#,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["data"]["ui_language"], "id");
+        assert_eq!(res["data"]["oled_black"], true);
+
+        let bad: Value = serde_json::from_str(&update_settings_patch("not json")).unwrap();
+        assert_eq!(bad["ok"], false);
+    }
+
+    #[test]
+    fn playlists_and_notes_roundtrip_via_service_layer() {
+        ensure_test_dir();
+        let pl_raw = create_playlist("Android Favorites");
+        let pl: Value = serde_json::from_str(&pl_raw).unwrap();
+        assert_eq!(pl["ok"], true);
+        let pid = pl["data"]["id"].as_i64().unwrap();
+
+        let video = VideoItem {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Test Track".into(),
+            channel_name: "Channel A".into(),
+            ..Default::default()
+        };
+        let vj = serde_json::to_string(&video).unwrap();
+        let added: Value = serde_json::from_str(&add_to_playlist(pid, &vj)).unwrap();
+        assert_eq!(added["ok"], true);
+
+        let items: Value = serde_json::from_str(&get_playlist_videos(pid)).unwrap();
+        assert_eq!(items["data"].as_array().unwrap().len(), 1);
+
+        let note: Value = serde_json::from_str(&add_note(&vj, 42.0, "Chorus hook")).unwrap();
+        let nid = note["data"]["id"].as_i64().unwrap();
+        let notes: Value = serde_json::from_str(&get_notes("dQw4w9WgXcQ")).unwrap();
+        assert!(notes["data"].as_array().unwrap().iter().any(|n| n["id"] == nid));
+        delete_note(nid);
+    }
+}
