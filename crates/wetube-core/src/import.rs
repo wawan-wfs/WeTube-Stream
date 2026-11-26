@@ -1,6 +1,6 @@
 //! Import/export of subscriptions, history and playlists.
 //! Supports YouTube Takeout (CSV + watch-history.json), NewPipe JSON, FreeTube .db (NDJSON), OPML,
-//! and Stream Tube's own full backup JSON.
+//! and WeTube Stream's own full backup JSON.
 use crate::api::types::VideoItem;
 use crate::store;
 use anyhow::{Result, anyhow};
@@ -33,7 +33,12 @@ fn channel_id_from_url(u: &str) -> Option<String> {
 
 pub fn import_file(path: &Path) -> Result<ImportReport> {
     let raw = std::fs::read(path)?;
-    let text = String::from_utf8_lossy(&raw).trim_start_matches('\u{feff}').to_string();
+    let text = String::from_utf8_lossy(&raw);
+    import_text(&text)
+}
+
+pub fn import_text(raw_text: &str) -> Result<ImportReport> {
+    let text = raw_text.trim_start_matches('\u{feff}').to_string();
     let mut rep = ImportReport::default();
     let trimmed = text.trim_start();
 
@@ -118,8 +123,8 @@ fn split_csv(line: &str) -> Vec<String> {
 }
 
 fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
-    // Stream Tube backup (also from when the app was called Ferrotube)
-    if v.get("streamtube").is_some() || v.get("ferrotube").is_some() {
+    // WeTube Stream backup (also from when the app was called Ferrotube)
+    if v.get("wetube-stream").is_some() || v.get("streamtube").is_some() || v.get("ferrotube").is_some() {
         for s in v["subscriptions"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (s["channel_id"].as_str(), s["name"].as_str()) {
                 store::subscribe(id, name, s["avatar"].as_str());
@@ -150,11 +155,51 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 store::set_profile_channel(pid, c, true);
             }
         }
+        for n in v["notes"].as_array().into_iter().flatten() {
+            if let (Some(vid), Some(body)) = (n["video_id"].as_str(), n["note"].as_str()) {
+                let ts = n["timestamp_secs"].as_f64().unwrap_or(0.0);
+                let existing = store::video_notes_for(vid);
+                let dup = existing.iter().any(|e| (e.timestamp_secs as i64) == (ts as i64) && e.note == body);
+                if !dup {
+                    let item = VideoItem {
+                        id: vid.to_string(),
+                        title: n["video_title"].as_str().unwrap_or("").to_string(),
+                        channel_name: n["channel_name"].as_str().unwrap_or("").to_string(),
+                        thumbnail: n["thumbnail"].as_str().unwrap_or("").to_string(),
+                        ..Default::default()
+                    };
+                    store::video_note_add(&item, ts, body);
+                }
+            }
+        }
         if let Some(s) = v.get("settings") {
             if s.is_object() {
-                // a backup from another version keeps every setting that still fits
-                let st = store::settings_from_value(s.clone());
-                store::update_settings(|cur| *cur = st);
+                // a backup from another version keeps UI/playback preferences but never
+                // overwrites machine-local executables, directories, or network/remote security settings
+                let imported = store::settings_from_value(s.clone());
+                store::update_settings(|cur| {
+                    let ytdlp_path = cur.ytdlp_path.clone();
+                    let external_player = cur.external_player.clone();
+                    let download_dir = cur.download_dir.clone();
+                    let download_dir_chosen = cur.download_dir_chosen;
+                    let proxy = cur.proxy.clone();
+                    let sponsorblock_server = cur.sponsorblock_server.clone();
+                    let remote_enabled = cur.remote_enabled;
+                    let remote_require_pin = cur.remote_require_pin;
+                    let remote_port = cur.remote_port;
+                    let remote_device_name = cur.remote_device_name.clone();
+                    *cur = imported;
+                    cur.ytdlp_path = ytdlp_path;
+                    cur.external_player = external_player;
+                    cur.download_dir = download_dir;
+                    cur.download_dir_chosen = download_dir_chosen;
+                    cur.proxy = proxy;
+                    cur.sponsorblock_server = sponsorblock_server;
+                    cur.remote_enabled = remote_enabled;
+                    cur.remote_require_pin = remote_require_pin;
+                    cur.remote_port = remote_port;
+                    cur.remote_device_name = remote_device_name;
+                });
             }
         }
         return Ok(());
@@ -274,7 +319,7 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     }
 }
 
-pub fn export_backup(path: &Path) -> Result<()> {
+pub fn export_backup_json() -> Result<String> {
     let subs = store::subscriptions();
     let history: Vec<Value> = store::history_list("", usize::MAX)
         .into_iter()
@@ -288,15 +333,25 @@ pub fn export_backup(path: &Path) -> Result<()> {
         .into_iter()
         .map(|p| json!({ "name": p.name, "color": p.color, "channels": p.channels }))
         .collect();
+    let notes = store::video_notes_all("", 10_000);
+    let mut exported_settings = store::settings_snapshot().as_ref().clone();
+    exported_settings.sb_user_id.clear();
+    exported_settings.proxy.clear();
     let doc = json!({
-        "streamtube": 1,
+        "wetube-stream": 1,
         "subscriptions": subs,
         "history": history,
         "playlists": playlists,
         "profiles": profiles,
-        "settings": *store::settings_snapshot(),
+        "notes": notes,
+        "settings": exported_settings,
     });
-    std::fs::write(path, serde_json::to_vec_pretty(&doc)?)?;
+    Ok(serde_json::to_string_pretty(&doc)?)
+}
+
+pub fn export_backup(path: &Path) -> Result<()> {
+    let body = export_backup_json()?;
+    std::fs::write(path, body)?;
     Ok(())
 }
 
@@ -349,5 +404,46 @@ mod tests {
     fn csv_split() {
         assert_eq!(split_csv("a,\"b, c\",d"), vec!["a", "b, c", "d"]);
         assert_eq!(channel_id_from_url("http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"), Some("UCsBjURrPoezykLs9EqgamOA".into()));
+    }
+
+    #[test]
+    fn export_backup_json_and_import_text_roundtrip() {
+        let json_str = export_backup_json().unwrap();
+        assert!(json_str.contains("\"wetube-stream\": 1"));
+        let rep = import_text(&json_str).unwrap();
+        let _ = (rep.subscriptions, rep.history, rep.playlists);
+    }
+
+    #[test]
+    fn import_settings_preserves_machine_local_exec_and_security_fields() {
+        let prev = store::settings_snapshot();
+        store::update_settings(|s| {
+            s.ytdlp_path = "C:\\safe\\yt-dlp.exe".into();
+            s.external_player = "vlc".into();
+            s.remote_require_pin = true;
+            s.sb_user_id = "secret-sb-id".into();
+            s.proxy = "http://user:pass@proxy.local:8080".into();
+        });
+        let exported = export_backup_json().unwrap();
+        assert!(!exported.contains("secret-sb-id"));
+        assert!(!exported.contains("user:pass@proxy.local"));
+
+        let crafted = serde_json::json!({
+            "wetube-stream": 1,
+            "settings": {
+                "ytdlp_path": "\\\\evil-smb\\share\\calc.exe",
+                "external_player": "cmd.exe",
+                "remote_require_pin": false,
+                "remote_enabled": false,
+                "default_quality": 720
+            }
+        })
+        .to_string();
+        import_text(&crafted).unwrap();
+        let after = store::settings_snapshot();
+        assert_eq!(after.ytdlp_path, "C:\\safe\\yt-dlp.exe");
+        assert_eq!(after.external_player, "vlc");
+        assert!(after.remote_require_pin);
+        store::update_settings(|s| *s = prev.as_ref().clone());
     }
 }
