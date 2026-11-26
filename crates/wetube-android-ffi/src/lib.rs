@@ -1,0 +1,677 @@
+//! JNI entrypoint bindings exposing `wetube-core` to `com.wfsproject.wetubestream.core.NativeBridge`.
+pub mod service;
+
+use jni::JNIEnv;
+use jni::objects::{JClass, JString};
+use jni::sys::{jdouble, jint, jlong, jboolean, jstring};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn get_str(env: &mut JNIEnv, s: JString) -> Result<String, String> {
+    if s.is_null() {
+        return Ok(String::new());
+    }
+    env.get_string(&s)
+        .map(|js| js.into())
+        .map_err(|e| format!("JNI string read error: {e}"))
+}
+
+fn to_jstring(env: &mut JNIEnv, out: String) -> jstring {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    match env.new_string(out) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) -> jstring {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let out = f(env);
+        to_jstring(env, out)
+    })) {
+        Ok(ptr) => ptr,
+        Err(_) => to_jstring(env, service::err_json("Native Rust panic trapped at JNI boundary")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_initCore(
+    mut env: JNIEnv,
+    _cls: JClass,
+    data_dir: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, data_dir) {
+        Ok(dir) => service::init_core(&dir),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHomeFeed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    tab_idx: jint,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, continuation) {
+        Ok(c) => {
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            service::get_home_feed(tab_idx, cont)
+        }
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideos(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
+        (Ok(q), Ok(c)) => {
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            service::search_videos(&q, cont)
+        }
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSuggestions(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, query) {
+        Ok(q) => service::get_suggestions(&q),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchBundle(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+    quality: jint,
+    audio_only: jboolean,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::get_watch_bundle(&vid, quality, audio_only != 0),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchBundleNoHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+    quality: jint,
+    audio_only: jboolean,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::get_watch_bundle_inner(&vid, quality, audio_only != 0, false),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannel(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, channel_id) {
+        Ok(cid) => service::get_channel(&cid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSubscriptions(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_subscriptions())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSubscriptionsFeed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    refresh: jboolean,
+) -> jstring {
+    guarded(&mut env, |_| service::get_subscriptions_feed(refresh != 0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggleSubscribe(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    name: JString,
+    avatar: JString,
+) -> jstring {
+    guarded(&mut env, |env| {
+        match (get_str(env, channel_id), get_str(env, name), get_str(env, avatar)) {
+            (Ok(cid), Ok(nm), Ok(av)) => service::toggle_subscribe(&cid, &nm, (!av.is_empty()).then_some(av.as_str())),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+    limit: jint,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, query) {
+        Ok(q) => service::get_history(&q, limit.max(1) as usize),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_recordProgress(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_json: JString,
+    progress: jdouble,
+    duration: jdouble,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_json) {
+        Ok(vj) => service::record_progress(&vj, progress, duration),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::clear_history())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchInsights(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_watch_insights())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPlaylists(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_playlists())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPlaylistVideos(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_id: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::get_playlist_videos(playlist_id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_createPlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    name: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, name) {
+        Ok(nm) => service::create_playlist(&nm),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addToPlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_id: jlong,
+    video_json: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_json) {
+        Ok(vj) => service::add_to_playlist(playlist_id, &vj),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getNotes(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::get_notes(&vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addNote(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_json: JString,
+    time_secs: jdouble,
+    note: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, video_json), get_str(env, note)) {
+        (Ok(vj), Ok(txt)) => service::add_note(&vj, time_secs, &txt),
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deleteNote(
+    mut env: JNIEnv,
+    _cls: JClass,
+    note_id: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::delete_note(note_id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSettings(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_settings())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_updateSettingsPatch(
+    mut env: JNIEnv,
+    _cls: JClass,
+    patch_json: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, patch_json) {
+        Ok(p) => service::update_settings_patch(&p),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTranslations(
+    mut env: JNIEnv,
+    _cls: JClass,
+    lang: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, lang) {
+        Ok(l) => service::get_translations(&l),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_invalidateStream(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::invalidate_stream(&vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getComments(
+    mut env: JNIEnv,
+    _cls: JClass,
+    token: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, token) {
+        Ok(tok) => service::get_comments(&tok),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getShortsFeed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, continuation) {
+        Ok(c) => {
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            service::get_shorts_feed(cont)
+        }
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideosFiltered(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+    sort: jint,
+    date: jint,
+    duration: jint,
+    kind: jint,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
+        (Ok(q), Ok(c)) => {
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            service::search_videos_filtered(&q, sort, date, duration, kind, cont)
+        }
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSearchHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+    prefix: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, prefix) {
+        Ok(p) => service::get_search_history(&p),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeSearchHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, query) {
+        Ok(q) => service::remove_search_history(&q),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearSearchHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::clear_search_history())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannelTab(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    tab_params: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, tab_params)) {
+        (Ok(cid), Ok(tp)) => {
+            let p = (!tp.is_empty()).then_some(tp.as_str());
+            service::get_channel_tab(&cid, p)
+        }
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchChannel(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    query: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, query)) {
+        (Ok(cid), Ok(q)) => service::search_channel(&cid, &q),
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnlinePlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, playlist_id) {
+        Ok(pid) => service::get_online_playlist(&pid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_renamePlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+    name: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, name) {
+        Ok(nm) => service::playlist_rename(id, &nm),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deletePlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::playlist_delete(id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeFromPlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::playlist_remove(id, &vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_moveInPlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+    video_id: JString,
+    delta: jlong,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::playlist_move(id, &vid, delta),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSavedPlaylists(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_saved_playlists())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggleSavePlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_json: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, playlist_json) {
+        Ok(pj) => service::toggle_save_playlist(&pj),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setVideoRating(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+    rating: jint,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::set_video_rating(&vid, rating),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTranscript(
+    mut env: JNIEnv,
+    _cls: JClass,
+    caption_url: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, caption_url) {
+        Ok(u) => service::get_transcript(&u),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLiveChat(
+    mut env: JNIEnv,
+    _cls: JClass,
+    token: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, token) {
+        Ok(tok) => service::get_live_chat(&tok),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLocaleOptions(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_locale_options())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_blockChannel(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    name: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, name)) {
+        (Ok(cid), Ok(nm)) => service::block_channel(&cid, &nm),
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_unblockChannel(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, channel_id) {
+        Ok(cid) => service::unblock_channel(&cid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_exportBackupJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::export_backup_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_importBackupText(
+    mut env: JNIEnv,
+    _cls: JClass,
+    content: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, content) {
+        Ok(c) => service::import_backup_text(&c),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_trimOldHistory(
+    mut env: JNIEnv,
+    _cls: JClass,
+    days: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::trim_old_history(days))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_optimizeDatabase(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::optimize_database())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDbStats(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_db_stats())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getProfiles(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_profiles())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_createProfile(
+    mut env: JNIEnv,
+    _cls: JClass,
+    name: JString,
+    color: jint,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, name) {
+        Ok(nm) => service::create_profile(&nm, color as u32),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deleteProfile(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::delete_profile(id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setProfileChannel(
+    mut env: JNIEnv,
+    _cls: JClass,
+    profile_id: jlong,
+    channel_id: JString,
+    member: jboolean,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, channel_id) {
+        Ok(cid) => service::set_profile_channel(profile_id, &cid, member != 0),
+        Err(e) => service::err_json(e),
+    })
+}

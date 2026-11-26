@@ -1,0 +1,17 @@
+[package]
+name = "wetube-android-ffi"
+version = "0.7.2-alpha"
+edition = "2024"
+authors = ["WFS Project"]
+description = "JNI bridge exposing wetube-core to the WeTube Stream Android app"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wetube-core = { path = "../wetube-core" }
