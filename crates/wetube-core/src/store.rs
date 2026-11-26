@@ -6,7 +6,24 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+static INCOGNITO: AtomicBool = AtomicBool::new(false);
+
+pub fn incognito() -> bool {
+    INCOGNITO.load(Ordering::Relaxed)
+}
+
+pub fn set_incognito(on: bool) {
+    INCOGNITO.store(on, Ordering::Relaxed);
+}
+
+pub fn toggle_incognito() -> bool {
+    let next = !incognito();
+    set_incognito(next);
+    next
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +31,7 @@ pub struct Settings {
     // Appearance
     pub theme: String,
     pub accent: u32,
+    pub ui_language: String,
     pub start_page: String,
     pub grid_columns: u32,
     // Region
@@ -124,6 +142,39 @@ pub struct Settings {
     pub annotations: bool,
     /// keep page scrollbars on screen instead of showing them on hover
     pub always_scrollbars: bool,
+    // Studio audio & cinema viewing
+    pub stable_volume: bool,
+    pub audio_preset: String,
+    pub pitch_correction: bool,
+    pub video_aspect: String,
+    pub video_deband: bool,
+    pub show_continue_watching: bool,
+    pub restore_tabs: bool,
+    // Wave 4 Pro & Hardening
+    pub oled_black: bool,
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
+    pub audio_mono: bool,
+    pub audio_balance: f32,
+    pub download_embed_meta: bool,
+    pub download_sb_remove: bool,
+    pub download_rate_limit: String,
+    pub obs_now_playing: bool,
+    // Wave 5 Audio, Wellbeing & Diagnostics
+    pub audio_compressor: bool,
+    pub audio_silence_skip: bool,
+    pub break_reminder_mins: u32,
+    pub auto_backup_days: u32,
+    // Wave 6 Windows OS Integration & Pro Video Engine
+    pub minimize_to_tray: bool,
+    pub global_media_keys: bool,
+    pub video_sharpen: String,
+    pub hdr_tone_mapping: String,
+    // Serverless WeTube Cast / Mobile Remote Control
+    pub remote_enabled: bool,
+    pub remote_port: u16,
+    pub remote_require_pin: bool,
+    pub remote_device_name: String,
 }
 
 impl Default for Settings {
@@ -140,6 +191,7 @@ impl Default for Settings {
         Self {
             theme: "dark".into(),
             accent: 0xff0033,
+            ui_language: "en".into(),
             start_page: "home".into(),
             grid_columns: 0,
             region: "US".into(),
@@ -148,12 +200,12 @@ impl Default for Settings {
             display_server: "auto".into(),
             ytdlp_path: String::new(),
             proxy: String::new(),
-            default_quality: 1080,
+            default_quality: 0,
             codec_pref: "vp9".into(),
             default_speed: 1.0,
             remember_speed_per_channel: true,
             autoplay_next: true,
-            resume_playback: true,
+            resume_playback: false,
             volume: 80.0,
             hwdec: true,
             audio_only: false,
@@ -191,7 +243,7 @@ impl Default for Settings {
             feed_include_shorts: false,
             feed_include_live: true,
             download_dir: dirs::download_dir()
-                .map(|d| d.join("Stream Tube").to_string_lossy().into_owned())
+                .map(|d| d.join("WeTube Stream").to_string_lossy().into_owned())
                 .unwrap_or_default(),
             download_dir_chosen: false,
             download_format: "1080".into(),
@@ -224,6 +276,34 @@ impl Default for Settings {
             double_click_fullscreen: true,
             original_audio: true,
             hover_preview: true,
+            stable_volume: false,
+            audio_preset: "flat".into(),
+            pitch_correction: true,
+            video_aspect: "fit".into(),
+            video_deband: false,
+            show_continue_watching: true,
+            restore_tabs: false,
+            oled_black: false,
+            high_contrast: false,
+            reduced_motion: false,
+            audio_mono: false,
+            audio_balance: 0.0,
+            download_embed_meta: true,
+            download_sb_remove: false,
+            download_rate_limit: String::new(),
+            obs_now_playing: false,
+            audio_compressor: false,
+            audio_silence_skip: false,
+            break_reminder_mins: 0,
+            auto_backup_days: 0,
+            minimize_to_tray: false,
+            global_media_keys: false,
+            video_sharpen: "off".into(),
+            hdr_tone_mapping: "auto".into(),
+            remote_enabled: true,
+            remote_port: 38422,
+            remote_require_pin: true,
+            remote_device_name: String::new(),
         }
     }
 }
@@ -299,7 +379,7 @@ fn write_settings_file(s: &Settings) -> Result<()> {
 
 fn normalize_settings(s: &mut Settings) {
     const LADDER: [u32; 7] = [144, 240, 360, 480, 720, 1080, 1440];
-    if s.default_quality != 2160 && s.default_quality != 4320 && !LADDER.contains(&s.default_quality) {
+    if s.default_quality != 0 && s.default_quality != 2160 && s.default_quality != 4320 && !LADDER.contains(&s.default_quality) {
         s.default_quality = LADDER.iter().copied().filter(|l| *l <= s.default_quality.max(144)).max().unwrap_or(1080);
         if s.default_quality < 720 {
             s.default_quality = 1080;
@@ -308,6 +388,29 @@ fn normalize_settings(s: &mut Settings) {
     s.ui_scale = s.ui_scale.clamp(0.75, 1.5);
     if s.ui_scale == 0.0 {
         s.ui_scale = 1.0;
+    }
+    if !matches!(s.audio_preset.as_str(), "flat" | "cinema" | "voice" | "bass" | "night") {
+        s.audio_preset = "flat".into();
+    }
+    if !matches!(s.video_aspect.as_str(), "fit" | "fill" | "16:9" | "4:3") {
+        s.video_aspect = "fit".into();
+    }
+    if !matches!(s.video_sharpen.as_str(), "off" | "subtle" | "crisp") {
+        s.video_sharpen = "off".into();
+    }
+    if !matches!(s.hdr_tone_mapping.as_str(), "auto" | "bt.2390" | "reinhard" | "hable" | "clip") {
+        s.hdr_tone_mapping = "auto".into();
+    }
+    if !crate::i18n::is_supported(&s.ui_language) {
+        s.ui_language = "en".into();
+    }
+    if !s.audio_balance.is_finite() {
+        s.audio_balance = 0.0;
+    } else {
+        s.audio_balance = s.audio_balance.clamp(-1.0, 1.0);
+    }
+    if s.remote_port == 0 {
+        s.remote_port = 38422;
     }
 }
 
@@ -342,11 +445,22 @@ pub fn proxy_setting() -> Option<String> {
     (!p.trim().is_empty()).then_some(p)
 }
 
+static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Overrides the storage directory (used by mobile hosts such as Android `filesDir`).
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = DATA_DIR_OVERRIDE.set(dir);
+}
+
 pub fn data_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(d) = DATA_DIR_OVERRIDE.get() {
+        return d.clone();
+    }
     DIR.get_or_init(|| {
         // a separate profile (portable use, clean test runs)
-        if let Some(d) = std::env::var_os("STREAMTUBE_DATA_DIR").filter(|d| !d.is_empty()) {
+        if let Some(d) = std::env::var_os("WETUBE_STREAM_DATA_DIR").or_else(|| std::env::var_os("STREAMTUBE_DATA_DIR")).filter(|d| !d.is_empty()) {
             let d = PathBuf::from(d);
             let _ = std::fs::create_dir_all(&d);
             return d;
@@ -358,27 +472,31 @@ pub fn data_dir() -> PathBuf {
             let _ = std::fs::create_dir_all(&d);
             return d;
         }
-        let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-        let d = base.join("StreamTube");
-        // carry over data from the app's previous name
-        let old = base.join("Ferrotube");
-        if !d.exists() && old.exists() {
-            let _ = std::fs::rename(&old, &d);
-        }
-        let _ = std::fs::create_dir_all(&d);
-        // A -wal/-shm left without its database belongs to some other copy of it;
-        // SQLite would replay it onto whatever database is put there next and
-        // damage it, so drop it before anything opens the database.
-        if !d.join("streamtube.db").exists() {
-            let _ = std::fs::remove_file(d.join("streamtube.db-wal"));
-            let _ = std::fs::remove_file(d.join("streamtube.db-shm"));
-        }
-        if !d.join("streamtube.db").exists() && d.join("ferrotube.db").exists() {
-            for ext in ["", "-wal", "-shm"] {
-                let _ = std::fs::rename(d.join(format!("ferrotube.db{ext}")), d.join(format!("streamtube.db{ext}")));
+        #[cfg(not(test))]
+        {
+            let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+            // Keep existing profiles in place; new installs use the new brand.
+            let d = if base.join("StreamTube").exists() { base.join("StreamTube") } else { base.join("WeTubeStream") };
+            // carry over data from the app's previous name
+            let old = base.join("Ferrotube");
+            if !d.exists() && old.exists() {
+                let _ = std::fs::rename(&old, &d);
             }
+            let _ = std::fs::create_dir_all(&d);
+            // A -wal/-shm left without its database belongs to some other copy of it;
+            // SQLite would replay it onto whatever database is put there next and
+            // damage it, so drop it before anything opens the database.
+            if !d.join("streamtube.db").exists() {
+                let _ = std::fs::remove_file(d.join("streamtube.db-wal"));
+                let _ = std::fs::remove_file(d.join("streamtube.db-shm"));
+            }
+            if !d.join("streamtube.db").exists() && d.join("ferrotube.db").exists() {
+                for ext in ["", "-wal", "-shm"] {
+                    let _ = std::fs::rename(d.join(format!("ferrotube.db{ext}")), d.join(format!("streamtube.db{ext}")));
+                }
+            }
+            d
         }
-        d
     })
     .clone()
 }
@@ -393,13 +511,15 @@ const TABLES: &str = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value
      CREATE TABLE IF NOT EXISTS search_history (query TEXT PRIMARY KEY, at INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS feed_cache (channel_id TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS channel_speed (channel_id TEXT PRIMARY KEY, speed REAL NOT NULL);
-     CREATE TABLE IF NOT EXISTS saved_playlists (playlist_id TEXT PRIMARY KEY, json TEXT NOT NULL, added_at INTEGER NOT NULL);";
+     CREATE TABLE IF NOT EXISTS saved_playlists (playlist_id TEXT PRIMARY KEY, json TEXT NOT NULL, added_at INTEGER NOT NULL);
+     CREATE TABLE IF NOT EXISTS video_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, video_title TEXT NOT NULL, channel_name TEXT NOT NULL, thumbnail TEXT NOT NULL, timestamp_secs REAL NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL);";
 
 /// Opens the database and checks it. A damaged one (its pages no longer agree
 /// with each other, so lookups can return another row's data) is rebuilt from
 /// every row that can still be read, and the damaged file is kept beside it.
 fn open_checked(path: &std::path::Path) -> Connection {
     let conn = Connection::open(path).expect("open db");
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
     let ok = conn
         .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
         .map(|r| r == "ok")
@@ -407,7 +527,7 @@ fn open_checked(path: &std::path::Path) -> Connection {
     if ok {
         return conn;
     }
-    eprintln!("streamtube: the database failed its check, rebuilding it");
+    eprintln!("wetube-stream: the database failed its check, rebuilding it");
     let fresh = path.with_extension("db.rebuild");
     let _ = std::fs::remove_file(&fresh);
     if rebuild_into(&conn, &fresh).is_err() {
@@ -532,6 +652,28 @@ pub fn kv_set(key: &str, v: &str) {
     let _ = save_setting_json(key, &v);
 }
 
+fn generate_pin_6() -> String {
+    use rand::Rng;
+    let n: u32 = rand::rng().random_range(100_000..=999_999);
+    format!("{n:06}")
+}
+
+pub fn remote_pin() -> String {
+    if let Some(p) = kv_get("remote_pin")
+        && p.len() == 6
+        && p.bytes().all(|b| b.is_ascii_digit())
+    {
+        return p;
+    }
+    regenerate_remote_pin()
+}
+
+pub fn regenerate_remote_pin() -> String {
+    let pin = generate_pin_6();
+    kv_set("remote_pin", &pin);
+    pin
+}
+
 // ───────────────────────── subscriptions & profiles ─────────────────────────
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -541,15 +683,20 @@ pub struct Subscription {
     pub avatar: Option<String>,
 }
 
+pub fn is_valid_video_id(id: &str) -> bool {
+    let s = id.trim();
+    s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub fn subscriptions() -> Vec<Subscription> {
     let conn = db().lock();
-    let mut st = conn
-        .prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY name COLLATE NOCASE")
-        .unwrap();
-    st.query_map([], |r| Ok(Subscription { channel_id: r.get(0)?, name: r.get(1)?, avatar: r.get(2)? }))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect()
+    let Ok(mut st) = conn.prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY name COLLATE NOCASE") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| Ok(Subscription { channel_id: r.get(0)?, name: r.get(1)?, avatar: r.get(2)? })) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 pub fn is_subscribed(channel_id: &str) -> bool {
@@ -586,15 +733,19 @@ pub struct Profile {
 
 pub fn profiles() -> Vec<Profile> {
     let conn = db().lock();
-    let mut st = conn.prepare("SELECT id, name, color FROM profiles ORDER BY id").unwrap();
-    let mut ps: Vec<Profile> = st
-        .query_map([], |r| Ok(Profile { id: r.get(0)?, name: r.get(1)?, color: r.get::<_, i64>(2)? as u32, channels: vec![] }))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
+    let Ok(mut st) = conn.prepare("SELECT id, name, color FROM profiles ORDER BY id") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| Ok(Profile { id: r.get(0)?, name: r.get(1)?, color: r.get::<_, i64>(2)? as u32, channels: vec![] })) else {
+        return Vec::new();
+    };
+    let mut ps: Vec<Profile> = rows.filter_map(Result::ok).collect();
     for p in ps.iter_mut() {
-        let mut st = conn.prepare("SELECT channel_id FROM profile_channels WHERE profile_id=?1").unwrap();
-        p.channels = st.query_map([p.id], |r| r.get(0)).unwrap().filter_map(Result::ok).collect();
+        if let Ok(mut st) = conn.prepare("SELECT channel_id FROM profile_channels WHERE profile_id=?1")
+            && let Ok(crows) = st.query_map([p.id], |r| r.get(0))
+        {
+            p.channels = crows.filter_map(Result::ok).collect();
+        }
     }
     ps
 }
@@ -655,7 +806,7 @@ pub struct HistoryEntry {
 }
 
 pub fn history_add(v: &VideoItem) {
-    if !settings_snapshot().history_enabled {
+    if incognito() || !settings_snapshot().history_enabled {
         return;
     }
     if let Ok(j) = serde_json::to_string(v) {
@@ -668,7 +819,7 @@ pub fn history_add(v: &VideoItem) {
 }
 
 pub fn history_progress(video_id: &str, progress: f64, duration: f64) {
-    if !settings_snapshot().history_enabled {
+    if incognito() || !settings_snapshot().history_enabled {
         return;
     }
     let _ = db().lock().execute(
@@ -679,32 +830,35 @@ pub fn history_progress(video_id: &str, progress: f64, duration: f64) {
 
 pub fn history_list(query: &str, limit: usize) -> Vec<HistoryEntry> {
     let conn = db().lock();
-    let mut st = conn
-        .prepare("SELECT json, watched_at, progress, duration FROM history ORDER BY watched_at DESC")
-        .unwrap();
+    let Ok(mut st) = conn.prepare("SELECT json, watched_at, progress, duration FROM history ORDER BY watched_at DESC") else {
+        return Vec::new();
+    };
     let q = query.to_lowercase();
-    st.query_map([], |r| {
+    let Ok(rows) = st.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
-    })
-    .unwrap()
-    .filter_map(Result::ok)
-    .filter_map(|(j, t, p, d)| {
-        let v: VideoItem = serde_json::from_str(&j).ok()?;
-        Some(HistoryEntry { video: v, watched_at: t, progress: p, duration: d })
-    })
-    .filter(|h| q.is_empty() || h.video.title.to_lowercase().contains(&q) || h.video.channel_name.to_lowercase().contains(&q))
-    .take(limit)
-    .collect()
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .filter_map(|(j, t, p, d)| {
+            let v: VideoItem = serde_json::from_str(&j).ok()?;
+            Some(HistoryEntry { video: v, watched_at: t, progress: p, duration: d })
+        })
+        .filter(|h| q.is_empty() || h.video.title.to_lowercase().contains(&q) || h.video.channel_name.to_lowercase().contains(&q))
+        .take(limit)
+        .collect()
 }
 
 /// video_id -> (progress, duration)
 pub fn progress_map() -> HashMap<String, (f64, f64)> {
     let conn = db().lock();
-    let mut st = conn.prepare("SELECT video_id, progress, duration FROM history").unwrap();
-    st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect()
+    let Ok(mut st) = conn.prepare("SELECT video_id, progress, duration FROM history") else {
+        return HashMap::new();
+    };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))) else {
+        return HashMap::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 /// Merges an entry from the account's YouTube history: adds it when missing and keeps
@@ -740,10 +894,21 @@ pub fn history_clear() {
     let _ = db().lock().execute("DELETE FROM history", []);
 }
 
+pub fn history_clear_older_than(days: i64) -> usize {
+    let cutoff = crate::api::json::now().saturating_sub(days.max(0) * 86_400);
+    db().lock()
+        .execute("DELETE FROM history WHERE watched_at < ?1", [cutoff])
+        .unwrap_or(0)
+}
+
+pub fn history_clear_progress(video_id: &str) {
+    let _ = db().lock().execute("UPDATE history SET progress=0 WHERE video_id=?1", [video_id]);
+}
+
 // ───────────────────────── search history ─────────────────────────
 
 pub fn search_history_add(q: &str) {
-    if !settings_snapshot().search_history_enabled || q.trim().is_empty() {
+    if incognito() || !settings_snapshot().search_history_enabled || q.trim().is_empty() {
         return;
     }
     let _ = db().lock().execute(
@@ -754,13 +919,14 @@ pub fn search_history_add(q: &str) {
 
 pub fn search_history(prefix: &str, limit: usize) -> Vec<String> {
     let conn = db().lock();
-    let mut st = conn
-        .prepare("SELECT query FROM search_history WHERE query LIKE ?1 ORDER BY at DESC LIMIT ?2")
-        .unwrap();
-    st.query_map(params![format!("{}%", prefix.replace('%', "")), limit as i64], |r| r.get(0))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect()
+    let Ok(mut st) = conn.prepare("SELECT query FROM search_history WHERE query LIKE ?1 ESCAPE '\\' ORDER BY at DESC LIMIT ?2") else {
+        return Vec::new();
+    };
+    let escaped = prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let Ok(rows) = st.query_map(params![format!("{escaped}%"), limit as i64], |r| r.get(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 /// Adds searches made on other devices without moving existing entries;
@@ -793,14 +959,14 @@ pub struct LocalPlaylist {
 
 pub fn playlists() -> Vec<LocalPlaylist> {
     let conn = db().lock();
-    let mut st = conn
-        .prepare(
-            "SELECT p.id, p.name, p.protected, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id=p.id),
-                    (SELECT json FROM playlist_items i WHERE i.playlist_id=p.id ORDER BY position LIMIT 1)
-             FROM playlists p ORDER BY p.protected DESC, p.created_at",
-        )
-        .unwrap();
-    st.query_map([], |r| {
+    let Ok(mut st) = conn.prepare(
+        "SELECT p.id, p.name, p.protected, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id=p.id),
+                (SELECT json FROM playlist_items i WHERE i.playlist_id=p.id ORDER BY position LIMIT 1)
+         FROM playlists p ORDER BY p.protected DESC, p.created_at",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| {
         let j: Option<String> = r.get(4)?;
         Ok(LocalPlaylist {
             id: r.get(0)?,
@@ -809,10 +975,10 @@ pub fn playlists() -> Vec<LocalPlaylist> {
             count: r.get::<_, i64>(3)? as usize,
             thumbnail: j.and_then(|j| serde_json::from_str::<VideoItem>(&j).ok()).map(|v| v.thumbnail),
         })
-    })
-    .unwrap()
-    .filter_map(Result::ok)
-    .collect()
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 pub fn playlist_create(name: &str) -> i64 {
@@ -836,14 +1002,13 @@ pub fn playlist_delete(id: i64) {
 
 pub fn playlist_items(id: i64) -> Vec<VideoItem> {
     let conn = db().lock();
-    let mut st = conn
-        .prepare("SELECT json FROM playlist_items WHERE playlist_id=?1 ORDER BY position")
-        .unwrap();
-    st.query_map([id], |r| r.get::<_, String>(0))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter_map(|j| serde_json::from_str(&j).ok())
-        .collect()
+    let Ok(mut st) = conn.prepare("SELECT json FROM playlist_items WHERE playlist_id=?1 ORDER BY position") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([id], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).filter_map(|j| serde_json::from_str(&j).ok()).collect()
 }
 
 pub fn playlist_add(id: i64, v: &VideoItem) {
@@ -900,12 +1065,13 @@ pub fn playlist_move(id: i64, video_id: &str, delta: i64) {
 
 pub fn saved_playlists() -> Vec<crate::api::types::PlaylistItem> {
     let conn = db().lock();
-    let mut st = conn.prepare("SELECT json FROM saved_playlists ORDER BY added_at DESC").unwrap();
-    st.query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter_map(|j| serde_json::from_str(&j).ok())
-        .collect()
+    let Ok(mut st) = conn.prepare("SELECT json FROM saved_playlists ORDER BY added_at DESC") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).filter_map(|j| serde_json::from_str(&j).ok()).collect()
 }
 
 pub fn save_playlist(p: &crate::api::types::PlaylistItem, save: bool) {
@@ -990,6 +1156,404 @@ pub fn set_rating(video_id: &str, r: i8) {
     kv_set(&format!("rating:{video_id}"), &r.to_string());
 }
 
+// ───────────────────────── video notes & bookmarks ─────────────────────────
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct VideoNote {
+    pub id: i64,
+    pub video_id: String,
+    pub video_title: String,
+    pub channel_name: String,
+    pub thumbnail: String,
+    pub timestamp_secs: f64,
+    pub note: String,
+    pub created_at: i64,
+}
+
+pub fn video_notes_for(video_id: &str) -> Vec<VideoNote> {
+    let conn = db().lock();
+    let Ok(mut st) = conn.prepare("SELECT id, video_id, video_title, channel_name, thumbnail, timestamp_secs, note, created_at FROM video_notes WHERE video_id=?1 ORDER BY timestamp_secs ASC, id ASC") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([video_id], |r| {
+        Ok(VideoNote {
+            id: r.get(0)?,
+            video_id: r.get(1)?,
+            video_title: r.get(2)?,
+            channel_name: r.get(3)?,
+            thumbnail: r.get(4)?,
+            timestamp_secs: r.get(5)?,
+            note: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+pub fn video_notes_all(query: &str, limit: usize) -> Vec<VideoNote> {
+    let conn = db().lock();
+    let Ok(mut st) = conn.prepare("SELECT id, video_id, video_title, channel_name, thumbnail, timestamp_secs, note, created_at FROM video_notes ORDER BY created_at DESC, id DESC") else {
+        return Vec::new();
+    };
+    let q = query.trim().to_lowercase();
+    let Ok(rows) = st.query_map([], |r| {
+        Ok(VideoNote {
+            id: r.get(0)?,
+            video_id: r.get(1)?,
+            video_title: r.get(2)?,
+            channel_name: r.get(3)?,
+            thumbnail: r.get(4)?,
+            timestamp_secs: r.get(5)?,
+            note: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .filter(|n| {
+            q.is_empty()
+                || n.note.to_lowercase().contains(&q)
+                || n.video_title.to_lowercase().contains(&q)
+                || n.channel_name.to_lowercase().contains(&q)
+        })
+        .take(limit)
+        .collect()
+}
+
+pub fn video_note_add(v: &VideoItem, timestamp_secs: f64, note: &str) -> i64 {
+    let conn = db().lock();
+    let ts = timestamp_secs.max(0.0);
+    let clean = note.trim();
+    let body = if clean.is_empty() {
+        format!("Bookmark at {}", crate::api::json::format_duration(ts as u64))
+    } else {
+        clean.to_string()
+    };
+    let thumb = if v.thumbnail.is_empty() {
+        crate::api::innertube::default_thumb(&v.id)
+    } else {
+        v.thumbnail.clone()
+    };
+    let _ = conn.execute(
+        "INSERT INTO video_notes(video_id, video_title, channel_name, thumbnail, timestamp_secs, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![v.id, v.title, v.channel_name, thumb, ts, body, crate::api::json::now()],
+    );
+    conn.last_insert_rowid()
+}
+
+pub fn video_note_delete(id: i64) {
+    let _ = db().lock().execute("DELETE FROM video_notes WHERE id=?1", [id]);
+}
+
+// ───────────────────────── watch insights & continue watching ─────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelStat {
+    pub channel_name: String,
+    pub channel_id: Option<String>,
+    pub videos: usize,
+    pub watched_secs: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WatchInsights {
+    pub total_videos: usize,
+    pub total_watched_secs: f64,
+    pub completed_videos: usize,
+    pub streak_days: usize,
+    pub top_channels: Vec<ChannelStat>,
+    /// Last 84 UTC days `(day_index, count)` ending on `today`.
+    pub daily_activity: Vec<(i64, usize)>,
+}
+
+pub fn compute_watch_insights(entries: &[HistoryEntry], now_ts: i64) -> WatchInsights {
+    let mut total_watched_secs = 0.0;
+    let mut completed_videos = 0;
+    let mut days = std::collections::BTreeSet::<i64>::new();
+    let mut day_counts: HashMap<i64, usize> = HashMap::new();
+    let mut by_chan: HashMap<String, ChannelStat> = HashMap::new();
+
+    for e in entries {
+        let watched = e.progress.max(0.0);
+        total_watched_secs += watched;
+        if e.duration > 0.0 && watched / e.duration >= 0.85 {
+            completed_videos += 1;
+        }
+        if e.watched_at > 0 {
+            let d = e.watched_at.div_euclid(86_400);
+            days.insert(d);
+            *day_counts.entry(d).or_insert(0) += 1;
+        }
+        let cname = if e.video.channel_name.trim().is_empty() {
+            "Unknown channel".to_string()
+        } else {
+            e.video.channel_name.clone()
+        };
+        let key = e.video.channel_id.clone().unwrap_or_else(|| cname.to_lowercase());
+        let st = by_chan.entry(key).or_insert_with(|| ChannelStat {
+            channel_name: cname,
+            channel_id: e.video.channel_id.clone(),
+            videos: 0,
+            watched_secs: 0.0,
+        });
+        st.videos += 1;
+        st.watched_secs += watched;
+    }
+
+    let today = now_ts.div_euclid(86_400);
+    let mut cursor = if days.contains(&today) {
+        Some(today)
+    } else if days.contains(&(today - 1)) {
+        Some(today - 1)
+    } else {
+        None
+    };
+    let mut streak_days = 0;
+    while let Some(d) = cursor {
+        if days.contains(&d) {
+            streak_days += 1;
+            cursor = Some(d - 1);
+        } else {
+            break;
+        }
+    }
+
+    let mut top_channels: Vec<ChannelStat> = by_chan.into_values().collect();
+    top_channels.sort_by(|a, b| {
+        b.watched_secs
+            .partial_cmp(&a.watched_secs)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.videos.cmp(&a.videos))
+            .then_with(|| a.channel_name.cmp(&b.channel_name))
+    });
+    top_channels.truncate(5);
+
+    let daily_activity = ((today - 83)..=today)
+        .map(|d| (d, day_counts.get(&d).copied().unwrap_or(0)))
+        .collect();
+
+    WatchInsights {
+        total_videos: entries.len(),
+        total_watched_secs,
+        completed_videos,
+        streak_days,
+        top_channels,
+        daily_activity,
+    }
+}
+
+pub fn watch_insights() -> WatchInsights {
+    compute_watch_insights(&history_list("", 5000), crate::api::json::now())
+}
+
+pub fn continue_watching_candidates(entries: &[HistoryEntry], limit: usize) -> Vec<VideoItem> {
+    entries
+        .iter()
+        .filter(|e| e.progress >= 30.0 && e.duration > 60.0 && (e.progress / e.duration) < 0.90)
+        .map(|e| e.video.clone())
+        .take(limit)
+        .collect()
+}
+
+pub fn db_size_bytes() -> u64 {
+    std::fs::metadata(data_dir().join("streamtube.db")).map(|m| m.len()).unwrap_or(0)
+}
+
+pub fn feed_cache_clear() -> usize {
+    db().lock().execute("DELETE FROM feed_cache", []).unwrap_or(0)
+}
+
+pub fn optimize_db() -> Result<String, String> {
+    let conn = db().lock();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+        .map_err(|e| e.to_string())?;
+    conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())
+}
+
+pub fn playlist_recompact_or_dedup(id: i64) -> usize {
+    let items = playlist_items(id);
+    if items.len() < 2 {
+        return 0;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut keep = Vec::with_capacity(items.len());
+    let mut removed = 0usize;
+    for v in items {
+        if seen.insert(v.id.clone()) {
+            keep.push(v);
+        } else {
+            removed += 1;
+        }
+    }
+    let conn = db().lock();
+    for (idx, v) in keep.iter().enumerate() {
+        let _ = conn.execute(
+            "UPDATE playlist_items SET position=?3 WHERE playlist_id=?1 AND video_id=?2",
+            params![id, v.id, idx as i64],
+        );
+    }
+    removed
+}
+
+pub(crate) fn format_obs_now_playing_json(video: Option<&VideoItem>, playing: bool, time: f64, duration: f64, updated_at: i64) -> String {
+    let payload = match video {
+        Some(v) => serde_json::json!({
+            "id": v.id,
+            "title": v.title,
+            "channel": v.channel_name,
+            "url": format!("https://www.youtube.com/watch?v={}", v.id),
+            "thumbnail": v.thumbnail,
+            "playing": playing,
+            "position_secs": time.max(0.0),
+            "duration_secs": duration.max(0.0),
+            "updated_at": updated_at,
+        }),
+        None => serde_json::json!({
+            "id": serde_json::Value::Null,
+            "title": "",
+            "channel": "",
+            "url": "",
+            "thumbnail": "",
+            "playing": false,
+            "position_secs": 0.0,
+            "duration_secs": 0.0,
+            "updated_at": updated_at,
+        }),
+    };
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+}
+
+pub fn write_obs_now_playing(video: Option<&VideoItem>, playing: bool, time: f64, duration: f64) {
+    if !settings_snapshot().obs_now_playing {
+        return;
+    }
+    let path = data_dir().join("now_playing.json");
+    let json = format_obs_now_playing_json(video, playing, time, duration, crate::api::json::now());
+    let _ = std::fs::write(path, json);
+}
+
+pub(crate) fn prune_old_backups_in_dir(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(String, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name.starts_with("backup-") && name.ends_with(".json")).then_some((name, e.path()))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(keep.max(1)) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn run_backup_snapshot(keep: usize) -> anyhow::Result<PathBuf> {
+    let dir = data_dir().join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("backup-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let path = dir.join(name);
+    crate::import::export_backup(&path)?;
+    prune_old_backups_in_dir(&dir, keep);
+    kv_set("last_auto_backup", &crate::api::json::now().to_string());
+    Ok(path)
+}
+
+pub fn maybe_run_auto_backup() {
+    let days = settings_snapshot().auto_backup_days;
+    if days == 0 {
+        return;
+    }
+    let now = crate::api::json::now();
+    let last: i64 = kv_get("last_auto_backup").and_then(|s| s.parse().ok()).unwrap_or(0);
+    if now - last >= (days as i64) * 86_400 {
+        let _ = run_backup_snapshot(5);
+    }
+}
+
+fn redact_diagnostic_line(line: &str) -> String {
+    let mut s = line.to_string();
+    if let Some(dd) = dirs::data_dir().or_else(dirs::home_dir) {
+        let p = dd.to_string_lossy();
+        if !p.is_empty() {
+            s = s.replace(p.as_ref(), "<USER_DIR>");
+        }
+    }
+    // Redact embedded URL credentials (scheme://user:pass@host -> scheme://<redacted>@host)
+    for scheme in ["http://", "https://", "socks5://", "socks5h://"] {
+        while let Some(pos) = s.find(scheme) {
+            let after_scheme = pos + scheme.len();
+            let rest = &s[after_scheme..];
+            let host_end = rest.find(['/', ' ', '\t', '"', '\'']).unwrap_or(rest.len());
+            if let Some(at) = rest[..host_end].find('@') {
+                let mut next = String::with_capacity(s.len());
+                next.push_str(&s[..after_scheme]);
+                next.push_str("<redacted>@");
+                next.push_str(&rest[at + 1..]);
+                s = next;
+            } else {
+                break;
+            }
+        }
+    }
+    s
+}
+
+pub fn build_diagnostic_report(ytdlp: Option<&str>, ffmpeg: bool, mpv: bool) -> String {
+    let s = settings_snapshot();
+    let db_sz = format_bytes(db_size_bytes());
+    let n_subs = subscriptions().len();
+    let n_hist = progress_map().len();
+    let n_pl = playlists().len();
+    let n_notes = video_notes_all("", 10_000).len();
+    let mut out = String::new();
+    out.push_str(&format!("WeTube Stream Diagnostics ({})\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+    out.push_str(&format!("Version: {}\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(&format!("OS / Arch: {} / {}\n", std::env::consts::OS, std::env::consts::ARCH));
+    out.push_str(&format!("Theme: {} | UI Language: {} | Scale: {:.2}\n", s.theme, s.ui_language, s.ui_scale));
+    out.push_str(&format!("OLED Black: {} | High Contrast: {} | Reduced Motion: {}\n", s.oled_black, s.high_contrast, s.reduced_motion));
+    out.push_str(&format!("Backend: {} | Proxy configured: {}\n", s.stream_backend, !s.proxy.trim().is_empty()));
+    out.push_str(&format!("Engines: libmpv={} | yt-dlp={} | ffmpeg={}\n", mpv, ytdlp.unwrap_or("not installed"), ffmpeg));
+    out.push_str(&format!("Database: {db_sz} ({n_subs} subs, {n_hist} history, {n_pl} playlists, {n_notes} notes)\n"));
+    let crash_path = data_dir().join("crash.log");
+    if let Ok(raw) = std::fs::read_to_string(&crash_path) {
+        let tail: Vec<&str> = raw.lines().rev().take(20).collect();
+        if !tail.is_empty() {
+            out.push_str("\n--- Recent crash.log entries (latest first, redacted) ---\n");
+            for l in tail {
+                out.push_str(&redact_diagnostic_line(l));
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+pub fn export_diagnostic_report(ytdlp: Option<&str>, ffmpeg: bool, mpv: bool) -> anyhow::Result<PathBuf> {
+    let path = data_dir().join("wetube-diagnostics.txt");
+    let text = build_diagnostic_report(ytdlp, ffmpeg, mpv);
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+pub fn format_bytes(b: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+    if b >= GB {
+        format!("{:.2} GB", b as f64 / GB as f64)
+    } else if b >= MB {
+        format!("{:.1} MB", b as f64 / MB as f64)
+    } else if b >= KB {
+        format!("{:.0} KB", b as f64 / KB as f64)
+    } else {
+        format!("{b} B")
+    }
+}
+
 #[cfg(test)]
 mod settings_tests {
     use super::*;
@@ -1042,5 +1606,145 @@ mod settings_tests {
         assert!(damaged, "the damaged file is kept");
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watch_insights_computes_totals_streak_and_top_channels() {
+        let now = 100 * 86_400;
+        let mk = |id: &str, ch: &str, day_off: i64, prog: f64, dur: f64| HistoryEntry {
+            video: VideoItem {
+                id: id.into(),
+                title: id.into(),
+                channel_name: ch.into(),
+                channel_id: Some(ch.into()),
+                ..Default::default()
+            },
+            watched_at: now - day_off * 86_400,
+            progress: prog,
+            duration: dur,
+        };
+        let entries = vec![
+            mk("v1", "ChanA", 0, 540.0, 600.0),
+            mk("v2", "ChanA", 1, 120.0, 400.0),
+            mk("v3", "ChanB", 2, 100.0, 100.0),
+            mk("v4", "ChanC", 5, 50.0, 200.0),
+        ];
+        let ins = compute_watch_insights(&entries, now);
+        assert_eq!(ins.total_videos, 4);
+        assert!((ins.total_watched_secs - 810.0).abs() < 0.01);
+        assert_eq!(ins.completed_videos, 2);
+        assert_eq!(ins.streak_days, 3);
+        assert_eq!(ins.top_channels[0].channel_name, "ChanA");
+        assert_eq!(ins.top_channels[0].videos, 2);
+        assert_eq!(ins.daily_activity.len(), 84);
+        assert_eq!(ins.daily_activity.last().copied(), Some((100, 1)));
+        assert_eq!(ins.daily_activity[ins.daily_activity.len() - 2], (99, 1));
+    }
+
+    #[test]
+    fn diagnostic_report_redacts_secrets_and_includes_version() {
+        let rep = build_diagnostic_report(Some("2026.01.01"), true, true);
+        assert!(rep.contains(env!("CARGO_PKG_VERSION")));
+        assert!(rep.contains("Proxy configured:"));
+        assert!(!rep.contains("SAPISID"));
+    }
+
+    #[test]
+    fn backup_pruning_keeps_newest_n_files() {
+        let dir = std::env::temp_dir().join(format!("wt-bk-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["backup-20260101-000001.json", "backup-20260102-000001.json", "backup-20260103-000001.json", "other.txt"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        prune_old_backups_in_dir(&dir, 2);
+        assert!(!dir.join("backup-20260101-000001.json").exists());
+        assert!(dir.join("backup-20260102-000001.json").exists());
+        assert!(dir.join("backup-20260103-000001.json").exists());
+        assert!(dir.join("other.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn continue_watching_filters_unfinished_mid_video_entries() {
+        let mk = |id: &str, prog: f64, dur: f64| HistoryEntry {
+            video: VideoItem { id: id.into(), ..Default::default() },
+            watched_at: 1000,
+            progress: prog,
+            duration: dur,
+        };
+        let entries = vec![
+            mk("too_early", 10.0, 500.0),
+            mk("short_clip", 30.0, 45.0),
+            mk("finished", 550.0, 600.0),
+            mk("keep_1", 120.0, 600.0),
+            mk("keep_2", 45.0, 300.0),
+        ];
+        let cw = continue_watching_candidates(&entries, 8);
+        let ids: Vec<_> = cw.into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, vec!["keep_1", "keep_2"]);
+    }
+
+    #[test]
+    fn format_bytes_formats_human_units() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    #[test]
+    fn incognito_suppresses_history_and_search() {
+        let prev = incognito();
+        let vid = VideoItem { id: "incog_test_vid".into(), title: "Test".into(), ..Default::default() };
+        history_remove(&vid.id);
+        search_history_remove("incog_query_test");
+        set_incognito(true);
+        history_add(&vid);
+        history_progress(&vid.id, 12.0, 100.0);
+        search_history_add("incog_query_test");
+        assert!(!history_list("incog_test_vid", 10).iter().any(|h| h.video.id == "incog_test_vid"));
+        assert!(!search_history("incog_query_test", 10).iter().any(|q| q == "incog_query_test"));
+        set_incognito(prev);
+    }
+
+    #[test]
+    fn optimize_db_runs_integrity_check() {
+        assert_eq!(optimize_db().as_deref(), Ok("ok"));
+    }
+
+    #[test]
+    fn format_obs_now_playing_json_includes_expected_fields() {
+        let v = VideoItem {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Sample".into(),
+            channel_name: "Channel".into(),
+            thumbnail: "https://example.com/t.jpg".into(),
+            ..Default::default()
+        };
+        let s = format_obs_now_playing_json(Some(&v), true, 42.5, 180.0, 123456);
+        assert!(s.contains("\"title\": \"Sample\""));
+        assert!(s.contains("\"playing\": true"));
+        assert!(s.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        let empty = format_obs_now_playing_json(None, false, 0.0, 0.0, 123456);
+        assert!(empty.contains("\"playing\": false"));
+    }
+
+    #[test]
+    fn normalize_settings_preserves_auto_quality_zero() {
+        let mut s = settings_from_value(serde_json::json!({ "default_quality": 0 }));
+        normalize_settings(&mut s);
+        assert_eq!(s.default_quality, 0);
+        let mut invalid = settings_from_value(serde_json::json!({ "default_quality": 9999 }));
+        normalize_settings(&mut invalid);
+        assert_eq!(invalid.default_quality, 1440);
+    }
+
+    #[test]
+    fn is_valid_video_id_rejects_traversal_and_accepts_youtube_ids() {
+        assert!(is_valid_video_id("dQw4w9WgXcQ"));
+        assert!(is_valid_video_id("a_B-1234567"));
+        assert!(!is_valid_video_id("../evil/id"));
+        assert!(!is_valid_video_id("too_short"));
+        assert!(!is_valid_video_id("dQw4w9WgXcQ&list=PL1"));
     }
 }
