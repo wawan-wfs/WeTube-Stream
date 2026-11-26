@@ -4,12 +4,70 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-/// Turns a `streamtube:` link back into the YouTube URL it wraps.
-/// Accepts `streamtube://open?url=<encoded>`, `streamtube:https://…` and
-/// `streamtube://www.youtube.com/watch?v=…`; anything else is returned unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeepLinkAction {
+    Open(String),
+    Queue(String),
+    Pip(String),
+    Audio(String),
+    Search(String),
+    Clip { id: String, a: f64, b: f64 },
+}
+
+fn query_param(q: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    q.split('&')
+        .find_map(|kv| kv.strip_prefix(&prefix))
+        .map(crate::api::http::urldecode)
+}
+
+pub fn parse_action(arg: &str) -> DeepLinkAction {
+    let a = arg.trim().trim_matches('"');
+    let rest = a
+        .strip_prefix("wetube-stream:")
+        .or_else(|| a.strip_prefix("WETUBE-STREAM:"))
+        .or_else(|| a.strip_prefix("streamtube:"))
+        .or_else(|| a.strip_prefix("STREAMTUBE:"))
+        .map(|r| r.trim_start_matches('/'));
+    if let Some(rest) = rest {
+        if let Some(q) = rest.strip_prefix("queue?").or_else(|| rest.strip_prefix("queue/?")) {
+            if let Some(id) = query_param(q, "id").or_else(|| query_param(q, "v")).filter(|s| crate::store::is_valid_video_id(s)) {
+                return DeepLinkAction::Queue(id);
+            }
+        }
+        if let Some(q) = rest.strip_prefix("pip?").or_else(|| rest.strip_prefix("pip/?")) {
+            if let Some(id) = query_param(q, "id").or_else(|| query_param(q, "v")).filter(|s| crate::store::is_valid_video_id(s)) {
+                return DeepLinkAction::Pip(id);
+            }
+        }
+        if let Some(q) = rest.strip_prefix("audio?").or_else(|| rest.strip_prefix("audio/?")) {
+            if let Some(id) = query_param(q, "id").or_else(|| query_param(q, "v")).filter(|s| crate::store::is_valid_video_id(s)) {
+                return DeepLinkAction::Audio(id);
+            }
+        }
+        if let Some(q) = rest.strip_prefix("search?").or_else(|| rest.strip_prefix("search/?")) {
+            if let Some(query) = query_param(q, "q").filter(|s| !s.is_empty()) {
+                return DeepLinkAction::Search(query);
+            }
+        }
+        if let Some(q) = rest.strip_prefix("clip?").or_else(|| rest.strip_prefix("clip/?")) {
+            let id = query_param(q, "id").or_else(|| query_param(q, "v")).unwrap_or_default();
+            let start = query_param(q, "a").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
+            let end = query_param(q, "b").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
+            if crate::store::is_valid_video_id(&id) && end > start && start >= 0.0 {
+                return DeepLinkAction::Clip { id, a: start, b: end };
+            }
+        }
+    }
+    DeepLinkAction::Open(normalize(arg))
+}
+
+/// Turns a `wetube-stream:` link (or legacy `streamtube:` link) back into the YouTube URL it wraps.
+/// Accepts `wetube-stream://open?url=<encoded>`, `wetube-stream:https://…` and
+/// `wetube-stream://www.youtube.com/watch?v=…`; anything else is returned unchanged.
 pub fn normalize(arg: &str) -> String {
     let a = arg.trim().trim_matches('"');
-    let Some(rest) = a.strip_prefix("streamtube:").or_else(|| a.strip_prefix("STREAMTUBE:")) else {
+    let Some(rest) = a.strip_prefix("wetube-stream:").or_else(|| a.strip_prefix("WETUBE-STREAM:")).or_else(|| a.strip_prefix("streamtube:")).or_else(|| a.strip_prefix("STREAMTUBE:")) else {
         return a.to_string();
     };
     let rest = rest.trim_start_matches('/');
@@ -66,14 +124,14 @@ pub fn forward_to_running(arg: &str) -> bool {
     BufReader::new(stream).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
-/// Makes `streamtube://` links open this app when nothing handles them yet (the
+/// Makes `wetube-stream://` links open this app when nothing handles them yet (the
 /// portable zip; the installer registers them itself). Runs in the background.
 pub fn register_scheme() {
     #[cfg(windows)]
     std::thread::spawn(|| {
         use std::process::Command;
         let Ok(exe) = std::env::current_exe() else { return };
-        let key = r"HKCU\Software\Classes\streamtube";
+        let key = r"HKCU\Software\Classes\wetube-stream";
         let reg = |args: &[&str]| {
             let mut c = Command::new("reg");
             c.args(args);
@@ -85,7 +143,7 @@ pub fn register_scheme() {
         }
         let exe = exe.to_string_lossy();
         let cmd = format!("\"{exe}\" \"%1\"");
-        let _ = reg(&["add", key, "/ve", "/d", "URL:Stream Tube", "/f"])
+        let _ = reg(&["add", key, "/ve", "/d", "URL:WeTube Stream", "/f"])
             && reg(&["add", key, "/v", "URL Protocol", "/d", "", "/f"])
             && reg(&["add", &format!(r"{key}\DefaultIcon"), "/ve", "/d", &format!("{exe},0"), "/f"])
             && reg(&["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &cmd, "/f"]);
@@ -159,10 +217,25 @@ mod tests {
 
     #[test]
     fn scheme_links() {
+        assert_eq!(normalize("wetube-stream://open?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc"), "https://www.youtube.com/watch?v=abc");
+        assert_eq!(normalize("WETUBE-STREAM:https://youtu.be/abc"), "https://youtu.be/abc");
         assert_eq!(normalize("streamtube://open?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc"), "https://www.youtube.com/watch?v=abc");
         assert_eq!(normalize("streamtube:https://youtu.be/abc"), "https://youtu.be/abc");
         assert_eq!(normalize("streamtube://https:/youtu.be/abc"), "https://youtu.be/abc");
         assert_eq!(normalize("streamtube://www.youtube.com/watch?v=abc"), "https://www.youtube.com/watch?v=abc");
         assert_eq!(normalize("https://youtu.be/abc"), "https://youtu.be/abc");
+    }
+
+    #[test]
+    fn deep_link_v2_parses_actions() {
+        use super::{DeepLinkAction, parse_action};
+        assert_eq!(parse_action("wetube-stream://queue?id=dQw4w9WgXcQ"), DeepLinkAction::Queue("dQw4w9WgXcQ".into()));
+        assert_eq!(parse_action("wetube-stream://pip?v=dQw4w9WgXcQ"), DeepLinkAction::Pip("dQw4w9WgXcQ".into()));
+        assert_eq!(parse_action("wetube-stream://audio?id=dQw4w9WgXcQ"), DeepLinkAction::Audio("dQw4w9WgXcQ".into()));
+        assert_eq!(parse_action("wetube-stream://search?q=rust%20gpui"), DeepLinkAction::Search("rust gpui".into()));
+        assert_eq!(
+            parse_action("wetube-stream://clip?id=dQw4w9WgXcQ&a=10&b=25.5"),
+            DeepLinkAction::Clip { id: "dQw4w9WgXcQ".into(), a: 10.0, b: 25.5 }
+        );
     }
 }
