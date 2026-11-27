@@ -9,6 +9,236 @@ use gpui_kit::*;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+pub const AUDIO_PRESETS: &[(&str, &str)] = &[
+    ("flat", "Flat"),
+    ("cinema", "Cinema"),
+    ("voice", "Voice / Podcast"),
+    ("bass", "Bass boost"),
+    ("night", "Late night"),
+];
+
+pub const ASPECT_MODES: &[(&str, &str)] = &[
+    ("fit", "Fit (default)"),
+    ("fill", "Fill (21:9 crop)"),
+    ("16:9", "16:9"),
+    ("4:3", "4:3"),
+];
+
+pub const SHARPEN_MODES: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("subtle", "Subtle"),
+    ("crisp", "Crisp"),
+];
+
+pub const HDR_TONE_MAPPINGS: &[(&str, &str)] = &[
+    ("auto", "Auto"),
+    ("bt.2390", "BT.2390"),
+    ("reinhard", "Reinhard"),
+    ("hable", "Hable"),
+    ("clip", "Clip"),
+];
+
+pub fn build_video_filter(mirror: bool, sharpen: &str) -> String {
+    let mut parts: Vec<&'static str> = Vec::new();
+    if mirror {
+        parts.push("hflip");
+    }
+    match sharpen {
+        "subtle" => parts.push("lavfi=[unsharp=5:5:0.5:5:5:0.0]"),
+        "crisp" => parts.push("lavfi=[unsharp=5:5:0.9:5:5:0.0]"),
+        _ => {}
+    }
+    parts.join(",")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AbLoop {
+    pub a: f64,
+    pub b: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SleepTimer {
+    Until(std::time::Instant),
+    EndOfVideo,
+}
+
+#[derive(Clone)]
+pub struct OsdNotice {
+    pub icon: &'static str,
+    pub text: String,
+    pub until: std::time::Instant,
+}
+
+pub fn build_audio_filter(
+    stable_volume: bool,
+    preset: &str,
+    mono: bool,
+    balance: f32,
+    compressor: bool,
+    silence_skip: bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if stable_volume || preset == "night" {
+        parts.push("lavfi=[dynaudnorm=f=200:g=15:p=0.92:m=6]".into());
+    }
+    if compressor {
+        parts.push("lavfi=[acompressor=threshold=-20dB:ratio=4:attack=5:release=100]".into());
+    }
+    if silence_skip {
+        parts.push("lavfi=[silenceremove=stop_periods=-1:stop_duration=0.6:stop_threshold=-38dB]".into());
+    }
+    match preset {
+        "cinema" => parts.push("lavfi=[equalizer=f=60:t=q:w=1.0:g=3,equalizer=f=1000:t=q:w=1.2:g=1,equalizer=f=8000:t=q:w=1.0:g=2.5]".into()),
+        "voice" => parts.push("lavfi=[highpass=f=85,equalizer=f=250:t=q:w=1.2:g=-2,equalizer=f=3000:t=q:w=1.4:g=4.5,lowpass=f=11000]".into()),
+        "bass" => parts.push("lavfi=[equalizer=f=65:t=q:w=1.0:g=5.5,equalizer=f=140:t=q:w=1.0:g=3]".into()),
+        "night" => parts.push("lavfi=[equalizer=f=70:t=q:w=1.0:g=-3.5,equalizer=f=3200:t=q:w=1.4:g=2.5]".into()),
+        _ => {}
+    }
+    if mono {
+        parts.push("lavfi=[pan=mono|c0=0.5*c0+0.5*c1]".into());
+    } else if balance.is_finite() && balance.abs() >= 0.01 {
+        let bal = balance.clamp(-1.0, 1.0);
+        parts.push(format!("lavfi=[stereotools=balance_out={bal:.2}]"));
+    }
+    parts.join(",")
+}
+
+pub fn parse_audio_device_list(raw: &str) -> Vec<(String, String)> {
+    let Ok(vals) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else { return Vec::new() };
+    vals.into_iter()
+        .filter_map(|v| {
+            let name = v.get("name").and_then(|x| x.as_str())?.to_string();
+            let desc = v
+                .get("description")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&name)
+                .to_string();
+            Some((name, desc))
+        })
+        .collect()
+}
+
+pub fn ab_loop_next(cur: Option<AbLoop>, now: f64, duration: f64) -> Option<AbLoop> {
+    let t = if duration > 0.0 { now.clamp(0.0, duration) } else { now.max(0.0) };
+    match cur {
+        None => Some(AbLoop { a: t, b: None }),
+        Some(AbLoop { a, b: None }) => {
+            if (t - a).abs() < 0.25 {
+                None
+            } else if t > a {
+                Some(AbLoop { a, b: Some(t) })
+            } else {
+                Some(AbLoop { a: t, b: Some(a) })
+            }
+        }
+        Some(AbLoop { b: Some(_), .. }) => None,
+    }
+}
+
+pub fn ab_loop_wrap_target(ab: Option<AbLoop>, now: f64) -> Option<f64> {
+    match ab {
+        Some(AbLoop { a, b: Some(b) }) if now >= b => Some(a),
+        _ => None,
+    }
+}
+
+pub fn format_sleep_remaining(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+pub fn next_rotation(deg: i32) -> i32 {
+    (deg + 90).rem_euclid(360)
+}
+
+pub fn clamp_zoom(z: f64) -> f64 {
+    ((z * 100.0).round() / 100.0).clamp(-0.5, 1.5)
+}
+
+pub fn clamp_pan(p: f64) -> f64 {
+    ((p * 100.0).round() / 100.0).clamp(-0.5, 0.5)
+}
+
+pub fn clamp_audio_delay(s: f64) -> f64 {
+    ((s * 1000.0).round() / 1000.0).clamp(-2.0, 2.0)
+}
+
+pub fn clamp_sub_delay(s: f64) -> f64 {
+    ((s * 100.0).round() / 100.0).clamp(-10.0, 10.0)
+}
+
+fn queue_insert_next<T>(queue: &mut Vec<T>, pos: &mut Option<usize>, item: T) {
+    if let Some(i) = *pos {
+        queue.insert((i + 1).min(queue.len()), item);
+    } else {
+        queue.push(item);
+    }
+}
+
+fn queue_remove<T>(queue: &mut Vec<T>, pos: &mut Option<usize>, idx: usize) -> bool {
+    if idx >= queue.len() {
+        return false;
+    }
+    queue.remove(idx);
+    if queue.is_empty() {
+        *pos = None;
+    } else if let Some(p) = *pos {
+        if idx < p {
+            *pos = Some(p - 1);
+        } else if idx == p && p >= queue.len() {
+            *pos = Some(queue.len() - 1);
+        }
+    }
+    true
+}
+
+fn queue_move<T>(queue: &mut Vec<T>, pos: &mut Option<usize>, idx: usize, delta: isize) -> bool {
+    let to = idx as isize + delta;
+    if idx >= queue.len() || to < 0 || (to as usize) >= queue.len() || to as usize == idx {
+        return false;
+    }
+    let to = to as usize;
+    queue.swap(idx, to);
+    if let Some(p) = *pos {
+        if p == idx {
+            *pos = Some(to);
+        } else if p == to {
+            *pos = Some(idx);
+        }
+    }
+    true
+}
+
+fn queue_reverse_vec<T>(queue: &mut Vec<T>, pos: &mut Option<usize>) -> bool {
+    if queue.len() < 2 {
+        return false;
+    }
+    queue.reverse();
+    if let Some(p) = *pos {
+        *pos = Some(queue.len() - 1 - p);
+    }
+    true
+}
+
+fn queue_dedup_vec(queue: &mut Vec<VideoItem>, pos: &mut Option<usize>) -> usize {
+    if queue.len() < 2 {
+        return 0;
+    }
+    let active_id = pos.and_then(|i| queue.get(i)).map(|v| v.id.clone());
+    let mut seen = std::collections::HashSet::with_capacity(queue.len());
+    let before = queue.len();
+    queue.retain(|v| seen.insert(v.id.clone()));
+    if let Some(id) = active_id {
+        *pos = queue.iter().position(|v| v.id == id);
+    }
+    before - queue.len()
+}
+
 pub enum PlayerEvent {
     Ended,
     Loaded,
@@ -47,6 +277,7 @@ pub struct Player {
     pub caption: Option<usize>,
     pub queue: Vec<VideoItem>,
     pub queue_pos: Option<usize>,
+    pub last_cleared_queue: Option<(Vec<VideoItem>, Option<usize>)>,
     pub chapters: Vec<Chapter>,
     pub heatmap: Vec<(f64, f64, f32)>,
     /// archived annotations of the current video
@@ -61,10 +292,37 @@ pub struct Player {
     last_prop_notify: std::time::Instant,
     fallback_tried: bool,
     pub channel_id: Option<String>,
+    #[allow(dead_code)]
     pub last_activity: std::time::Instant,
     pub audio_track: Option<String>,
     /// "Stats for nerds" overlay
     pub show_stats: bool,
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub gamma: f64,
+    pub video_rotate: i32,
+    pub video_zoom: f64,
+    pub video_pan_x: f64,
+    pub video_pan_y: f64,
+    pub video_mirror: bool,
+    prefetched_next_id: Option<String>,
+    pub audio_delay: f64,
+    pub sub_delay: f64,
+    pub secondary_caption: Option<usize>,
+    pub ab_loop: Option<AbLoop>,
+    pub sleep_timer: Option<SleepTimer>,
+    sleep_task: Option<Task<()>>,
+    sleep_restore_vol: Option<f64>,
+    pub osd: Option<OsdNotice>,
+    osd_task: Option<Task<()>>,
+    auto_cap: u32,
+    stall_since: Option<std::time::Instant>,
+    stall_task: Option<Task<()>>,
+    pub local_file: Option<String>,
+    session_watch_secs: f64,
+    last_break_tick: Option<std::time::Instant>,
+    break_reminded_count: u32,
 }
 
 impl EventEmitter<PlayerEvent> for Player {}
@@ -95,6 +353,25 @@ pub fn enqueue(v: VideoItem, cx: &mut App) {
                 }
             }
             p.queue.push(v);
+        }
+        cx.notify();
+    });
+}
+
+pub fn enqueue_next(v: VideoItem, cx: &mut App) {
+    player(cx).update(cx, |p, cx| {
+        if p.video.is_none() {
+            p.queue.push(v.clone());
+            p.queue_pos = Some(p.queue.len() - 1);
+            p.play(v, None, cx);
+        } else {
+            if p.queue.is_empty() {
+                if let Some(cur) = p.video.clone() {
+                    p.queue.push(cur);
+                    p.queue_pos = Some(0);
+                }
+            }
+            queue_insert_next(&mut p.queue, &mut p.queue_pos, v);
         }
         cx.notify();
     });
@@ -146,8 +423,35 @@ impl Player {
             fallback_tried: false,
             channel_id: None,
             last_activity: std::time::Instant::now(),
+            last_cleared_queue: None,
             audio_track: None,
             show_stats: false,
+            brightness: 0.0,
+            contrast: 0.0,
+            saturation: 0.0,
+            gamma: 0.0,
+            video_rotate: 0,
+            video_zoom: 0.0,
+            video_pan_x: 0.0,
+            video_pan_y: 0.0,
+            video_mirror: false,
+            prefetched_next_id: None,
+            audio_delay: 0.0,
+            sub_delay: 0.0,
+            secondary_caption: None,
+            ab_loop: None,
+            sleep_timer: None,
+            sleep_task: None,
+            sleep_restore_vol: None,
+            osd: None,
+            osd_task: None,
+            auto_cap: 0,
+            stall_since: None,
+            stall_task: None,
+            local_file: None,
+            session_watch_secs: 0.0,
+            last_break_tick: None,
+            break_reminded_count: 0,
         }
         .with_cx(cx)
     }
@@ -185,7 +489,7 @@ impl Player {
             ("volume-max", "150"),
             ("hr-seek", "yes"),
             ("force-seekable", "yes"),
-            ("audio-client-name", "Stream Tube"),
+            ("audio-client-name", "WeTube Stream"),
             ("sub-font-size", "42"),
             ("sub-border-size", "2.5"),
             ("sub-auto", "no"),
@@ -217,6 +521,8 @@ impl Player {
         }) {
             Ok(m) => {
                 self.mpv = Some(m.clone());
+                self.apply_audio_filters();
+                self.apply_video_tuning();
                 cx.spawn(async move |this, cx| {
                     use futures::StreamExt;
                     let mut rx = rx;
@@ -261,13 +567,18 @@ impl Player {
                 if let Some(m) = &self.mpv {
                     if let Some(f) = m.take_frame() {
                         self.ambient_tick += 1;
-                        if self.ambient_tick % 12 == 1 && store::settings_snapshot().ambient_mode {
-                            if let Some(c) = average_color(&f.data, f.width, f.height) {
-                                let changed = self.ambient.map(|o| (o.r - c.r).abs() + (o.g - c.g).abs() + (o.b - c.b).abs() > 0.04).unwrap_or(true);
-                                if changed {
-                                    self.ambient = Some(c);
-                                    cx.emit(PlayerEvent::Ambient);
+                        if self.ambient_tick % 12 == 1 {
+                            let st = store::settings_snapshot();
+                            if st.ambient_mode && !st.reduced_motion {
+                                if let Some(c) = average_color(&f.data, f.width, f.height) {
+                                    let changed = self.ambient.map(|o| (o.r - c.r).abs() + (o.g - c.g).abs() + (o.b - c.b).abs() > 0.04).unwrap_or(true);
+                                    if changed {
+                                        self.ambient = Some(c);
+                                        cx.emit(PlayerEvent::Ambient);
+                                    }
                                 }
+                            } else if self.ambient.take().is_some() {
+                                cx.emit(PlayerEvent::Ambient);
                             }
                         }
                         if let Some(buf) = image::RgbaImage::from_raw(f.width, f.height, f.data) {
@@ -307,7 +618,8 @@ impl Player {
                         }
                     }
                 }
-                if eof {
+                if eof && !self.eof {
+                    self.eof = true;
                     self.on_ended(cx);
                 }
                 cx.notify();
@@ -326,7 +638,13 @@ impl Player {
                         self.on_time(cx);
                     }
                     ("duration", PropValue::Double(d)) => self.duration = d,
-                    ("pause", PropValue::Flag(b)) => self.paused = b,
+                    ("pause", PropValue::Flag(b)) => {
+                        self.paused = b;
+                        if let Some(v) = &self.video {
+                            let state = if b { "Paused" } else { "Playing" };
+                            crate::os_desktop::set_tray_tooltip(&format!("{} — WeTube Stream ({state})", v.title));
+                        }
+                    }
                     ("eof-reached", PropValue::Flag(b)) => {
                         if b && !self.eof {
                             self.eof = true;
@@ -334,7 +652,45 @@ impl Player {
                         }
                         self.eof = b;
                     }
-                    ("paused-for-cache", PropValue::Flag(b)) => self.buffering = b,
+                    ("paused-for-cache", PropValue::Flag(b)) => {
+                        self.buffering = b;
+                        if b && self.quality == 0 && !self.audio_only && !self.loading && !self.seeking && self.local_file.is_none() {
+                            if self.stall_since.is_none() {
+                                let started = std::time::Instant::now();
+                                self.stall_since = Some(started);
+                                self.stall_task = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(std::time::Duration::from_millis(4500)).await;
+                                    let _ = this.update(cx, |p, cx| {
+                                        if p.buffering
+                                            && p.quality == 0
+                                            && !p.audio_only
+                                            && !p.loading
+                                            && !p.seeking
+                                            && p.local_file.is_none()
+                                            && p.stall_since == Some(started)
+                                        {
+                                            let cur = p.current_height().max(p.auto_cap).max(if p.auto_cap == 0 { 1080 } else { p.auto_cap });
+                                            let mut quals = p.available_qualities();
+                                            if quals.is_empty() {
+                                                quals = vec![1080, 720, 480, 360];
+                                            }
+                                            let lower = quals.into_iter().filter(|&q| q < cur && q >= 360).max();
+                                            if let Some(lower) = lower {
+                                                p.auto_cap = lower;
+                                                p.stall_since = None;
+                                                p.stall_task = None;
+                                                p.show_osd("sliders-horizontal", format!("{} ({}p)", crate::i18n::t("player.quality_auto"), lower), cx);
+                                                p.load_current(Some(p.time), true, cx);
+                                            }
+                                        }
+                                    });
+                                }));
+                            }
+                        } else {
+                            self.stall_since = None;
+                            self.stall_task = None;
+                        }
+                    }
                     ("seeking", PropValue::Flag(b)) => self.seeking = b,
                     ("demuxer-cache-time", PropValue::Double(c)) => self.cache_time = c,
                     ("speed", PropValue::Double(s)) => self.speed = s,
@@ -355,6 +711,13 @@ impl Player {
 
     fn on_ended(&mut self, cx: &mut Context<Self>) {
         self.save_progress(true);
+        if matches!(self.sleep_timer, Some(SleepTimer::EndOfVideo)) {
+            self.sleep_timer = None;
+            self.set_paused(true);
+            toast(cx, "Sleep timer paused at end of video");
+            cx.notify();
+            return;
+        }
         if self.loop_video {
             self.seek_to(0.0);
             self.set_paused(false);
@@ -378,8 +741,32 @@ impl Player {
         }
     }
 
+    pub fn play_prev(&mut self, cx: &mut Context<Self>) {
+        if let Some(pos) = self.queue_pos {
+            if pos > 0 && self.time < 5.0 {
+                self.play_queue_index(pos - 1, cx);
+                return;
+            }
+        }
+        self.seek_to(0.0);
+        self.show_osd("skip-back", "Restarted", cx);
+    }
+
     fn on_time(&mut self, cx: &mut Context<Self>) {
         let t = self.time;
+        if let Some(a) = ab_loop_wrap_target(self.ab_loop, t) {
+            self.seek_to(a);
+            return;
+        }
+        // Pre-buffer next queue item when approaching the end of the current video.
+        if self.duration > 30.0 && (self.duration - t) <= 20.0 && (self.duration - t) > 0.5 {
+            if let Some(next_id) = self.queue_pos.and_then(|i| self.queue.get(i + 1)).map(|v| v.id.clone()) {
+                if self.prefetched_next_id.as_deref() != Some(next_id.as_str()) {
+                    self.prefetched_next_id = Some(next_id.clone());
+                    crate::api::streams::prefetch(&next_id);
+                }
+            }
+        }
         // progress save
         if (t - self.last_progress_save).abs() >= 5.0 {
             self.save_progress(false);
@@ -388,8 +775,40 @@ impl Player {
                 cx.default_global::<crate::ui::cards::Watched>().0.insert(id, (t, self.duration));
             }
         }
-        // SponsorBlock
+        // Break reminder timer (accumulated only during active non-paused playback)
         let s = store::settings_snapshot();
+        if !self.paused {
+            let now_inst = std::time::Instant::now();
+            if let Some(prev) = self.last_break_tick {
+                let dt = now_inst.saturating_duration_since(prev).as_secs_f64();
+                if dt > 0.0 && dt < 5.0 {
+                    self.session_watch_secs += dt;
+                }
+            }
+            self.last_break_tick = Some(now_inst);
+            if s.break_reminder_mins > 0 {
+                let threshold = (s.break_reminder_mins as f64) * 60.0 * ((self.break_reminded_count + 1) as f64);
+                if self.session_watch_secs >= threshold {
+                    self.break_reminded_count += 1;
+                    let weak = cx.entity().downgrade();
+                    crate::ui::toast_with_action(
+                        cx,
+                        format!("{} min watched — take a short break?", s.break_reminder_mins),
+                        Some((
+                            "Pause".into(),
+                            Arc::new(move |_, cx: &mut App| {
+                                if let Some(p) = weak.upgrade() {
+                                    p.update(cx, |p, _| p.set_paused(true));
+                                }
+                            }),
+                        )),
+                    );
+                }
+            }
+        } else {
+            self.last_break_tick = None;
+        }
+        // SponsorBlock
         if !s.sponsorblock || self.segments.is_empty() {
             return;
         }
@@ -486,11 +905,28 @@ impl Player {
             return;
         };
         self.load_serial += 1;
+        self.local_file = None;
         self.fallback_tried = false;
+        self.auto_cap = 0;
+        self.stall_since = None;
+        self.stall_task = None;
+        self.end_boost();
         let serial = self.load_serial;
         self.video = Some(video.clone());
         self.loading = true;
         self.error = None;
+        self.ab_loop = None;
+        self.video_rotate = 0;
+        self.video_zoom = 0.0;
+        self.video_pan_x = 0.0;
+        self.video_pan_y = 0.0;
+        self.video_mirror = false;
+        self.prefetched_next_id = None;
+        self.audio_delay = 0.0;
+        self.sub_delay = 0.0;
+        self.secondary_caption = None;
+        self.apply_video_tuning();
+        self.apply_sync();
         self.time = 0.0;
         self.duration = video.duration_secs.unwrap_or(0) as f64;
         self.eof = false;
@@ -510,6 +946,8 @@ impl Player {
         }
         let _ = mpv.command(&["stop"]);
         store::history_add(&video);
+        store::write_obs_now_playing(Some(&video), true, 0.0, self.duration);
+        crate::os_desktop::set_tray_tooltip(&format!("{} — WeTube Stream", video.title));
         // with the browser sign-in, the video goes into the account's YouTube history
         // and the position reported as it plays is where other devices resume
         crate::api::web::report_start(&video.id, self.duration);
@@ -658,13 +1096,19 @@ impl Player {
     fn load_current(&mut self, start: Option<f64>, keep_pause: bool, cx: &mut Context<Self>) {
         let (Some(mpv), Some(info)) = (self.mpv.clone(), self.streams.clone()) else { return };
         let s = store::settings_snapshot();
+        let hls_max = if self.quality == 0 { self.auto_cap } else { self.quality };
         let src = if info.hls_only {
             let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-            info.hls_url.as_deref().map(|u| crate::player::proxy::local_hls(u, self.quality, audio.as_deref()))
+            info.hls_url.as_deref().map(|u| crate::player::proxy::local_hls(u, hls_max, audio.as_deref()))
         } else if info.is_live || (info.video.is_empty() && info.muxed.is_empty()) {
             info.hls_url.clone()
         } else {
-            let (v, a) = streams::pick_formats(&info, self.quality, &s.codec_pref, self.audio_track.as_deref());
+            let dash_q = if self.quality == 0 {
+                if self.auto_cap > 0 { self.auto_cap } else { 1080 }
+            } else {
+                self.quality
+            };
+            let (v, a) = streams::pick_formats(&info, dash_q, &s.codec_pref, self.audio_track.as_deref());
             let v = if self.audio_only { None } else { v };
             if v.is_none() && a.is_none() {
                 info.muxed.last().map(|m| m.url.clone())
@@ -730,6 +1174,407 @@ impl Player {
         }
     }
 
+    pub fn apply_audio_filters(&self) {
+        let Some(m) = &self.mpv else { return };
+        let s = store::settings_snapshot();
+        m.set(
+            "af",
+            &build_audio_filter(
+                s.stable_volume,
+                &s.audio_preset,
+                s.audio_mono,
+                s.audio_balance,
+                s.audio_compressor,
+                s.audio_silence_skip,
+            ),
+        );
+        m.set_flag("audio-pitch-correction", s.pitch_correction);
+    }
+
+    pub fn audio_devices(&self) -> Vec<(String, String)> {
+        let Some(m) = &self.mpv else { return Vec::new() };
+        m.get_string("audio-device-list")
+            .map(|raw| parse_audio_device_list(&raw))
+            .unwrap_or_default()
+    }
+
+    pub fn current_audio_device(&self) -> String {
+        self.mpv
+            .as_ref()
+            .and_then(|m| m.get_string("audio-device"))
+            .unwrap_or_else(|| "auto".into())
+    }
+
+    pub fn set_audio_device(&mut self, name: &str, desc: &str, cx: &mut Context<Self>) {
+        if let Some(m) = &self.mpv {
+            m.set("audio-device", name);
+            self.show_osd("volume-2", format!("Audio: {desc}"), cx);
+            cx.notify();
+        }
+    }
+
+    pub fn load_local_subtitle(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(m) = &self.mpv else { return };
+        let path_str = path.to_string_lossy().into_owned();
+        if m.command(&["sub-add", &path_str, "select"]).is_ok() {
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("Subtitle");
+            self.show_osd("captions", fname.to_string(), cx);
+            cx.notify();
+        }
+    }
+
+    pub fn jump_to_live(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = &self.mpv {
+            let _ = m.command(&["seek", "100", "absolute-percent"]);
+        }
+        self.set_paused(false);
+        self.show_osd("radio", "Live", cx);
+        cx.notify();
+    }
+
+    pub fn play_local_file(&mut self, video: VideoItem, path: String, cx: &mut Context<Self>) {
+        self.save_progress(true);
+        let Some(mpv) = self.ensure_mpv(cx) else {
+            self.video = Some(video);
+            self.error = Some("libmpv is required to play local files inside WeTube Stream".into());
+            cx.notify();
+            return;
+        };
+        self.load_serial += 1;
+        self.auto_cap = 0;
+        self.stall_since = None;
+        self.stall_task = None;
+        self.end_boost();
+        self.ab_loop = None;
+        self.video_pan_x = 0.0;
+        self.video_pan_y = 0.0;
+        self.prefetched_next_id = None;
+        self.local_file = Some(path.clone());
+        self.video = Some(video.clone());
+        self.streams = None;
+        self.chapters.clear();
+        self.segments.clear();
+        self.heatmap.clear();
+        self.storyboard = None;
+        self.annotations = Arc::new(Vec::new());
+        self.loading = false;
+        self.error = None;
+        self.time = 0.0;
+        self.duration = video.duration_secs.unwrap_or(0) as f64;
+        self.paused = false;
+        self.apply_audio_filters();
+        self.apply_video_tuning();
+        self.apply_sync();
+        let _ = mpv.command(&["loadfile", &path, "replace"]);
+        mpv.set_flag("pause", false);
+        store::write_obs_now_playing(Some(&video), true, 0.0, self.duration);
+        crate::os_desktop::set_tray_tooltip(&format!("{} — WeTube Stream", video.title));
+        self.show_osd("hard-drive", "Playing offline file", cx);
+        cx.notify();
+    }
+
+    pub fn apply_video_tuning(&self) {
+        let Some(m) = &self.mpv else { return };
+        let s = store::settings_snapshot();
+        let (panscan, aspect) = match s.video_aspect.as_str() {
+            "fill" => (1.0, "-1"),
+            "16:9" => (0.0, "16:9"),
+            "4:3" => (0.0, "4:3"),
+            _ => (0.0, "-1"),
+        };
+        m.set_f64("panscan", panscan);
+        m.set("video-aspect-override", aspect);
+        m.set_flag("deband", s.video_deband);
+        m.set_f64("brightness", self.brightness);
+        m.set_f64("contrast", self.contrast);
+        m.set_f64("saturation", self.saturation);
+        m.set_f64("gamma", self.gamma);
+        m.set("video-rotate", &self.video_rotate.to_string());
+        m.set_f64("video-zoom", self.video_zoom);
+        m.set_f64("video-pan-x", self.video_pan_x);
+        m.set_f64("video-pan-y", self.video_pan_y);
+        let tone = match s.hdr_tone_mapping.as_str() {
+            "bt.2390" | "reinhard" | "hable" | "clip" => s.hdr_tone_mapping.as_str(),
+            _ => "auto",
+        };
+        m.set("tone-mapping", tone);
+        m.set("vf", &build_video_filter(self.video_mirror, &s.video_sharpen));
+    }
+
+    pub fn apply_sync(&self) {
+        let Some(m) = &self.mpv else { return };
+        m.set_f64("audio-delay", self.audio_delay);
+        m.set_f64("sub-delay", self.sub_delay);
+    }
+
+    pub fn set_picture(&mut self, brightness: f64, contrast: f64, saturation: f64, gamma: f64) {
+        self.brightness = brightness.clamp(-50.0, 50.0);
+        self.contrast = contrast.clamp(-50.0, 50.0);
+        self.saturation = saturation.clamp(-50.0, 50.0);
+        self.gamma = gamma.clamp(-50.0, 50.0);
+        self.apply_video_tuning();
+    }
+
+    pub fn reset_picture(&mut self) {
+        self.video_rotate = 0;
+        self.video_zoom = 0.0;
+        self.video_pan_x = 0.0;
+        self.video_pan_y = 0.0;
+        self.video_mirror = false;
+        self.set_picture(0.0, 0.0, 0.0, 0.0);
+    }
+
+    pub fn picture_modified(&self) -> bool {
+        self.brightness.abs() > 0.01
+            || self.contrast.abs() > 0.01
+            || self.saturation.abs() > 0.01
+            || self.gamma.abs() > 0.01
+            || self.video_rotate != 0
+            || self.video_zoom.abs() > 0.01
+            || self.video_pan_x.abs() > 0.01
+            || self.video_pan_y.abs() > 0.01
+            || self.video_mirror
+    }
+
+    pub fn rotate_video_cw(&mut self, cx: &mut Context<Self>) {
+        self.video_rotate = next_rotation(self.video_rotate);
+        self.apply_video_tuning();
+        self.show_osd("rotate-cw", format!("Rotate {}°", self.video_rotate), cx);
+    }
+
+    pub fn toggle_mirror(&mut self, cx: &mut Context<Self>) {
+        self.video_mirror = !self.video_mirror;
+        self.apply_video_tuning();
+        self.show_osd("flip-horizontal-2", if self.video_mirror { "Mirror on" } else { "Mirror off" }, cx);
+    }
+
+    pub fn adjust_zoom(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.video_zoom = clamp_zoom(self.video_zoom + delta);
+        if self.video_zoom <= 0.01 {
+            self.video_pan_x = 0.0;
+            self.video_pan_y = 0.0;
+        }
+        self.apply_video_tuning();
+        let ic = if delta >= 0.0 { "zoom-in" } else { "zoom-out" };
+        self.show_osd(ic, format!("Zoom {:+.0}%", self.video_zoom * 100.0), cx);
+    }
+
+    pub fn adjust_pan(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        self.video_pan_x = clamp_pan(self.video_pan_x + dx);
+        self.video_pan_y = clamp_pan(self.video_pan_y + dy);
+        self.apply_video_tuning();
+        self.show_osd("zoom-in", format!("Pan {:.0}%, {:.0}%", self.video_pan_x * 100.0, self.video_pan_y * 100.0), cx);
+    }
+
+    pub fn reset_pan(&mut self, cx: &mut Context<Self>) {
+        self.video_pan_x = 0.0;
+        self.video_pan_y = 0.0;
+        self.apply_video_tuning();
+        self.show_osd("rotate-ccw", "Pan centered", cx);
+    }
+
+    pub fn adjust_audio_delay(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.audio_delay = clamp_audio_delay(self.audio_delay + delta);
+        self.apply_sync();
+        self.show_osd("audio-waveform", format!("Audio sync {:+.0} ms", self.audio_delay * 1000.0), cx);
+    }
+
+    pub fn reset_audio_delay(&mut self, cx: &mut Context<Self>) {
+        self.audio_delay = 0.0;
+        self.apply_sync();
+        self.show_osd("audio-waveform", "Audio sync 0 ms", cx);
+    }
+
+    pub fn adjust_sub_delay(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.sub_delay = clamp_sub_delay(self.sub_delay + delta);
+        self.apply_sync();
+        self.show_osd("captions", format!("Subtitle sync {:+.2}s", self.sub_delay), cx);
+    }
+
+    pub fn reset_sub_delay(&mut self, cx: &mut Context<Self>) {
+        self.sub_delay = 0.0;
+        self.apply_sync();
+        self.show_osd("captions", "Subtitle sync 0.00s", cx);
+    }
+
+    pub fn show_osd(&mut self, icon: &'static str, text: impl Into<String>, cx: &mut Context<Self>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        self.osd = Some(OsdNotice { icon, text: text.into(), until });
+        self.osd_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1250)).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.osd.as_ref().is_some_and(|o| o.until == until) {
+                    p.osd = None;
+                    p.osd_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn cycle_ab_loop(&mut self, cx: &mut Context<Self>) {
+        self.ab_loop = ab_loop_next(self.ab_loop, self.time, self.duration);
+        match self.ab_loop {
+            Some(AbLoop { a, b: None }) => {
+                self.show_osd("repeat-1", format!("Loop A: {}", crate::api::json::format_duration(a as u64)), cx);
+            }
+            Some(AbLoop { a, b: Some(b) }) => {
+                self.show_osd(
+                    "repeat-1",
+                    format!(
+                        "A–B Loop: {} → {}",
+                        crate::api::json::format_duration(a as u64),
+                        crate::api::json::format_duration(b as u64)
+                    ),
+                    cx,
+                );
+            }
+            None => self.show_osd("repeat-1", "A–B Loop off", cx),
+        }
+    }
+
+    pub fn clear_ab_loop(&mut self, cx: &mut Context<Self>) {
+        if self.ab_loop.take().is_some() {
+            self.show_osd("repeat-1", "A–B Loop off", cx);
+        }
+    }
+
+    pub fn set_ab_loop_range(&mut self, a: f64, b: f64, label: &str, cx: &mut Context<Self>) {
+        let (a, b) = if a <= b { (a.max(0.0), b.max(0.0)) } else { (b.max(0.0), a.max(0.0)) };
+        if (b - a) < 0.25 {
+            return;
+        }
+        self.ab_loop = Some(AbLoop { a, b: Some(b) });
+        self.seek_to(a);
+        self.show_osd("repeat-1", format!("Loop: {label}"), cx);
+    }
+
+    pub fn set_sleep_minutes(&mut self, minutes: u64, cx: &mut Context<Self>) {
+        if let Some(vol) = self.sleep_restore_vol.take() {
+            self.set_volume(vol);
+        }
+        let target = std::time::Instant::now() + std::time::Duration::from_secs(minutes * 60);
+        self.sleep_timer = Some(SleepTimer::Until(target));
+        self.show_osd("timer", format!("Sleep timer: {minutes} min"), cx);
+        self.sleep_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            let keep = this
+                .update(cx, |p, cx| {
+                    let Some(SleepTimer::Until(deadline)) = p.sleep_timer else {
+                        return false;
+                    };
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        p.sleep_timer = None;
+                        p.sleep_task = None;
+                        let restore = p.sleep_restore_vol.take();
+                        p.set_paused(true);
+                        if let Some(v) = restore {
+                            p.volume = v;
+                            if let Some(m) = &p.mpv {
+                                m.set_f64("volume", v);
+                            }
+                        }
+                        p.show_osd("timer", "Sleep timer paused playback", cx);
+                        toast(cx, "Sleep timer paused playback");
+                        return false;
+                    }
+                    let rem = deadline.duration_since(now).as_secs_f64();
+                    if rem <= 5.0 {
+                        let base = *p.sleep_restore_vol.get_or_insert(p.volume);
+                        let faded = (base * (rem / 5.0).clamp(0.0, 1.0)).max(0.0);
+                        p.volume = faded;
+                        if let Some(m) = &p.mpv {
+                            m.set_f64("volume", faded);
+                        }
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        }));
+    }
+
+    pub fn set_sleep_end_of_video(&mut self, cx: &mut Context<Self>) {
+        self.sleep_task = None;
+        if let Some(vol) = self.sleep_restore_vol.take() {
+            self.set_volume(vol);
+        }
+        self.sleep_timer = Some(SleepTimer::EndOfVideo);
+        self.show_osd("timer", "Sleep: End of video", cx);
+    }
+
+    pub fn cancel_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        self.sleep_task = None;
+        self.sleep_timer = None;
+        if let Some(vol) = self.sleep_restore_vol.take() {
+            self.set_volume(vol);
+        }
+        self.show_osd("timer", "Sleep timer off", cx);
+    }
+
+    pub fn sleep_remaining_label(&self) -> Option<String> {
+        match self.sleep_timer {
+            Some(SleepTimer::EndOfVideo) => Some("End of video".into()),
+            Some(SleepTimer::Until(deadline)) => {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now()).as_secs();
+                Some(format_sleep_remaining(rem))
+            }
+            None => None,
+        }
+    }
+
+    pub fn queue_remove_at(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if queue_remove(&mut self.queue, &mut self.queue_pos, idx) {
+            cx.notify();
+        }
+    }
+
+    pub fn queue_move_item(&mut self, idx: usize, delta: isize, cx: &mut Context<Self>) {
+        if queue_move(&mut self.queue, &mut self.queue_pos, idx, delta) {
+            cx.notify();
+        }
+    }
+
+    pub fn queue_reverse(&mut self, cx: &mut Context<Self>) {
+        if queue_reverse_vec(&mut self.queue, &mut self.queue_pos) {
+            self.show_osd("arrow-up-down", crate::i18n::t("watch.q_reversed"), cx);
+            cx.notify();
+        }
+    }
+
+    pub fn queue_dedup(&mut self, cx: &mut Context<Self>) {
+        let removed = queue_dedup_vec(&mut self.queue, &mut self.queue_pos);
+        if removed > 0 {
+            self.show_osd("list-x", format!("{} (-{removed})", crate::i18n::t("watch.q_deduped")), cx);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_queue_with_undo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.queue.is_empty() {
+            return false;
+        }
+        let prev_q = std::mem::take(&mut self.queue);
+        let prev_pos = self.queue_pos.take();
+        self.last_cleared_queue = Some((prev_q, prev_pos));
+        cx.notify();
+        true
+    }
+
+    pub fn undo_clear_queue(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((q, pos)) = self.last_cleared_queue.take() else { return false };
+        self.queue = q;
+        self.queue_pos = pos;
+        self.show_osd("undo-2", crate::i18n::t("watch.q_restored"), cx);
+        cx.notify();
+        true
+    }
+
     /// Re-applies settings that affect the current playback.
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let s = store::settings_snapshot();
@@ -737,6 +1582,9 @@ impl Player {
         if let Some(m) = &self.mpv {
             m.set("hwdec", if s.hwdec { "auto-copy" } else { "no" });
         }
+        self.apply_audio_filters();
+        self.apply_video_tuning();
+        self.apply_sync();
         self.apply_caption_style();
         if self.video.is_some() {
             if s.audio_only != self.audio_only {
@@ -764,16 +1612,34 @@ impl Player {
     fn apply_caption(&mut self) {
         self.apply_caption_style();
         let (Some(mpv), Some(info)) = (&self.mpv, &self.streams) else { return };
+        mpv.set("secondary-sid", "no");
+        mpv.set("sid", "no");
+        for id in ["2", "1"] {
+            let _ = mpv.command(&["sub-remove", id]);
+        }
         let _ = mpv.command(&["sub-remove"]);
-        if let Some(c) = self.caption.and_then(|i| info.captions.get(i)) {
-            let _ = mpv.command(&["sub-add", &c.url, "select", &c.name, &c.lang]);
+        if let Some(primary) = self.caption {
+            if let Some(c) = info.captions.get(primary) {
+                let _ = mpv.command(&["sub-add", &c.url, "select", &c.name, &c.lang]);
+                if let Some(sec) = self.secondary_caption.filter(|&j| j != primary) {
+                    if let Some(c2) = info.captions.get(sec) {
+                        let _ = mpv.command(&["sub-add", &c2.url, "auto", &c2.name, &c2.lang]);
+                        mpv.set("secondary-sid", "auto");
+                    }
+                }
+            }
         } else {
-            mpv.set("sid", "no");
+            self.secondary_caption = None;
         }
     }
 
     pub fn set_caption(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
         self.caption = idx;
+        if idx.is_none() {
+            self.secondary_caption = None;
+        } else if self.secondary_caption == idx {
+            self.secondary_caption = None;
+        }
         self.apply_caption();
         if let Some(i) = idx {
             if let Some(c) = self.streams.as_ref().and_then(|s| s.captions.get(i)) {
@@ -786,6 +1652,16 @@ impl Player {
         } else {
             store::update_settings(|s| s.captions_enabled = false);
         }
+        cx.notify();
+    }
+
+    pub fn set_secondary_caption(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
+        if self.caption.is_none() && idx.is_some() {
+            toast(cx, "Enable primary captions first");
+            return;
+        }
+        self.secondary_caption = idx.filter(|&j| Some(j) != self.caption);
+        self.apply_caption();
         cx.notify();
     }
 
@@ -808,10 +1684,13 @@ impl Player {
     }
 
     pub fn set_quality(&mut self, q: u32, cx: &mut Context<Self>) {
-        if q > 0 && store::settings_snapshot().remember_quality {
+        if store::settings_snapshot().remember_quality {
             store::update_settings(|s| s.default_quality = q);
         }
         self.quality = q;
+        self.auto_cap = 0;
+        self.stall_since = None;
+        self.stall_task = None;
         let t = self.time;
         self.load_current(Some(t), true, cx);
     }
@@ -838,8 +1717,18 @@ impl Player {
             .as_ref()
             .map(|s| s.video.iter().filter(|f| f.height > 0).map(streams::fmt_class).collect())
             .unwrap_or_default();
+        if q.is_empty() {
+            q = self
+                .streams
+                .as_ref()
+                .map(|s| s.muxed.iter().filter(|f| f.height > 0).map(streams::fmt_class).collect())
+                .unwrap_or_default();
+        }
         q.sort_unstable_by(|a, b| b.cmp(a));
         q.dedup();
+        if q.is_empty() && self.streams.as_ref().is_some_and(|s| s.hls_url.is_some()) {
+            q = vec![1080, 720, 480, 360];
+        }
         q
     }
 
@@ -932,6 +1821,9 @@ impl Player {
     }
 
     pub fn set_paused(&mut self, p: bool) {
+        if p {
+            self.end_boost();
+        }
         self.paused = p;
         if let Some(m) = &self.mpv {
             m.set_flag("pause", p);
@@ -939,10 +1831,15 @@ impl Player {
         if p {
             self.save_progress(true);
         }
+        store::write_obs_now_playing(self.video.as_ref(), !p, self.time, self.duration);
+        if let Some(v) = &self.video {
+            let state = if p { "Paused" } else { "Playing" };
+            crate::os_desktop::set_tray_tooltip(&format!("{} — WeTube Stream ({state})", v.title));
+        }
     }
 
     pub fn seek_to(&mut self, t: f64) {
-        let t = if self.duration > 0.0 { t.clamp(0.0, self.duration - 0.1) } else { t.max(0.0) };
+        let t = if self.duration > 0.0 { t.clamp(0.0, (self.duration - 0.1).max(0.0)) } else { t.max(0.0) };
         self.time = t;
         if let Some(m) = &self.mpv {
             let _ = m.command(&["seek", &format!("{t}"), "absolute+exact"]);
@@ -996,6 +1893,7 @@ impl Player {
     }
 
     pub fn set_speed(&mut self, s: f64) {
+        self.boost = None;
         let s = (s * 100.0).round() / 100.0;
         let s = s.clamp(0.1, 5.0);
         self.speed = s;
@@ -1019,15 +1917,24 @@ impl Player {
         }
     }
 
+    pub fn frame_step_osd(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.paused {
+            self.set_paused(true);
+        }
+        self.frame_step(forward);
+        self.show_osd(if forward { "step-forward" } else { "step-back" }, if forward { "+1 frame" } else { "-1 frame" }, cx);
+    }
+
     pub fn screenshot(&mut self, cx: &mut Context<Self>) {
         if let Some(m) = &self.mpv {
-            let dir = dirs::picture_dir().unwrap_or_else(std::env::temp_dir).join("Stream Tube");
+            let dir = dirs::picture_dir().unwrap_or_else(std::env::temp_dir).join("WeTube Stream");
             let _ = std::fs::create_dir_all(&dir);
-            let name = format!(
-                "{}-{}.png",
-                self.video.as_ref().map(|v| v.id.as_str()).unwrap_or("frame"),
-                self.time as u64
-            );
+            let raw_id = self.video.as_ref().map(|v| v.id.as_str()).unwrap_or("frame");
+            let safe_id: String = raw_id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .collect();
+            let name = format!("{}-{}.png", if safe_id.is_empty() { "frame" } else { &safe_id }, self.time as u64);
             let path = dir.join(name);
             let _ = m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
             toast(cx, format!("Screenshot saved to {}", path.display()));
@@ -1040,14 +1947,41 @@ impl Player {
             crate::api::web::report_stop(&v.id, self.time);
         }
         self.load_serial += 1;
+        self.auto_cap = 0;
+        self.stall_since = None;
+        self.stall_task = None;
+        self.end_boost();
+        self.ab_loop = None;
+        self.video_rotate = 0;
+        self.video_zoom = 0.0;
+        self.video_pan_x = 0.0;
+        self.video_pan_y = 0.0;
+        self.video_mirror = false;
+        self.prefetched_next_id = None;
+        self.audio_delay = 0.0;
+        self.sub_delay = 0.0;
+        self.secondary_caption = None;
+        self.apply_video_tuning();
+        self.apply_sync();
+        self.sleep_task = None;
+        self.sleep_timer = None;
+        if let Some(vol) = self.sleep_restore_vol.take() {
+            self.set_volume(vol);
+        }
         if let Some(m) = &self.mpv {
             let _ = m.command(&["stop"]);
         }
         self.video = None;
+        self.local_file = None;
         self.streams = None;
         self.loading = false;
+        self.auto_cap = 0;
+        self.stall_since = None;
+        self.stall_task = None;
         self.queue.clear();
         self.queue_pos = None;
+        store::write_obs_now_playing(None, false, 0.0, 0.0);
+        crate::os_desktop::set_tray_tooltip("WeTube Stream");
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
         }
@@ -1190,5 +2124,131 @@ mod chapter_tests {
         assert_eq!(chapter_target(&c, 60.0, -1), Some(0.0));
         assert_eq!(chapter_target(&c, 10.0, -1), Some(0.0));
         assert_eq!(chapter_target(&[], 10.0, 1), None);
+    }
+}
+
+#[cfg(test)]
+mod studio_tests {
+    use super::{
+        AbLoop, VideoItem, ab_loop_next, ab_loop_wrap_target, build_audio_filter,
+        format_sleep_remaining, queue_dedup_vec, queue_insert_next, queue_move, queue_remove,
+        queue_reverse_vec,
+    };
+
+    #[test]
+    fn audio_filter_builds_expected_lavfi_chains() {
+        assert_eq!(build_audio_filter(false, "flat", false, 0.0, false, false), "");
+        assert_eq!(
+            build_audio_filter(true, "flat", false, 0.0, false, false),
+            "lavfi=[dynaudnorm=f=200:g=15:p=0.92:m=6]"
+        );
+        let cinema = build_audio_filter(true, "cinema", false, 0.0, false, false);
+        assert!(cinema.contains("dynaudnorm="));
+        assert!(cinema.contains("equalizer=f=60"));
+        let night = build_audio_filter(false, "night", false, 0.0, false, false);
+        assert!(night.contains("dynaudnorm="));
+        assert!(night.contains("equalizer=f=3200"));
+        assert!(build_audio_filter(false, "flat", true, 0.5, false, false).contains("pan=mono"));
+        assert!(build_audio_filter(false, "flat", false, -0.5, false, false).contains("stereotools=balance_out=-0.50"));
+        let pod = build_audio_filter(false, "flat", false, 0.0, true, true);
+        assert!(pod.contains("acompressor="));
+        assert!(pod.contains("silenceremove="));
+    }
+
+    #[test]
+    fn parse_audio_device_list_extracts_entries() {
+        let sample = r#"[{"name":"auto","description":"Autoselect device"},{"name":"wasapi/spk","description":"Speakers"}]"#;
+        let devs = super::parse_audio_device_list(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[1], ("wasapi/spk".into(), "Speakers".into()));
+        assert!(super::parse_audio_device_list("not json").is_empty());
+    }
+
+    #[test]
+    fn ab_loop_cycles_orders_and_wraps() {
+        let a = ab_loop_next(None, 12.0, 120.0);
+        assert_eq!(a, Some(AbLoop { a: 12.0, b: None }));
+        let ab = ab_loop_next(a, 30.0, 120.0);
+        assert_eq!(ab, Some(AbLoop { a: 12.0, b: Some(30.0) }));
+        assert_eq!(ab_loop_wrap_target(ab, 29.5), None);
+        assert_eq!(ab_loop_wrap_target(ab, 30.0), Some(12.0));
+        // If B is marked before A, endpoints swap cleanly.
+        let swapped = ab_loop_next(Some(AbLoop { a: 40.0, b: None }), 15.0, 120.0);
+        assert_eq!(swapped, Some(AbLoop { a: 15.0, b: Some(40.0) }));
+        assert_eq!(ab_loop_next(swapped, 20.0, 120.0), None);
+        // Very short range cancels instead of creating a degenerate loop.
+        assert_eq!(ab_loop_next(Some(AbLoop { a: 10.0, b: None }), 10.1, 120.0), None);
+    }
+
+    #[test]
+    fn sleep_timer_formats_minutes_and_hours() {
+        assert_eq!(format_sleep_remaining(65), "1:05");
+        assert_eq!(format_sleep_remaining(3665), "1h 01m");
+    }
+
+    #[test]
+    fn queue_helpers_keep_active_index_consistent() {
+        let mut q = vec!["a", "b", "c"];
+        let mut pos = Some(1);
+        queue_insert_next(&mut q, &mut pos, "x");
+        assert_eq!(q, vec!["a", "b", "x", "c"]);
+        assert_eq!(pos, Some(1));
+
+        assert!(queue_move(&mut q, &mut pos, 1, 1));
+        assert_eq!(q, vec!["a", "x", "b", "c"]);
+        assert_eq!(pos, Some(2));
+
+        assert!(queue_remove(&mut q, &mut pos, 0));
+        assert_eq!(q, vec!["x", "b", "c"]);
+        assert_eq!(pos, Some(1));
+    }
+
+    #[test]
+    fn queue_reverse_and_dedup_keep_active_index() {
+        let make = |id: &str| VideoItem {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        let mut q = vec![make("a"), make("b"), make("a"), make("c"), make("b")];
+        let mut pos = Some(3);
+        let removed = queue_dedup_vec(&mut q, &mut pos);
+        assert_eq!(removed, 2);
+        let ids: Vec<&str> = q.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+        assert_eq!(pos, Some(2));
+        assert!(queue_reverse_vec(&mut q, &mut pos));
+        let ids_rev: Vec<&str> = q.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids_rev, vec!["c", "b", "a"]);
+        assert_eq!(pos, Some(0));
+    }
+
+    #[test]
+    fn studio_geometry_and_sync_helpers_wrap_and_clamp() {
+        assert_eq!(super::next_rotation(0), 90);
+        assert_eq!(super::next_rotation(270), 0);
+        assert_eq!(super::clamp_zoom(0.254), 0.25);
+        assert_eq!(super::clamp_zoom(-2.0), -0.5);
+        assert_eq!(super::clamp_zoom(3.0), 1.5);
+        assert_eq!(super::clamp_pan(0.123), 0.12);
+        assert_eq!(super::clamp_pan(-1.0), -0.5);
+        assert_eq!(super::clamp_pan(1.0), 0.5);
+        assert_eq!(super::clamp_audio_delay(0.05), 0.05);
+        assert_eq!(super::clamp_audio_delay(5.0), 2.0);
+        assert_eq!(super::clamp_sub_delay(-12.0), -10.0);
+    }
+
+    #[test]
+    fn video_filter_combines_mirror_and_sharpen() {
+        assert_eq!(super::build_video_filter(false, "off"), "");
+        assert_eq!(super::build_video_filter(true, "off"), "hflip");
+        assert_eq!(
+            super::build_video_filter(false, "subtle"),
+            "lavfi=[unsharp=5:5:0.5:5:5:0.0]"
+        );
+        assert_eq!(
+            super::build_video_filter(true, "crisp"),
+            "hflip,lavfi=[unsharp=5:5:0.9:5:5:0.0]"
+        );
     }
 }
