@@ -24,6 +24,7 @@ pub struct Job {
     pub id: u64,
     pub video: VideoItem,
     pub format: String,
+    pub clip: Option<(f64, f64)>,
     pub status: JobStatus,
     pub progress: f32,
     pub detail: String,
@@ -105,6 +106,73 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
         return;
     }
     let fmt = format.unwrap_or_else(|| store::settings_snapshot().download_format.clone());
+    enqueue_job(video, fmt, None, cx);
+}
+
+pub fn format_ytdlp_section(start: f64, end: f64) -> String {
+    let a = start.min(end).max(0.0).floor() as u64;
+    let b = start.max(end).max((a + 1) as f64).ceil() as u64;
+    let fmt = |s: u64| format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60);
+    format!("*{}-{}", fmt(a), fmt(b))
+}
+
+pub fn start_clip(video: VideoItem, start_secs: f64, end_secs: f64, format: Option<String>, cx: &mut App) {
+    let a = start_secs.min(end_secs).max(0.0);
+    let b = start_secs.max(end_secs);
+    if b - a < 0.5 {
+        toast(cx, "A–B range is too short to export");
+        return;
+    }
+    if !store::settings_snapshot().download_dir_chosen {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Save downloads here".into()),
+        });
+        cx.spawn(async move |cx| {
+            let picked = rx.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next());
+            let _ = cx.update(|cx| match picked {
+                Some(dir) => {
+                    store::update_settings(|s| {
+                        s.download_dir = dir.to_string_lossy().into_owned();
+                        s.download_dir_chosen = true;
+                    });
+                    start_clip(video, a, b, format, cx);
+                }
+                None => toast(cx, "Clip export cancelled"),
+            });
+        })
+        .detach();
+        return;
+    }
+    if streams::ytdlp_path().is_none() {
+        crate::ui::toast_with_actions(
+            cx,
+            "Exporting A–B clips requires yt-dlp",
+            vec![(
+                format!("Get yt-dlp ({YTDLP_SIZE})").into(),
+                Arc::new(move |_, cx: &mut App| fetch_ytdlp(cx)),
+            )],
+        );
+        return;
+    }
+    if ffmpeg_path().is_none() {
+        crate::ui::toast_with_actions(
+            cx,
+            "Exporting A–B clips requires FFmpeg",
+            vec![(
+                format!("Get FFmpeg ({FFMPEG_SIZE})").into(),
+                Arc::new(move |_, cx: &mut App| fetch_ffmpeg(cx)),
+            )],
+        );
+        return;
+    }
+    let fmt = format.unwrap_or_else(|| store::settings_snapshot().download_format.clone());
+    enqueue_job(video, fmt, Some((a, b)), cx);
+}
+
+fn enqueue_job(video: VideoItem, fmt: String, clip: Option<(f64, f64)>, cx: &mut App) {
     // without yt-dlp only 360p (one combined stream) or audio can be saved
     if fmt != "audio" && fmt != "single" && streams::ytdlp_path().is_none() {
         if YTDLP_FETCHING.load(Ordering::SeqCst) {
@@ -158,6 +226,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
         id: d.next,
         video: video.clone(),
         format: fmt,
+        clip,
         status: JobStatus::Queued,
         progress: 0.0,
         detail: String::new(),
@@ -165,7 +234,11 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
     };
     let jobs = d.jobs.clone();
     jobs.lock().push(job.clone());
-    toast(cx, format!("Downloading “{}”", video.title));
+    if let Some((a, b)) = clip {
+        toast(cx, format!("Exporting clip {}-{}s: “{}”", a as u64, b as u64, video.title));
+    } else {
+        toast(cx, format!("Downloading “{}”", video.title));
+    }
     let jid = job.id;
     let cancel = job.cancel.clone();
     let jobs2 = jobs.clone();
@@ -222,7 +295,21 @@ fn ensure_ticking(cx: &mut App) {
                 .update(|cx| {
                     cx.refresh_windows();
                     let d = cx.default_global::<Downloads>();
-                    let active = d.jobs.lock().iter().any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                    let (active, avg_progress) = {
+                        let jobs = d.jobs.lock();
+                        let running: Vec<f32> = jobs
+                            .iter()
+                            .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running))
+                            .map(|j| j.progress.clamp(0.0, 1.0))
+                            .collect();
+                        if running.is_empty() {
+                            (false, None)
+                        } else {
+                            let sum: f32 = running.iter().sum();
+                            (true, Some(sum / running.len() as f32))
+                        }
+                    };
+                    crate::os_desktop::set_taskbar_progress(avg_progress, false);
                     if !active {
                         d.ticking = false;
                     }
@@ -249,19 +336,76 @@ fn sanitize(s: &str) -> String {
         .collect()
 }
 
+pub(crate) fn clip_tools_ready(has_ytdlp: bool, has_ffmpeg: bool) -> bool {
+    has_ytdlp && has_ffmpeg
+}
+
+pub(crate) fn ytdlp_extra_flags(s: &store::Settings, has_ffmpeg: bool) -> Vec<String> {
+    let mut flags = Vec::new();
+    let rate = s.download_rate_limit.trim();
+    if !rate.is_empty() {
+        flags.push("--limit-rate".into());
+        flags.push(rate.into());
+    }
+    if has_ffmpeg {
+        if s.sponsorblock {
+            flags.push("--sponsorblock-mark".into());
+            flags.push("all".into());
+        }
+        if s.download_sb_remove {
+            flags.push("--sponsorblock-remove".into());
+            flags.push("sponsor,selfpromo,interaction".into());
+        }
+        if s.download_embed_meta {
+            flags.push("--embed-metadata".into());
+            flags.push("--embed-thumbnail".into());
+            flags.push("--embed-chapters".into());
+        }
+    }
+    flags
+}
+
 fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
     let s = store::settings_snapshot();
     let dir = std::path::PathBuf::from(if s.download_dir.is_empty() { ".".into() } else { s.download_dir.clone() });
     std::fs::create_dir_all(&dir)?;
     let url = format!("https://www.youtube.com/watch?v={}", job.video.id);
+    if job.clip.is_some() && !clip_tools_ready(streams::ytdlp_path().is_some(), ffmpeg_path().is_some()) {
+        anyhow::bail!("A–B clip export requires yt-dlp and FFmpeg. Install them in Settings → Downloads.");
+    }
     if let Some(bin) = streams::ytdlp_path() {
         let fmt = match job.format.as_str() {
             "audio" => "bestaudio[ext=m4a]/bestaudio".to_string(),
             // one file with video and audio (no FFmpeg needed)
             "single" => "b".to_string(),
-            "best" => "bv*+ba/b".to_string(),
+            "best" | "gif" => "bv*+ba/b".to_string(),
             h => format!("bv*[height<={h}]+ba/b[height<={h}]/b"),
         };
+        if let Some((a, b)) = job.clip {
+            let section = format_ytdlp_section(a, b);
+            let clip_name = format!(
+                "{} [{}] [clip {}-{}]",
+                sanitize(&job.video.title).trim_end_matches('.').replace('%', "%%"),
+                sanitize(&job.video.id),
+                a.floor() as u64,
+                b.ceil() as u64
+            );
+            let mut args = vec!["--download-sections", section.as_str(), "--force-keyframes-at-cuts"];
+            if job.format == "gif" {
+                args.extend(["--recode-video", "gif"]);
+            }
+            return ytdlp_run(
+                &bin,
+                &dir,
+                &url,
+                &fmt,
+                &s,
+                &args,
+                Some(&clip_name),
+                cancel,
+                progress,
+            );
+        }
         let res = match ytdlp_run(&bin, &dir, &url, &fmt, &s, &[], None, cancel, progress) {
             Err(e) if e.to_string().contains("403") && !cancel.load(Ordering::SeqCst) => {
                 // a stream URL was refused: retry preferring the HLS formats, which don't need a PO token
@@ -284,7 +428,7 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
                         match streams::ios_hls_manifest(&job.video.id) {
                             Ok(manifest) => {
                                 let fmt = if job.format == "single" { "bv*+ba/b".to_string() } else { fmt.clone() };
-                                let name = format!("{} [{}]", sanitize(&job.video.title).trim_end_matches('.').replace('%', "%%"), job.video.id);
+                                let name = format!("{} [{}]", sanitize(&job.video.title).trim_end_matches('.').replace('%', "%%"), sanitize(&job.video.id));
                                 ytdlp_run(&bin, &dir, &manifest, &fmt, &s, &[], Some(&name), cancel, progress)
                                     .map_err(|e3| if e3.to_string() == "cancelled" { e3 } else { e })
                             }
@@ -300,15 +444,7 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
     native_download(job, &dir, cancel, progress)
 }
 
-/// yt-dlp extractor arguments for the iOS client, including the formats yt-dlp
-/// would otherwise hold back for lack of a PO token.
-pub const YTDLP_IOS: &str = "youtube:player_client=ios;formats=missing_pot";
-
-/// Whether a failed yt-dlp run is worth retrying through the iOS client.
-pub fn retry_with_ios(err: &str) -> bool {
-    let e = err.to_lowercase();
-    !e.contains("cancelled") && (e.contains("not available") || e.contains("unavailable") || e.contains("requested format") || e.contains("reloaded"))
-}
+pub use crate::api::streams::{YTDLP_IOS, retry_with_ios};
 
 /// `name`: the file name without extension, when the URL isn't a YouTube page
 /// (yt-dlp would otherwise name the file after the manifest).
@@ -327,6 +463,9 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
             // YouTube's bot check is triggered far more often on IPv6
             cmd.arg("--force-ipv4");
         }
+        for flag in ytdlp_extra_flags(s, ffmpeg_path().is_some()) {
+            cmd.arg(flag);
+        }
         // --print makes yt-dlp quiet, so progress is asked for explicitly in a fixed format.
         // Fragments and chunks download in parallel, which is much faster than one stream.
         cmd.args(["--newline", "--no-warnings", "--no-playlist", "--progress", "--progress-delta", "0.4"])
@@ -336,19 +475,16 @@ fn ytdlp_run(bin: &str, dir: &std::path::Path, url: &str, fmt: &str, s: &store::
                 Some(n) => dir.join(format!("{n}.%(ext)s")),
                 None => dir.join("%(title).150B [%(id)s].%(ext)s"),
             })
-            .args(["--print", "after_move:filepath"])
+            .args(["--print", "after_move:filepath", "--"])
             .arg(url)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if s.sponsorblock && ffmpeg_path().is_some() {
-            cmd.args(["--sponsorblock-mark", "all"]);
-        }
         hide_window(&mut cmd);
         let mut child = cmd.spawn()?;
         progress(0.0, "Getting video info…");
-        let stdout = child.stdout.take().unwrap();
+        let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("yt-dlp stdout unavailable"))?;
         // drain stderr on its own thread so a chatty yt-dlp can't block on a full pipe
-        let stderr = child.stderr.take().unwrap();
+        let stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("yt-dlp stderr unavailable"))?;
         let err_reader = std::thread::spawn(move || {
             let mut s = String::new();
             let _ = std::io::Read::read_to_string(&mut BufReader::new(stderr), &mut s);
@@ -402,7 +538,7 @@ fn native_download(job: &Job, dir: &std::path::Path, cancel: &AtomicBool, progre
         let m = info.muxed.iter().max_by_key(|m| m.height).ok_or_else(|| anyhow::anyhow!("no combined stream (install yt-dlp for high quality downloads)"))?;
         (m.clone(), "mp4")
     };
-    let path = dir.join(format!("{} [{}].{ext}", sanitize(&info.title), job.video.id));
+    let path = dir.join(format!("{} [{}].{ext}", sanitize(&info.title), sanitize(&job.video.id)));
     let mut f = std::fs::File::create(&path)?;
     crate::api::http::download_to(&fmt.url, &mut f, |done, total| {
         let p = total.map(|t| done as f32 / t as f32).unwrap_or(0.0);
@@ -429,7 +565,7 @@ pub fn open_external_at(id: &str, time: f64, cx: &mut App) {
     cx.spawn(async move |cx| {
         let res = crate::ui::blocking(move || launch_external(&id, time, &custom)).await;
         let _ = cx.update(|cx| match res {
-            Ok(name) => toast(cx, format!("Playing in {name}. Keep Stream Tube open while it plays")),
+            Ok(name) => toast(cx, format!("Playing in {name}. Keep WeTube Stream open while it plays")),
             Err(e) => toast(cx, format!("Couldn't open a video player: {e}")),
         });
     })
@@ -467,7 +603,7 @@ pub fn detect_player() -> Option<(&'static str, String)> {
 
 /// Resolves the streams and starts a player on them. The streams are served by the
 /// app's local proxy (YouTube refuses the open-ended requests media players make),
-/// so playback keeps working only while Stream Tube is open.
+/// so playback keeps working only while WeTube Stream is open.
 fn launch_external(id: &str, time: f64, custom: &str) -> anyhow::Result<String> {
     let info = streams::get_streams(id)?;
     let s = store::settings_snapshot();
@@ -552,7 +688,9 @@ fn open_with_default(info: &crate::api::types::StreamInfo, start: Option<u64>) -
     }
     m3u.push_str(&url);
     m3u.push('\n');
-    let path = std::env::temp_dir().join("streamtube-play.m3u");
+    let tmp_dir = store::data_dir().join("tmp");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let path = tmp_dir.join("wetube-stream-play.m3u");
     std::fs::write(&path, m3u)?;
     open::that(&path)?;
     Ok("your default player".into())
@@ -690,6 +828,7 @@ pub fn load_history(cx: &mut App) {
             id: d.next,
             video: s.video,
             format: s.format,
+            clip: None,
             status: match (s.path, s.error) {
                 (Some(p), _) => JobStatus::Done(p),
                 (None, e) => JobStatus::Failed(e.unwrap_or_default()),
@@ -765,6 +904,7 @@ fn repaint_while(flag: &'static AtomicBool, cx: &mut App) {
     .detach();
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn download_github_asset((repo, release, name): (&str, &str, &str), dest: &std::path::Path) -> anyhow::Result<()> {
     download_github_asset_progress((repo, release, name), dest, None)
 }
@@ -988,5 +1128,32 @@ mod kids_download_tests {
         assert!(path.contains("e_04ZrNroTo"));
         assert!(std::fs::metadata(&path).unwrap().len() > 1_000_000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    #[test]
+    fn ytdlp_section_formats_clip_range() {
+        assert_eq!(super::format_ytdlp_section(5.2, 65.8), "*00:00:05-00:01:06");
+        assert_eq!(super::format_ytdlp_section(120.0, 30.0), "*00:00:30-00:02:00");
+        assert_eq!(super::format_ytdlp_section(-4.0, 2.0), "*00:00:00-00:00:02");
+    }
+
+    #[test]
+    fn clip_prerequisite_and_extra_flags_behave_safely() {
+        assert!(!super::clip_tools_ready(false, true));
+        assert!(!super::clip_tools_ready(true, false));
+        assert!(super::clip_tools_ready(true, true));
+        let mut s = crate::store::Settings::default();
+        s.download_rate_limit = "2M".into();
+        s.download_embed_meta = true;
+        s.download_sb_remove = true;
+        s.sponsorblock = true;
+        let f = super::ytdlp_extra_flags(&s, true);
+        assert!(f.contains(&"--limit-rate".to_string()));
+        assert!(f.contains(&"2M".to_string()));
+        assert!(f.contains(&"--embed-metadata".to_string()));
+        assert!(f.contains(&"--sponsorblock-remove".to_string()));
     }
 }
