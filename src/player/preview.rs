@@ -76,7 +76,8 @@ pub fn hover(id: &str, hovered: bool, cx: &mut App) {
         }
         return;
     }
-    if !store::settings_snapshot().hover_preview {
+    let st = store::settings_snapshot();
+    if !st.hover_preview || st.reduced_motion {
         return;
     }
     // no previews while a video is playing (e.g. hovering "Up next")

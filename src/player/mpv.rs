@@ -68,6 +68,7 @@ struct Fns {
     command_async: unsafe extern "C" fn(*mut mpv_handle, u64, *mut *const c_char) -> c_int,
     observe_property: unsafe extern "C" fn(*mut mpv_handle, u64, *const c_char, c_int) -> c_int,
     wait_event: unsafe extern "C" fn(*mut mpv_handle, f64) -> *mut mpv_event,
+    #[allow(dead_code)]
     wakeup: unsafe extern "C" fn(*mut mpv_handle),
     free: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
@@ -97,6 +98,8 @@ fn lib() -> Result<&'static (Library, Fns)> {
                         candidates.push(p);
                     }
                 }
+                #[cfg(target_os = "macos")]
+                candidates.push(d.join("../Frameworks/libmpv.2.dylib"));
             }
         }
         #[cfg(windows)]
@@ -107,6 +110,14 @@ fn lib() -> Result<&'static (Library, Fns)> {
         // older distributions (Ubuntu 22.04, Debian 11) ship the same API as .so.1
         candidates.push("libmpv.so.1".into());
         candidates.push("libmpv.so".into());
+        #[cfg(target_os = "macos")]
+        {
+            for prefix in ["/opt/homebrew", "/usr/local"] {
+                let p = std::path::Path::new(prefix);
+                candidates.push(p.join("opt/mpv/lib/libmpv.2.dylib"));
+                candidates.push(p.join("lib/libmpv.2.dylib"));
+            }
+        }
         candidates.push("libmpv.2.dylib".into());
         let mut last_err = String::from("libmpv not found");
         // the error from a copy that is there but won't load says more than
@@ -207,7 +218,7 @@ pub enum MpvEvent {
 pub enum PropValue {
     Double(f64),
     Flag(bool),
-    Str(String),
+    Str(#[allow(dead_code)] String),
 }
 
 const OBSERVED: &[(&str, c_int)] = &[
@@ -238,6 +249,7 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+    #[allow(dead_code)]
     pub serial: u64,
 }
 
@@ -273,11 +285,30 @@ impl Mpv {
     pub fn new(options: &[(&str, &str)], events: impl Fn(MpvEvent) + Send + Sync + 'static) -> Result<Arc<Self>> {
         let (_, f) = lib()?;
         let events = Arc::new(events);
+        struct InitGuard {
+            f: &'static Fns,
+            h: *mut mpv_handle,
+            rctx: *mut mpv_render_context,
+        }
+        impl Drop for InitGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.rctx.is_null() {
+                        (self.f.rc_set_update_callback)(self.rctx, None, std::ptr::null_mut());
+                        (self.f.rc_free)(self.rctx);
+                    }
+                    if !self.h.is_null() {
+                        (self.f.terminate_destroy)(self.h);
+                    }
+                }
+            }
+        }
         unsafe {
             let h = (f.create)();
             if h.is_null() {
                 return Err(anyhow!("mpv_create failed"));
             }
+            let mut guard = InitGuard { f, h, rctx: std::ptr::null_mut() };
             for (k, v) in options {
                 let k = CString::new(*k)?;
                 let v = CString::new(*v)?;
@@ -309,9 +340,9 @@ impl Mpv {
             let mut rctx: *mut mpv_render_context = std::ptr::null_mut();
             let rc = (f.rc_create)(&mut rctx, h, params.as_mut_ptr());
             if rc < 0 {
-                (f.terminate_destroy)(h);
                 return Err(anyhow!("render context: {}", err_str(rc)));
             }
+            guard.rctx = rctx;
             (f.rc_set_update_callback)(rctx, Some(on_render_update), Arc::as_ptr(&render) as *mut c_void);
 
             let handle = Arc::new(Handle(h));
@@ -321,7 +352,7 @@ impl Mpv {
             let ev_handle = handle.clone();
             let ev_cb = events.clone();
             let t1 = std::thread::Builder::new().name("mpv-events".into()).spawn(move || {
-                let (_, f) = lib().unwrap();
+                let Ok((_, f)) = lib() else { return };
                 loop {
                     let e = (f.wait_event)(ev_handle.0, -1.0);
                     if e.is_null() {
@@ -337,29 +368,33 @@ impl Mpv {
                         EV_FILE_LOADED => ev_cb(MpvEvent::FileLoaded),
                         EV_PLAYBACK_RESTART => ev_cb(MpvEvent::PlaybackRestart),
                         EV_END_FILE => {
-                            let d = &*(e.data as *const mpv_event_end_file);
-                            // reason: 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
-                            ev_cb(MpvEvent::EndFile {
-                                eof: d.reason == 0,
-                                error: (d.reason == 4).then(|| err_str(d.error)),
-                            });
+                            if !e.data.is_null() {
+                                let d = &*(e.data as *const mpv_event_end_file);
+                                // reason: 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
+                                ev_cb(MpvEvent::EndFile {
+                                    eof: d.reason == 0,
+                                    error: (d.reason == 4).then(|| err_str(d.error)),
+                                });
+                            }
                         }
                         EV_PROPERTY_CHANGE => {
-                            let p = &*(e.data as *const mpv_event_property);
-                            let idx = e.reply_userdata as usize;
-                            if idx < OBSERVED.len() && !p.data.is_null() {
-                                let name = OBSERVED[idx].0;
-                                let val = match p.format {
-                                    MPV_FORMAT_DOUBLE => Some(PropValue::Double(*(p.data as *const f64))),
-                                    MPV_FORMAT_FLAG => Some(PropValue::Flag(*(p.data as *const c_int) != 0)),
-                                    MPV_FORMAT_STRING => {
-                                        let s = *(p.data as *const *const c_char);
-                                        (!s.is_null()).then(|| PropValue::Str(CStr::from_ptr(s).to_string_lossy().into_owned()))
+                            if !e.data.is_null() {
+                                let p = &*(e.data as *const mpv_event_property);
+                                let idx = e.reply_userdata as usize;
+                                if idx < OBSERVED.len() && !p.data.is_null() {
+                                    let name = OBSERVED[idx].0;
+                                    let val = match p.format {
+                                        MPV_FORMAT_DOUBLE => Some(PropValue::Double(*(p.data as *const f64))),
+                                        MPV_FORMAT_FLAG => Some(PropValue::Flag(*(p.data as *const c_int) != 0)),
+                                        MPV_FORMAT_STRING => {
+                                            let s = *(p.data as *const *const c_char);
+                                            (!s.is_null()).then(|| PropValue::Str(CStr::from_ptr(s).to_string_lossy().into_owned()))
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(v) = val {
+                                        ev_cb(MpvEvent::Prop(name, v));
                                     }
-                                    _ => None,
-                                };
-                                if let Some(v) = val {
-                                    ev_cb(MpvEvent::Prop(name, v));
                                 }
                             }
                         }
@@ -372,12 +407,12 @@ impl Mpv {
             let r = render.clone();
             let frame_cb = events.clone();
             let rc_ptr = RenderCtx(rctx);
-            let t2 = std::thread::Builder::new().name("mpv-render".into()).spawn(move || {
+            let t2 = match std::thread::Builder::new().name("mpv-render".into()).spawn(move || {
                 let rc_ptr = rc_ptr;
-                let (_, f) = lib().unwrap();
+                let Ok((_, f)) = lib() else { return };
                 let mut buf: Vec<Block> = Vec::new();
                 let mut last_size = (0u32, 0u32);
-                let fmt = CString::new("bgr0").unwrap();
+                let Ok(fmt) = CString::new("bgr0") else { return };
                 loop {
                     {
                         let mut w = r.wake.lock();
@@ -438,7 +473,20 @@ impl Mpv {
                     frame_cb(MpvEvent::Frame);
                 }
                 (f.rc_free)(rc_ptr.0);
-            })?;
+            }) {
+                Ok(t) => t,
+                Err(e) => {
+                    mpv.threads.lock().push(t1);
+                    let quit = CString::new("quit").expect("static");
+                    let mut args = [quit.as_ptr(), std::ptr::null()];
+                    (f.command)(h, args.as_mut_ptr());
+                    guard.h = std::ptr::null_mut();
+                    drop(guard);
+                    return Err(e.into());
+                }
+            };
+            guard.rctx = std::ptr::null_mut();
+            guard.h = std::ptr::null_mut();
             mpv.threads.lock().extend([t1, t2]);
             Ok(mpv)
         }
