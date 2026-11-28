@@ -2,7 +2,7 @@
 //! taskbar icon, the desktop / Start menu shortcuts (Windows) and the menu icon (Linux).
 //!
 //! The icons are made by `tools/accent_icons.py` (assets/accent/) and, on Windows,
-//! embedded as icon resources 101.. (see assets/streamtube.rc).
+//! embedded as icon resources 101.. (see assets/wetube-stream.rc).
 use gpui_kit::*;
 
 /// Accent colours with a ready-made icon, in resource order (101, 102, ...).
@@ -200,7 +200,7 @@ fn update_menu_icon(accent: u32) {
     };
     let Some(base) = dirs::data_dir() else { return };
     let dir = base.join("icons/hicolor/256x256/apps");
-    let path = dir.join("streamtube.png");
+    let path = dir.join("wetube-stream.png");
     if std::fs::read(&path).map(|b| b == png).unwrap_or(false) {
         return;
     }

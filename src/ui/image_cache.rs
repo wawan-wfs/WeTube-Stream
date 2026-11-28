@@ -26,7 +26,7 @@ enum Slot {
     /// app assets (logo SVGs and such): gpui's own loader
     Gpui(ImageCacheItem),
     /// web images: fetched and downscaled here
-    Web(Rc<RefCell<Own>>, Task<()>),
+    Web(Rc<RefCell<Own>>, #[allow(dead_code)] Task<()>),
 }
 
 impl Slot {

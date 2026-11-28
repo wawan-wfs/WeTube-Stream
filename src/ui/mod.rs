@@ -1,4 +1,5 @@
 pub mod app;
+pub mod app_helpers;
 pub mod app_icon;
 pub mod cards;
 pub mod image_cache;
@@ -25,10 +26,14 @@ pub struct Pal {
     pub text2: Hsla,
     pub text3: Hsla,
     pub accent: Hsla,
+    pub on_accent: Hsla,
     pub link: Hsla,
+    pub success: Hsla,
+    pub danger: Hsla,
     pub chip: Hsla,
     pub chip_active_bg: Hsla,
     pub chip_active_fg: Hsla,
+    #[allow(dead_code)]
     pub overlay: Hsla,
 }
 
@@ -36,20 +41,46 @@ impl Global for Pal {}
 
 impl Pal {
     pub fn new(dark: bool, accent: u32) -> Self {
+        Self::with_options(dark, accent, false, false)
+    }
+
+    pub fn with_options(dark: bool, accent: u32, oled_black: bool, high_contrast: bool) -> Self {
         if dark {
+            let (bg, surface, surface2, hover, border, chip) = if oled_black {
+                (
+                    rgb(0x000000).into(),
+                    rgb(0x0a0a0c).into(),
+                    rgb(0x141418).into(),
+                    rgb(0x26262c).into(),
+                    rgb(if high_contrast { 0x5c5c66 } else { 0x2e2e36 }).into(),
+                    rgb(0x18181d).into(),
+                )
+            } else {
+                (
+                    rgb(0x111113).into(),
+                    rgb(0x1b1b1e).into(),
+                    rgb(0x242427).into(),
+                    rgb(0x333337).into(),
+                    rgb(if high_contrast { 0x646470 } else { 0x36363b }).into(),
+                    rgb(0x242427).into(),
+                )
+            };
             Self {
                 dark,
-                bg: rgb(0x0f0f0f).into(),
-                surface: rgb(0x212121).into(),
-                surface2: rgb(0x282828).into(),
-                hover: rgb(0x3a3a3a).into(),
-                border: rgb(0x303030).into(),
-                text: rgb(0xf1f1f1).into(),
-                text2: rgb(0xaaaaaa).into(),
-                text3: rgb(0x717171).into(),
+                bg,
+                surface,
+                surface2,
+                hover,
+                border,
+                text: rgb(if high_contrast { 0xffffff } else { 0xf3f3f5 }).into(),
+                text2: rgb(if high_contrast { 0xd8d8e0 } else { 0xb8b8c0 }).into(),
+                text3: rgb(if high_contrast { 0xc0c0ca } else { 0xa1a1aa }).into(),
                 accent: rgb(accent).into(),
+                on_accent: rgb(contrast_foreground(accent)).into(),
                 link: rgb(0x3ea6ff).into(),
-                chip: rgb(0x272727).into(),
+                success: rgb(0x75ce87).into(),
+                danger: rgb(0xff8a80).into(),
+                chip,
                 chip_active_bg: rgb(0xf1f1f1).into(),
                 chip_active_fg: rgb(0x0f0f0f).into(),
                 overlay: hsla(0., 0., 0., 0.8),
@@ -57,18 +88,21 @@ impl Pal {
         } else {
             Self {
                 dark,
-                bg: rgb(0xffffff).into(),
-                surface: rgb(0xf2f2f2).into(),
+                bg: rgb(if high_contrast { 0xffffff } else { 0xf6f6f7 }).into(),
+                surface: rgb(0xffffff).into(),
                 surface2: rgb(0xffffff).into(),
-                hover: rgb(0xe5e5e5).into(),
-                border: rgb(0xe0e0e0).into(),
-                text: rgb(0x0f0f0f).into(),
-                text2: rgb(0x606060).into(),
-                text3: rgb(0x909090).into(),
+                hover: rgb(0xe6e6e9).into(),
+                border: rgb(if high_contrast { 0x767680 } else { 0xdddddf }).into(),
+                text: rgb(if high_contrast { 0x000000 } else { 0x19191d }).into(),
+                text2: rgb(if high_contrast { 0x2c2c34 } else { 0x51515b }).into(),
+                text3: rgb(if high_contrast { 0x3e3e48 } else { 0x63636d }).into(),
                 accent: rgb(accent).into(),
+                on_accent: rgb(contrast_foreground(accent)).into(),
                 link: rgb(0x065fd4).into(),
-                chip: rgb(0xf2f2f2).into(),
-                chip_active_bg: rgb(0x0f0f0f).into(),
+                success: rgb(0x207334).into(),
+                danger: rgb(0xb3261e).into(),
+                chip: rgb(0xececef).into(),
+                chip_active_bg: rgb(0x111113).into(),
                 chip_active_fg: rgb(0xffffff).into(),
                 overlay: hsla(0., 0., 0., 0.8),
             }
@@ -76,28 +110,44 @@ impl Pal {
     }
 }
 
+fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let v = ((color >> shift) & 255u32) as f64 / 255.;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+fn contrast_foreground(color: u32) -> u32 {
+    if luminance(color) > 0.179 { 0x000000 } else { 0xffffff }
+}
+
 pub fn pal(cx: &App) -> Pal {
     *cx.global::<Pal>()
 }
 
+fn theme_is_dark(theme: &str, appearance: Option<WindowAppearance>) -> bool {
+    match theme {
+        "light" => false,
+        "system" => appearance.map(|a| matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)).unwrap_or(true),
+        _ => true,
+    }
+}
+
 pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
     let s = crate::store::settings_snapshot();
-    let dark = match s.theme.as_str() {
-        "light" => false,
-        "system" => window.as_ref().map(|w| matches!(w.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)).unwrap_or(true),
-        _ => true,
-    };
-    let p = Pal::new(dark, s.accent);
+    let dark = theme_is_dark(&s.theme, window.as_ref().map(|w| w.appearance()));
+    let p = Pal::with_options(dark, s.accent, s.oled_black, s.high_contrast);
     cx.set_global(p);
     gpui_kit::component::Theme::change(
         if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
         window,
         cx,
     );
-    // text cursor, focus rings and selections follow the accent color
+    // Neutral caret and focus rings stay visible even with a bright accent.
     let t = gpui_kit::component::Theme::global_mut(cx);
-    t.caret = p.accent;
-    t.ring = p.accent;
+    t.caret = p.text;
+    t.ring = p.text;
     t.selection = p.accent.opacity(0.35);
     cx.refresh_windows();
 }
@@ -221,42 +271,64 @@ pub fn toast_with_actions(cx: &mut App, text: impl Into<SharedString>, mut actio
 
 // ───────────────────────── small builders ─────────────────────────
 
-/// Circular icon button (YouTube style).
+/// Quiet icon control shared by the app chrome.
 pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<Div> {
     let p = pal(cx);
     div()
         .id(id.into())
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size_10()
-        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .rounded_lg()
         .cursor_pointer()
         .text_color(p.text)
         .hover(move |s| s.bg(p.hover))
-        .child(icon(name).text_color(p.text))
+        .active(move |s| s.bg(p.hover))
+        .focus_visible(move |s| s.border_color(p.text))
+        .aria_label(match name {
+            "menu" => "Navigation".to_string(),
+            "arrow-left" => "Back".to_string(),
+            "rotate-cw" => "Refresh".to_string(),
+            "x" => "Close".to_string(),
+            _ => name.replace('-', " "),
+        })
+        .child(icon(name).text_color(p.text2))
 }
 
-/// Pill button with optional icon.
+/// Secondary action with an optional icon.
 pub fn pill(id: impl Into<ElementId>, icon_name: Option<&str>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let p = pal(cx);
     let label: SharedString = label.into();
     div()
         .id(id.into())
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
         .flex()
         .flex_none()
         .items_center()
         .gap_2()
         .h_9()
         .px_4()
-        .rounded_full()
+        .rounded_lg()
         .bg(p.chip)
+        .border_1()
+        .border_color(p.border)
         .cursor_pointer()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text)
         .hover(move |s| s.bg(p.hover))
+        .active(move |s| s.bg(p.hover))
+        .focus_visible(move |s| s.border_color(p.text))
+        .aria_label(if label.is_empty() { SharedString::from("More options") } else { label.clone() })
         .when_some(icon_name.map(str::to_string), |d, n| d.child(icon(&n).size_4().text_color(p.text)))
         .when(!label.is_empty(), |d| d.child(label))
 }
@@ -265,9 +337,18 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
     let p = pal(cx);
     div()
         .id(id.into())
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
         .flex_none()
         .px_3()
-        .py_1p5()
+        .h_8()
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |s| s.border_color(if active { p.chip_active_fg } else { p.text }))
+        .aria_selected(active)
+        .flex()
+        .items_center()
         .rounded_lg()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
@@ -279,21 +360,21 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
 
 pub fn spinner(cx: &App) -> impl IntoElement {
     let p = pal(cx);
-    div()
-        .flex()
-        .w_full()
-        .justify_center()
-        .py_8()
-        .child(
-            icon("loader-circle")
-                .size_8()
-                .text_color(p.text2)
-                .with_animation(
-                    "spin",
-                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                    |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-                ),
-        )
+    let reduced = crate::store::settings_snapshot().reduced_motion;
+    let body = if reduced {
+        icon("loader-circle").size_8().text_color(p.text2).into_any_element()
+    } else {
+        icon("loader-circle")
+            .size_8()
+            .text_color(p.text2)
+            .with_animation(
+                "spin",
+                Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element()
+    };
+    div().flex().w_full().justify_center().py_8().child(body)
 }
 
 pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Div {
@@ -306,7 +387,7 @@ pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Di
         .gap_3()
         .py_20()
         .w_full()
-        .child(icon(icon_name).size_16().text_color(p.text3))
+        .child(icon(icon_name).size_10().text_color(p.text3))
         .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()))
         .child(div().text_sm().text_color(p.text2).max_w(px(480.)).text_center().child(subtitle.to_string()))
 }
@@ -388,26 +469,101 @@ pub fn copy_to_clipboard(text: String, cx: &mut App) {
     toast(cx, "Link copied to clipboard");
 }
 
-/// Brand colors of the Stream Tube logo.
+/// Brand colors of the WeTube Stream logo.
+#[allow(dead_code)]
 pub const BRAND_PINK: u32 = 0xF0307E;
+#[allow(dead_code)]
 pub const BRAND_VIOLET: u32 = 0x7A3CF5;
 
-/// The Stream Tube app logo.
+/// The WeTube Stream app logo.
 /// The logo, in the current accent colour.
 pub fn logo(size: Pixels) -> Img {
     let accent = app_icon::icon_accent(crate::store::settings_snapshot().accent);
     img(SharedString::from(format!("brand/logo-{accent:06x}.svg"))).size(size).flex_none()
 }
 
-/// "Stream Tube" wordmark next to the logo.
+/// "WeTube Stream" wordmark next to the logo.
 pub fn wordmark(cx: &App) -> Div {
     let p = pal(cx);
     div()
         .flex()
-        .items_baseline()
-        .gap(px(5.))
-        .text_lg()
-        .font_weight(FontWeight::BOLD)
-        .child(div().text_color(p.text).child("Stream"))
-        .child(div().text_color(p.accent).child("Tube"))
+        .flex_col()
+        .flex_none()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_1()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().text_color(p.text).child("WeTube"))
+                .child(div().text_color(p.text2).child("Stream")),
+        )
+        .child(div().text_xs().text_color(p.text2).child("by WFS Project"))
+}
+
+/// Compact keyboard shortcut badge matching the active palette.
+pub fn keycap(label: impl Into<SharedString>, cx: &App) -> Div {
+    let p = pal(cx);
+    div()
+        .flex_none()
+        .px_1p5()
+        .py_0p5()
+        .rounded_md()
+        .bg(p.chip)
+        .border_1()
+        .border_color(p.border)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text)
+        .child(label.into())
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::{Pal, contrast_foreground, luminance};
+
+    #[test]
+    fn text_roles_meet_contrast_in_both_themes() {
+        let hex = |color: gpui_kit::Hsla| {
+            let c = color.to_rgb();
+            ((c.r * 255.).round() as u32) << 16
+                | ((c.g * 255.).round() as u32) << 8
+                | (c.b * 255.).round() as u32
+        };
+        for dark in [true, false] {
+            for (oled, hc) in [(false, false), (true, false), (false, true), (true, true)] {
+                let p = Pal::with_options(dark, 0xff0033, oled, hc);
+                for foreground in [p.text, p.text2, p.text3, p.link, p.success, p.danger] {
+                    for background in [p.bg, p.surface, p.surface2, p.hover, p.chip] {
+                        let a = luminance(hex(foreground));
+                        let b = luminance(hex(background));
+                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                            "dark={dark} oled={oled} hc={hc}, {:06x} on {:06x}", hex(foreground), hex(background));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn accent_labels_meet_text_contrast() {
+        for color in super::app_icon::ACCENTS.into_iter().chain([0, 0xffffff, 0x757575, 0x767676]) {
+            let a = luminance(color);
+            let b = luminance(contrast_foreground(color));
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{color:06x}");
+        }
+    }
+
+    #[test]
+    fn theme_preference_overrides_or_follows_system() {
+        use gpui_kit::WindowAppearance::*;
+        for appearance in [Light, VibrantLight, Dark, VibrantDark] {
+            assert!(!super::theme_is_dark("light", Some(appearance)));
+            assert!(super::theme_is_dark("dark", Some(appearance)));
+            assert_eq!(super::theme_is_dark("system", Some(appearance)), matches!(appearance, Dark | VibrantDark));
+        }
+        assert!(super::theme_is_dark("system", None));
+        assert!(super::theme_is_dark("unknown", Some(Light)));
+    }
 }

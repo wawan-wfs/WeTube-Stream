@@ -150,12 +150,17 @@ pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
     let mut items = Vec::new();
     {
         let route = if v.is_short { Route::Shorts(Some(v.id.clone())) } else { Route::Watch { id: v.id.clone(), playlist: None, start: None } };
-        items.push(MenuItem::new("app-window", "Open in new tab", move |window, cx| {
+        items.push(MenuItem::new("app-window", crate::i18n::t("cards.open_tab"), move |window, cx| {
             crate::ui::app::open_in_new_tab(route.clone(), false, window, cx)
         }));
     }
+    let v_next = v.clone();
+    items.push(MenuItem::new("list-start", crate::i18n::t("cards.play_next"), move |_, cx| {
+        crate::player::controller::enqueue_next(v_next.clone(), cx);
+        toast(cx, "Playing next");
+    }));
     let v1 = v.clone();
-    items.push(MenuItem::new("list-plus", "Add to queue", move |_, cx| {
+    items.push(MenuItem::new("list-plus", crate::i18n::t("cards.add_queue"), move |_, cx| {
         crate::player::controller::enqueue(v1.clone(), cx);
         toast(cx, "Added to queue");
     }));
@@ -167,19 +172,19 @@ pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
         }
     }));
     let v3 = v.clone();
-    items.push(MenuItem::new("bookmark", "Save to playlist…", move |window, cx| {
+    items.push(MenuItem::new("bookmark", crate::i18n::t("cards.save_playlist"), move |window, cx| {
         crate::ui::app::open_save_dialog(v3.clone(), window, cx);
     }));
     let v4 = v.clone();
-    items.push(MenuItem::new("download", "Download", move |_, cx| {
+    items.push(MenuItem::new("download", crate::i18n::t("cards.download"), move |_, cx| {
         crate::downloads::start(v4.clone(), None, cx);
     }));
     let v5 = v.clone();
-    items.push(MenuItem::new("external-link", "Open in external player", move |_, cx| {
+    items.push(MenuItem::new("external-link", crate::i18n::t("player.external"), move |_, cx| {
         crate::downloads::open_external(&v5.id, cx);
     }));
     let id = v.id.clone();
-    items.push(MenuItem::new("link", "Copy link", move |_, cx| {
+    items.push(MenuItem::new("link", crate::i18n::t("cards.copy_link"), move |_, cx| {
         copy_to_clipboard(format!("https://www.youtube.com/watch?v={id}"), cx);
     }));
     let id2 = v.id.clone();
@@ -188,7 +193,7 @@ pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
     }));
     if let Some(cid) = v.channel_id.clone() {
         let name = v.channel_name.clone();
-        items.push(MenuItem::new("ban", "Don't recommend channel", move |_, cx| {
+        items.push(MenuItem::new("ban", crate::i18n::t("cards.hide_channel"), move |_, cx| {
             let (cid, name) = (cid.clone(), name.clone());
             store::update_settings(|s| {
                 if !s.blocked_channels.iter().any(|(i, _)| *i == cid) {
@@ -219,6 +224,13 @@ fn more_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
     let v = v.clone();
     div()
         .id(id)
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label("More actions")
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |s| s.border_color(p.text))
         .flex()
         .flex_none()
         .items_center()
@@ -304,7 +316,7 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                         .child(
                             div()
                                 .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
                                 .line_clamp(2)
                                 .child(title),
@@ -694,14 +706,37 @@ pub fn grid_row_gap() -> Pixels {
 }
 
 pub fn grid_columns(avail: Pixels, min_card: f32) -> (usize, Pixels) {
-    grid_columns_with_gap(avail, min_card, px(16.))
+    let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
+    grid_columns_with_gap(avail, min_card, px(16.0 * scale))
 }
 
 pub fn grid_columns_with_gap(avail: Pixels, min_card: f32, gap: Pixels) -> (usize, Pixels) {
-    let cfg = store::settings_snapshot().grid_columns as usize;
+    grid_columns_for_config(avail, min_card, gap, store::settings_snapshot().grid_columns as usize)
+}
+
+fn grid_columns_for_config(avail: Pixels, min_card: f32, gap: Pixels, cfg: usize) -> (usize, Pixels) {
     let gap: f32 = gap.into();
     let w: f32 = avail.into();
     let cols = if cfg > 0 { cfg } else { (((w + gap) / (min_card + gap)).floor() as usize).clamp(1, 6) };
     let card = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    (cols, px(card.floor() - 1.0))
+    (cols, px((card.floor() - 1.0).max(80.0)))
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::grid_columns_for_config;
+    use gpui_kit::px;
+
+    #[test]
+    fn scaled_gap_fits_within_available_width() {
+        for (avail, gap) in [(900.0f32, 16.0f32), (900.0, 20.0), (1280.0, 20.0), (320.0, 20.0)] {
+            let (cols, card_w) = grid_columns_for_config(px(avail), 280.0, px(gap), 0);
+            let card: f32 = card_w.into();
+            assert!(card >= 80.0);
+            if avail >= 280.0 {
+                let total = cols as f32 * card + (cols.saturating_sub(1) as f32) * gap;
+                assert!(total <= avail, "cols={cols} card={card} gap={gap} avail={avail}");
+            }
+        }
+    }
 }

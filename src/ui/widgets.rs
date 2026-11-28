@@ -248,7 +248,7 @@ pub fn content_width(cx: &App) -> Pixels {
 
 pub fn section_title(text: impl Into<SharedString>, cx: &App) -> Div {
     let p = pal(cx);
-    div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child(text.into())
+    div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(text.into())
 }
 
 /// Sets up a "load more" trigger: call from render; spawns `f` when near the bottom.
