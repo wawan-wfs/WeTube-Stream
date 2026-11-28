@@ -1,12 +1,18 @@
 //! Application shell: routing, top bar, sidebar, overlays, keyboard shortcuts.
+use super::app_helpers::{
+    MAX_TABS, MINI_MAX_W, MINI_MIN_W, clamp_mini, collect_all_page_ids, deserialize_session_tabs,
+    filter_command_indices, menu_nav_index, pop_closed_tab, push_closed_tab,
+    serialize_session_tabs, strip_download_section,
+};
 use super::pages::*;
 use super::*;
 use crate::api::innertube;
-use crate::api::types::VideoItem;
-use crate::player::controller::{Player, player};
+use crate::api::types::{Item, VideoItem};
+use crate::player::controller::{Player, PlayerEvent, player};
 use crate::player::view::PlayerView;
 use crate::store;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use std::collections::VecDeque;
 
 // ───────────────────────── routes ─────────────────────────
 
@@ -31,19 +37,19 @@ pub enum Route {
 impl Route {
     fn title(&self) -> String {
         match self {
-            Route::Home => "Home".into(),
+            Route::Home => crate::i18n::t("nav.home").into(),
             Route::Explore(i) => innertube::EXPLORE.get(*i).map(|e| e.0.to_string()).unwrap_or_default(),
-            Route::Shorts(_) => "Shorts".into(),
-            Route::Subscriptions => "Subscriptions".into(),
-            Route::Channels => "Channels".into(),
-            Route::History => "History".into(),
-            Route::Library => "Playlists".into(),
-            Route::LocalPlaylist(_) | Route::Playlist(_) => "Playlist".into(),
+            Route::Shorts(_) => crate::i18n::t("nav.shorts").into(),
+            Route::Subscriptions => crate::i18n::t("nav.subscriptions").into(),
+            Route::Channels => crate::i18n::t("nav.channels").into(),
+            Route::History => crate::i18n::t("nav.history").into(),
+            Route::Library => crate::i18n::t("nav.playlists").into(),
+            Route::LocalPlaylist(_) | Route::Playlist(_) => crate::i18n::t("nav.playlist").into(),
             Route::Search(q) => q.clone(),
-            Route::Channel(_) => "Channel".into(),
-            Route::Watch { .. } => "Watch".into(),
-            Route::Settings => "Settings".into(),
-            Route::Downloads => "Downloads".into(),
+            Route::Channel(_) => crate::i18n::t("nav.channel").into(),
+            Route::Watch { .. } => crate::i18n::t("nav.watch").into(),
+            Route::Settings => crate::i18n::t("nav.settings").into(),
+            Route::Downloads => crate::i18n::t("nav.downloads").into(),
         }
     }
 }
@@ -52,6 +58,7 @@ impl Route {
 pub struct UiState {
     pub theater: bool,
     pub fullscreen: bool,
+    pub zen: bool,
     pub sidebar_open: bool,
     pub content_width: Pixels,
     pub viewport: Size<Pixels>,
@@ -133,9 +140,20 @@ pub fn navigate(route: Route, window: &mut Window, cx: &mut App) {
         open_in_new_tab(route, false, window, cx);
         return;
     }
+    navigate_direct(route, window, cx);
+}
+
+/// Navigates unconditionally without honoring modifier keys (used by autoplay and Remote Cast).
+pub fn navigate_direct(route: Route, window: &mut Window, cx: &mut App) {
     if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
         app.update(cx, |a, cx| a.go(route, window, cx));
     }
+}
+
+/// Returns the main desktop window handle (excluding PiP), even when unfocused or minimized.
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let pip = crate::ui::pip::handle(cx);
+    cx.windows().into_iter().find(|w| Some(*w) != pip)
 }
 
 /// Opens a page in a new tab, in the background unless `switch` is set.
@@ -145,6 +163,38 @@ pub fn open_in_new_tab(route: Route, switch: bool, window: &mut Window, cx: &mut
     }
 }
 
+pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
+    match crate::links::parse_action(arg) {
+        crate::links::DeepLinkAction::Open(url) => {
+            if let Some(route) = route_from_link(&url) {
+                navigate(route, window, cx);
+            }
+        }
+        crate::links::DeepLinkAction::Queue(id) => {
+            let v = VideoItem { id: id.clone(), title: id, ..Default::default() };
+            crate::player::controller::enqueue(v, cx);
+            toast(cx, crate::i18n::t("cards.add_queue"));
+        }
+        crate::links::DeepLinkAction::Pip(id) => {
+            navigate(Route::Watch { id, playlist: None, start: None }, window, cx);
+            crate::ui::pip::open(cx);
+        }
+        crate::links::DeepLinkAction::Audio(id) => {
+            player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
+            navigate(Route::Watch { id, playlist: None, start: None }, window, cx);
+        }
+        crate::links::DeepLinkAction::Search(q) => {
+            navigate(Route::Search(q), window, cx);
+        }
+        crate::links::DeepLinkAction::Clip { id, a, b } => {
+            let v = VideoItem { id: id.clone(), title: id, ..Default::default() };
+            crate::downloads::start_clip(v, a, b, None, cx);
+            toast(cx, crate::i18n::t("player.export_clip"));
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn go_back(window: &mut Window, cx: &mut App) {
     if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
         app.update(cx, |a, cx| a.back(window, cx));
@@ -195,6 +245,51 @@ pub fn has_autoplay_next(cx: &App) -> bool {
 pub struct AutoplayNext(pub Option<VideoItem>);
 impl Global for AutoplayNext {}
 
+const MAX_AUTOPLAY_HISTORY: usize = 12;
+
+/// Recent video IDs played in this session to prevent autoplay A <-> B ping-pong loops.
+#[derive(Default)]
+pub struct AutoplayHistory(pub VecDeque<String>);
+impl Global for AutoplayHistory {}
+
+pub fn record_autoplay_history(id: &str, cx: &mut App) {
+    if id.is_empty() {
+        return;
+    }
+    let hist = cx.default_global::<AutoplayHistory>();
+    hist.0.retain(|x| x != id);
+    hist.0.push_back(id.to_string());
+    while hist.0.len() > MAX_AUTOPLAY_HISTORY {
+        hist.0.pop_front();
+    }
+}
+
+pub fn recent_autoplay_ids(cx: &App) -> VecDeque<String> {
+    cx.try_global::<AutoplayHistory>().map(|h| h.0.clone()).unwrap_or_default()
+}
+
+pub fn select_autoplay_next(
+    related: &[Item],
+    current_id: &str,
+    recent_ids: &VecDeque<String>,
+    settings: &store::Settings,
+) -> Option<VideoItem> {
+    let mut fallback: Option<VideoItem> = None;
+    for item in related {
+        let Some(v) = item.as_video() else { continue };
+        if v.is_short || v.is_live || v.id.is_empty() || v.id == current_id || store::is_filtered(v, settings) {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(v.clone());
+        }
+        if !recent_ids.iter().any(|r| r == &v.id) {
+            return Some(v.clone());
+        }
+    }
+    fallback
+}
+
 pub fn play_next(window: &mut Window, cx: &mut App) {
     let p = player(cx);
     let (pos, len) = {
@@ -206,7 +301,7 @@ pub fn play_next(window: &mut Window, cx: &mut App) {
         return;
     }
     if let Some(v) = cx.default_global::<AutoplayNext>().0.clone() {
-        navigate(Route::Watch { id: v.id, playlist: None, start: None }, window, cx);
+        navigate_direct(Route::Watch { id: v.id, playlist: None, start: None }, window, cx);
     }
 }
 
@@ -217,20 +312,58 @@ pub struct MenuItem {
     pub icon: &'static str,
     pub label: SharedString,
     pub action: Arc<dyn Fn(&mut Window, &mut App)>,
+    pub selected: Option<bool>,
 }
 
 impl MenuItem {
     pub fn new(icon: &'static str, label: impl Into<SharedString>, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon, label: label.into(), action: Arc::new(f) }
+        Self { icon, label: label.into(), action: Arc::new(f), selected: None }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
     }
 }
 
-#[derive(Default)]
-pub struct OpenMenu(pub Option<(Point<Pixels>, Vec<MenuItem>)>);
+#[derive(Clone, Default)]
+pub struct OpenMenu {
+    items: Option<(Point<Pixels>, Vec<MenuItem>)>,
+    focus: Vec<FocusHandle>,
+    previous_focus: Option<FocusHandle>,
+    scroll: ScrollHandle,
+}
 impl Global for OpenMenu {}
 
-pub fn open_menu(pos: Point<Pixels>, items: Vec<MenuItem>, _window: &mut Window, cx: &mut App) {
-    cx.set_global(OpenMenu(Some((pos, items))));
+fn menu_initial_index(items: &[MenuItem]) -> usize {
+    items.iter().position(|item| item.selected == Some(true)).unwrap_or(0)
+}
+
+pub fn open_menu(pos: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, cx: &mut App) {
+    if items.is_empty() { return; }
+    let focus: Vec<_> = items.iter().map(|_| cx.focus_handle()).collect();
+    let initial = menu_initial_index(&items);
+    let previous_focus = window.focused(cx);
+    let scroll = ScrollHandle::new();
+    let scroll_init = scroll.clone();
+    window.focus(&focus[initial], cx);
+    cx.set_global(OpenMenu { items: Some((pos, items)), focus, previous_focus, scroll });
+    // Scroll after frame 1 lays out the menu and populates ScrollHandleState.
+    window.on_next_frame(move |window, _| {
+        scroll_init.scroll_to_item(initial);
+        window.refresh();
+    });
+    cx.refresh_windows();
+}
+
+fn close_menu(restore_focus: bool, window: &mut Window, cx: &mut App) {
+    let previous = cx.global::<OpenMenu>().previous_focus.clone();
+    cx.set_global(OpenMenu::default());
+    if restore_focus {
+        if let Some(focus) = previous {
+            window.focus(&focus, cx);
+        }
+    }
     cx.refresh_windows();
 }
 
@@ -243,6 +376,16 @@ pub enum Dialog {
     Confirm { title: String, body: String, confirm: String, on_confirm: Arc<dyn Fn(&mut Window, &mut App)> },
     /// a newer version is on GitHub
     Update,
+    CommandPalette,
+    Shortcuts,
+}
+
+struct PaletteCommand {
+    icon: &'static str,
+    title: String,
+    category: &'static str,
+    shortcut: Option<&'static str>,
+    action: Arc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>,
 }
 
 /// Pulls the account's watch history (videos watched on other devices, with resume
@@ -349,10 +492,14 @@ pub fn open_save_dialog(v: VideoItem, window: &mut Window, cx: &mut App) {
 pub fn open_dialog(d: Dialog, window: &mut Window, cx: &mut App) {
     if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
         app.update(cx, |a, cx| {
-            a.dialog_input.update(cx, |i, cx| i.set_value("", window, cx));
-            if let Dialog::TextPrompt { .. } = &d {
+            if let Dialog::TextPrompt { placeholder, .. } = &d {
+                let ph = placeholder.clone();
+                a.dialog_input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+                a.dialog_sub = AppView::subscribe_dialog_input(&a.dialog_input, window, cx);
                 let fh = a.dialog_input.read(cx).focus_handle(cx);
                 window.focus(&fh, cx);
+            } else {
+                a.dialog_input.update(cx, |i, cx| i.set_value("", window, cx));
             }
             a.dialog = Some(d);
             cx.notify();
@@ -384,6 +531,7 @@ pub fn confirm(title: &str, body: &str, confirm: &str, window: &mut Window, cx: 
 struct Tab {
     id: u64,
     route: Route,
+    pinned: bool,
     /// built the first time the tab is shown, so a video opened in the
     /// background doesn't start playing on its own
     page: Option<AnyView>,
@@ -391,15 +539,13 @@ struct Tab {
     forward: Vec<(Route, AnyView)>,
 }
 
-/// At most this many tabs; more would only hold pages nobody looks at.
-const MAX_TABS: usize = 12;
-
 pub struct AppView {
     /// every tab in order; the entry at `active_tab` is a placeholder for the
     /// tab shown through the fields below
     tabs: Vec<Tab>,
     active_tab: usize,
     next_tab_id: u64,
+    closed_tabs: Vec<Route>,
     pub route: Route,
     /// space is down: released quickly it toggles pause, held it plays at 2x
     space_down: bool,
@@ -407,6 +553,8 @@ pub struct AppView {
     pub history: Vec<(Route, AnyView)>,
     forward: Vec<(Route, AnyView)>,
     search: Entity<InputState>,
+    search_sub: Subscription,
+    last_lang: String,
     suggestions: Vec<String>,
     history_suggestions: Vec<String>,
     show_suggestions: bool,
@@ -422,10 +570,14 @@ pub struct AppView {
     preview_view: Entity<crate::player::preview::PreviewView>,
     /// bounded cache for every thumbnail and avatar in this window
     images: Entity<crate::ui::image_cache::LruImageCache>,
-    had_video: bool,
+    had_video: (bool, bool, bool),
     last_bounds_save: std::time::Instant,
     dialog: Option<Dialog>,
     dialog_input: Entity<InputState>,
+    dialog_sub: Subscription,
+    palette_input: Entity<InputState>,
+    palette_sub: Subscription,
+    palette_sel: usize,
     focus: FocusHandle,
     pending_watch_sync: Option<String>,
     login: LoginFlow,
@@ -447,60 +599,29 @@ impl AppView {
         cx.set_global(OpenMenu::default());
         crate::downloads::load_history(cx);
         cx.set_global(AutoplayNext::default());
+        cx.set_global(AutoplayHistory::default());
         cx.set_global(crate::ui::cards::Watched(store::progress_map()));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or paste a YouTube link"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("topbar.search_placeholder")));
         let dialog_input = cx.new(|cx| InputState::new(window, cx));
+        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("dlg.palette_placeholder")));
         let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&search, window, |this: &mut Self, state, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } => {
-                let q = if let Some(i) = this.sel_suggestion {
-                    this.all_suggestions().get(i).cloned().unwrap_or_default()
-                } else {
-                    state.read(cx).value().to_string()
-                };
-                this.submit_search(q, window, cx);
-            }
-            InputEvent::Change => {
-                this.sel_suggestion = None;
-                let q = state.read(cx).value().to_string();
-                this.update_suggestions(q, cx);
-            }
-            InputEvent::Focus => {
-                this.show_suggestions = true;
-                let q = state.read(cx).value().to_string();
-                this.update_suggestions(q, cx);
-            }
-            InputEvent::Blur => {
-                // delay so clicks on suggestions register
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-                    let _ = this.update(cx, |a, cx| {
-                        a.show_suggestions = false;
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-        }));
-        subs.push(cx.subscribe_in(&dialog_input, window, |this: &mut Self, state, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let v = state.read(cx).value().to_string();
-                if let Some(Dialog::TextPrompt { on_submit, .. }) = this.dialog.take() {
-                    if !v.trim().is_empty() {
-                        on_submit(v.trim().to_string(), window, cx);
-                    }
-                }
-                cx.notify();
-            }
-        }));
+        let search_sub = Self::subscribe_search_input(&search, window, cx);
+        let dialog_sub = Self::subscribe_dialog_input(&dialog_input, window, cx);
+        let palette_sub = Self::subscribe_palette_input(&palette_input, window, cx);
         let p = player(cx);
         // Only re-render the shell when the mini player appears/disappears; the
         // player views re-render themselves for every frame.
         subs.push(cx.observe(&p, |this: &mut Self, p, cx| {
-            let has = p.read(cx).video.is_some();
-            if has != this.had_video {
-                this.had_video = has;
+            let r = p.read(cx);
+            let cur = (r.video.is_some(), !r.paused, r.muted);
+            if cur != this.had_video {
+                this.had_video = cur;
                 cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&p, |this: &mut Self, _, ev: &PlayerEvent, cx| {
+            if matches!(ev, PlayerEvent::Ended) {
+                this.on_player_ended(cx);
             }
         }));
         subs.push(cx.observe_window_bounds(window, |this: &mut Self, window, _| {
@@ -544,13 +665,18 @@ impl AppView {
                 }
             }
         }));
-        subs.push(cx.observe_window_appearance(window, |_, window, cx| {
+        subs.push(cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
             if store::settings_snapshot().theme == "system" {
                 apply_theme(Some(window), cx);
+                this.notify_all_pages(cx);
             }
         }));
         window.on_window_should_close(cx, |window, _| {
             crate::save_window_bounds(window);
+            if cfg!(windows) && !crate::os_desktop::is_quitting() && store::settings_snapshot().minimize_to_tray {
+                crate::os_desktop::hide_main_window(window);
+                return false;
+            }
             true
         });
         let mini_view = cx.new(|cx| PlayerView::new(p.clone(), true, cx));
@@ -562,11 +688,29 @@ impl AppView {
         cx.set_global(crate::ui::slot::PlayerSlot::default());
         // a YouTube link passed on the command line opens directly
         let arg_route = route_from_link(&std::env::args().nth(1).unwrap_or_default());
-        let start = arg_route.unwrap_or_else(|| match store::settings_snapshot().start_page.as_str() {
+        let fallback_start = match store::settings_snapshot().start_page.as_str() {
             "subscriptions" => Route::Subscriptions,
             "history" => Route::History,
             _ => Route::Home,
-        });
+        };
+        let (tabs, active_tab, start) = if let Some(arg) = arg_route {
+            (vec![Tab { id: 1, route: arg.clone(), pinned: false, page: None, history: Vec::new(), forward: Vec::new() }], 0usize, arg)
+        } else if store::settings_snapshot().restore_tabs {
+            if let Some((routes, active)) = store::kv_get("session_tabs").and_then(|raw| deserialize_session_tabs(&raw)) {
+                let ts = routes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (r, pinned))| Tab { id: (i + 1) as u64, route: r, pinned, page: None, history: Vec::new(), forward: Vec::new() })
+                    .collect::<Vec<_>>();
+                let active_route = ts[active].route.clone();
+                (ts, active, active_route)
+            } else {
+                (vec![Tab { id: 1, route: fallback_start.clone(), pinned: false, page: None, history: Vec::new(), forward: Vec::new() }], 0, fallback_start)
+            }
+        } else {
+            (vec![Tab { id: 1, route: fallback_start.clone(), pinned: false, page: None, history: Vec::new(), forward: Vec::new() }], 0, fallback_start)
+        };
+        let next_tab_id = tabs.len() as u64 + 1;
         crate::perf::mark("app shell");
         let page = build_page(&start, window, cx);
         crate::perf::mark("start page");
@@ -594,14 +738,17 @@ impl AppView {
             }
         }
         Self {
-            tabs: vec![Tab { id: 1, route: start.clone(), page: None, history: Vec::new(), forward: Vec::new() }],
-            active_tab: 0,
-            next_tab_id: 2,
+            tabs,
+            active_tab,
+            next_tab_id,
+            closed_tabs: Vec::new(),
             route: start,
             page,
             history: Vec::new(),
             forward: Vec::new(),
             search,
+            search_sub,
+            last_lang: store::settings_snapshot().ui_language.clone(),
             suggestions: Vec::new(),
             history_suggestions: Vec::new(),
             show_suggestions: false,
@@ -614,10 +761,14 @@ impl AppView {
             main_view,
             preview_view,
             images,
-            had_video: false,
+            had_video: (false, false, false),
             last_bounds_save: std::time::Instant::now(),
             dialog: None,
             dialog_input,
+            dialog_sub,
+            palette_input,
+            palette_sub,
+            palette_sel: 0,
             focus,
             pending_watch_sync: None,
             login: LoginFlow::default(),
@@ -629,6 +780,67 @@ impl AppView {
             space_down: false,
             _subs: subs,
         }
+    }
+
+    fn subscribe_search_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(input, window, |this: &mut Self, state, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                let q = if let Some(i) = this.sel_suggestion {
+                    this.all_suggestions().get(i).cloned().unwrap_or_default()
+                } else {
+                    state.read(cx).value().to_string()
+                };
+                this.submit_search(q, window, cx);
+            }
+            InputEvent::Change => {
+                this.sel_suggestion = None;
+                let q = state.read(cx).value().to_string();
+                this.update_suggestions(q, cx);
+            }
+            InputEvent::Focus => {
+                this.show_suggestions = true;
+                let q = state.read(cx).value().to_string();
+                this.update_suggestions(q, cx);
+            }
+            InputEvent::Blur => {
+                // delay so clicks on suggestions register
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                    let _ = this.update(cx, |a, cx| {
+                        a.show_suggestions = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        })
+    }
+
+    fn subscribe_dialog_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(input, window, |this: &mut Self, state, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                let v = state.read(cx).value().to_string();
+                if let Some(Dialog::TextPrompt { on_submit, .. }) = this.dialog.take() {
+                    if !v.trim().is_empty() {
+                        on_submit(v.trim().to_string(), window, cx);
+                    }
+                }
+                cx.notify();
+            }
+        })
+    }
+
+    fn subscribe_palette_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                this.palette_sel = 0;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.run_selected_palette_command(window, cx);
+            }
+            _ => {}
+        })
     }
 
     fn start_sign_in(&mut self, cx: &mut Context<Self>) {
@@ -825,7 +1037,7 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(p.text3)
-                                .child("Videos you watch in Stream Tube then show in your YouTube history, and your phone and TV resume them where you stopped. The window uses its own empty profile, which is deleted afterwards."),
+                                .child("Videos you watch in WeTube Stream then show in your YouTube history, and your phone and TV resume them where you stopped. The window uses its own empty profile, which is deleted afterwards."),
                         ),
                 )
                 .child(
@@ -925,7 +1137,7 @@ impl AppView {
                                     this.dialog = None;
                                     cx.notify();
                                 })))
-                                .child(pill("si-open", Some("external-link"), "Copy code & open", cx).bg(p.link).text_color(white()).on_click(
+                                .child(pill("si-open", Some("external-link"), "Copy code & open", cx).bg(p.chip_active_bg).text_color(p.chip_active_fg).on_click(
                                     move |_, _, cx| {
                                         copy_to_clipboard(code.clone(), cx);
                                         let _ = open::that(&url);
@@ -947,11 +1159,16 @@ impl AppView {
         col.into_any_element()
     }
 
-    fn account_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn account_button(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         if !crate::api::auth::signed_in() {
             return div()
                 .id("sign-in")
+                .focusable()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(crate::i18n::t("topbar.sign_in"))
+                .focus_visible(move |s| s.border_color(p.text))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -967,14 +1184,22 @@ impl AppView {
                 .text_color(p.link)
                 .cursor_pointer()
                 .hover(move |s| s.bg(p.hover))
+                .when(compact, |d| d.size_10().p_0().ml_0().justify_center())
                 .child(icon("circle-user").size_5().text_color(p.link))
-                .child("Sign in")
+                .when(!compact, |d| d.child(crate::i18n::t("topbar.sign_in")))
                 .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx)))
                 .into_any_element();
         }
         let acc = crate::api::auth::account().unwrap_or_default();
         div()
             .id("account")
+            .focusable()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label("Account menu")
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |s| s.border_color(p.text))
             .flex()
             .flex_none()
             .items_center()
@@ -1003,7 +1228,7 @@ impl AppView {
                             let res = blocking(move || innertube::resolve_url(&url)).await;
                             let _ = cx.update(|cx| match res {
                                 Ok(innertube::ResolvedUrl::Channel(id)) => {
-                                    if let Some(w) = cx.active_window() {
+                                    if let Some(w) = main_window(cx) {
                                         let _ = w.update(cx, |_, window, cx| navigate(Route::Channel(id), window, cx));
                                     }
                                 }
@@ -1012,10 +1237,10 @@ impl AppView {
                         })
                         .detach();
                     }),
-                    MenuItem::new("history", "History", |window, cx| navigate(Route::History, window, cx)),
-                    MenuItem::new("list-video", "Playlists", |window, cx| navigate(Route::Library, window, cx)),
-                    MenuItem::new("download", "Downloads", |window, cx| navigate(Route::Downloads, window, cx)),
-                    MenuItem::new("settings", "Settings", |window, cx| navigate(Route::Settings, window, cx)),
+                    MenuItem::new("history", crate::i18n::t("nav.history"), |window, cx| navigate(Route::History, window, cx)),
+                    MenuItem::new("list-video", crate::i18n::t("nav.playlists"), |window, cx| navigate(Route::Library, window, cx)),
+                    MenuItem::new("download", crate::i18n::t("nav.downloads"), |window, cx| navigate(Route::Downloads, window, cx)),
+                    MenuItem::new("settings", crate::i18n::t("nav.settings"), |window, cx| navigate(Route::Settings, window, cx)),
                     MenuItem::new("refresh-cw", "Sync subscriptions", |_, cx| {
                         cx.spawn(async move |cx| {
                             let res = blocking(crate::api::auth::sync_subscriptions).await;
@@ -1049,7 +1274,7 @@ impl AppView {
             Route::Channel(id) | Route::Playlist(id) | Route::Watch { id, .. } if id.is_empty() => return,
             _ => {}
         }
-        cx.set_global(OpenMenu(None));
+        cx.set_global(OpenMenu::default());
         crate::player::preview::stop(cx);
         crate::ui::image_cache::on_navigate(cx);
         self.drawer_open = false;
@@ -1073,31 +1298,49 @@ impl AppView {
             self.history.remove(0);
         }
         self.forward.clear();
-        window.set_window_title(&format!("{} - Stream Tube", self.route.title()));
+        window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
         window.focus(&self.focus, cx);
+        self.save_session_tabs();
         cx.notify();
     }
 
     // ───── tabs ─────
+
+    fn save_session_tabs(&self) {
+        if !store::settings_snapshot().restore_tabs {
+            return;
+        }
+        let routes: Vec<(Route, bool)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let r = if i == self.active_tab { self.route.clone() } else { t.route.clone() };
+                (r, t.pinned)
+            })
+            .collect();
+        store::kv_set("session_tabs", &serialize_session_tabs(&routes, self.active_tab));
+    }
 
     pub fn new_tab(&mut self, route: Route, switch: bool, window: &mut Window, cx: &mut Context<Self>) {
         match &route {
             Route::Channel(id) | Route::Playlist(id) | Route::Watch { id, .. } if id.is_empty() => return,
             _ => {}
         }
-        cx.set_global(OpenMenu(None));
+        cx.set_global(OpenMenu::default());
         if self.tabs.len() >= MAX_TABS {
             toast(cx, format!("You can have up to {MAX_TABS} tabs open"));
             return;
         }
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        // right after the current tab, like a browser
-        let at = self.active_tab + 1;
-        self.tabs.insert(at, Tab { id, route, page: None, history: Vec::new(), forward: Vec::new() });
+        let pinned_end = self.tabs.iter().take_while(|t| t.pinned).count();
+        let at = (self.active_tab + 1).max(pinned_end).min(self.tabs.len());
+        self.tabs.insert(at, Tab { id, route, pinned: false, page: None, history: Vec::new(), forward: Vec::new() });
         if switch {
             self.switch_tab(at, window, cx);
         } else {
+            self.save_session_tabs();
             toast(cx, "Opened in a new tab");
             cx.notify();
         }
@@ -1107,7 +1350,7 @@ impl AppView {
         if index >= self.tabs.len() || index == self.active_tab {
             return;
         }
-        cx.set_global(OpenMenu(None));
+        cx.set_global(OpenMenu::default());
         crate::player::preview::stop(cx);
         crate::ui::image_cache::on_navigate(cx);
         self.drawer_open = false;
@@ -1131,18 +1374,26 @@ impl AppView {
             Some(p) if !stale => p,
             _ => build_page(&self.route.clone(), window, cx),
         };
+        App::notify(cx, self.page.entity_id());
         if cx.global::<UiState>().fullscreen && !matches!(self.route, Route::Watch { .. }) {
             toggle_fullscreen(window, cx);
         }
-        window.set_window_title(&format!("{} - Stream Tube", self.route.title()));
+        window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
         window.focus(&self.focus, cx);
+        self.save_session_tabs();
         cx.notify();
     }
 
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() < 2 || index >= self.tabs.len() {
+        if self.tabs.len() < 2 || index >= self.tabs.len() || self.tabs[index].pinned {
             return;
         }
+        let closed_route = if index == self.active_tab {
+            self.route.clone()
+        } else {
+            self.tabs[index].route.clone()
+        };
+        push_closed_tab(&mut self.closed_tabs, closed_route, 20);
         if index == self.active_tab {
             // show the neighbour first, then drop this one
             let to = if index + 1 < self.tabs.len() { index + 1 } else { index - 1 };
@@ -1152,6 +1403,74 @@ impl AppView {
         if index < self.active_tab {
             self.active_tab -= 1;
         }
+        self.save_session_tabs();
+        cx.notify();
+    }
+
+    pub fn toggle_pin_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let active_id = self.tabs[self.active_tab].id;
+        let mut t = self.tabs.remove(index);
+        t.pinned = !t.pinned;
+        let dest = if t.pinned {
+            self.tabs.iter().take_while(|x| x.pinned).count()
+        } else {
+            self.tabs.iter().take_while(|x| x.pinned).count()
+        };
+        self.tabs.insert(dest, t);
+        if let Some(pos) = self.tabs.iter().position(|x| x.id == active_id) {
+            self.active_tab = pos;
+        }
+        self.save_session_tabs();
+        cx.notify();
+    }
+
+    pub fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(route) = pop_closed_tab(&mut self.closed_tabs) {
+            self.new_tab(route, true, window, cx);
+        }
+    }
+
+    pub fn close_other_tabs(&mut self, keep_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep_idx >= self.tabs.len() || self.tabs.len() < 2 {
+            return;
+        }
+        if keep_idx != self.active_tab {
+            self.switch_tab(keep_idx, window, cx);
+        }
+        let keep_id = self.tabs[self.active_tab].id;
+        for (i, t) in self.tabs.iter().enumerate() {
+            if i != self.active_tab && !t.pinned {
+                push_closed_tab(&mut self.closed_tabs, t.route.clone(), 20);
+            }
+        }
+        self.tabs.retain(|t| t.id == keep_id || t.pinned);
+        self.active_tab = self.tabs.iter().position(|t| t.id == keep_id).unwrap_or(0);
+        self.save_session_tabs();
+        cx.notify();
+    }
+
+    pub fn close_tabs_right(&mut self, from_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if from_idx + 1 >= self.tabs.len() {
+            return;
+        }
+        if self.active_tab > from_idx && !self.tabs[self.active_tab].pinned {
+            self.switch_tab(from_idx, window, cx);
+        }
+        let active_id = self.tabs[self.active_tab].id;
+        let mut idx = 0;
+        self.tabs.retain(|t| {
+            let keep = idx <= from_idx || t.pinned;
+            if !keep {
+                push_closed_tab(&mut self.closed_tabs, t.route.clone(), 20);
+            }
+            idx += 1;
+            keep
+        });
+        self.active_tab = self.tabs.iter().position(|t| t.id == active_id).unwrap_or(0);
+        self.save_session_tabs();
         cx.notify();
     }
 
@@ -1207,26 +1526,43 @@ impl AppView {
             .border_b_1()
             .border_color(p.border)
             .overflow_x_scroll();
+        let pl_state = player(cx).read(cx);
+        let playing_id = pl_state.video.as_ref().filter(|_| !pl_state.paused).map(|v| v.id.clone());
+        let playing_muted = pl_state.muted || pl_state.volume <= 0.0;
         for i in 0..self.tabs.len() {
             let active = i == self.active_tab;
+            let pinned = self.tabs[i].pinned;
             let route = if active { self.route.clone() } else { self.tabs[i].route.clone() };
             let id = self.tabs[i].id;
             let label = Self::tab_label(&route, cx);
-            strip = strip.child(
-                div()
-                    .id(("tab", id))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(30.))
-                    .pl_3()
-                    .pr_1()
-                    .w(px(200.))
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(p.surface2))
-                    .when(!active, |d| d.hover(|d| d.bg(p.hover)))
+            let full_label = label.clone();
+            let is_playing_here = matches!(&route, Route::Watch { id: vid, .. } if playing_id.as_deref() == Some(vid.as_str()));
+            let can_close_others = self.tabs.iter().enumerate().any(|(j, t)| j != i && !t.pinned);
+            let can_close_right = self.tabs.iter().skip(i + 1).any(|t| !t.pinned);
+            let has_closed = !self.closed_tabs.is_empty();
+            let dup_route = route.clone();
+            let mut tab_el = div()
+                .id(("tab", id))
+                .focusable()
+                .tab_index(0)
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .relative()
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |s| s.border_color(p.text))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(30.))
+                .rounded_lg()
+                .cursor_pointer()
+                .when(pinned, |d| d.w(px(44.)).justify_center().px_1())
+                .when(!pinned, |d| d.w(px(200.)).gap_2().pl_3().pr_1())
+                .when(active, |d| d.bg(p.surface2))
+                .when(!active, |d| d.hover(|d| d.bg(p.hover)))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full_label.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(i) = this.tabs.iter().position(|t| t.id == id) {
                             this.switch_tab(i, window, cx);
@@ -1241,7 +1577,77 @@ impl AppView {
                             }
                         }),
                     )
-                    .child(icon(Self::tab_icon(&route)).size_4().text_color(if active { p.accent } else { p.text2 }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let r_dup = dup_route.clone();
+                            let mut items = vec![
+                                MenuItem::new(if pinned { "pin-off" } else { "pin" }, if pinned { crate::i18n::t("tab.unpin") } else { crate::i18n::t("tab.pin") }, move |_, cx| {
+                                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                                        app.update(cx, |a, cx| {
+                                            if let Some(pos) = a.tabs.iter().position(|t| t.id == id) {
+                                                a.toggle_pin_tab(pos, cx);
+                                            }
+                                        });
+                                    }
+                                }),
+                                MenuItem::new("copy", crate::i18n::t("tab.duplicate"), move |window, cx| {
+                                    open_in_new_tab(r_dup.clone(), true, window, cx);
+                                }),
+                            ];
+                            if !pinned && can_close_others {
+                                items.push(MenuItem::new("x", crate::i18n::t("tab.close"), move |window, cx| {
+                                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                                        app.update(cx, |a, cx| {
+                                            if let Some(pos) = a.tabs.iter().position(|t| t.id == id) {
+                                                a.close_tab(pos, window, cx);
+                                            }
+                                        });
+                                    }
+                                }));
+                            }
+                            if can_close_others {
+                                items.push(MenuItem::new("x", crate::i18n::t("tab.close_others"), move |window, cx| {
+                                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                                        app.update(cx, |a, cx| {
+                                            if let Some(pos) = a.tabs.iter().position(|t| t.id == id) {
+                                                a.close_other_tabs(pos, window, cx);
+                                            }
+                                        });
+                                    }
+                                }));
+                            }
+                            if can_close_right {
+                                items.push(MenuItem::new("x", crate::i18n::t("tab.close_right"), move |window, cx| {
+                                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                                        app.update(cx, |a, cx| {
+                                            if let Some(pos) = a.tabs.iter().position(|t| t.id == id) {
+                                                a.close_tabs_right(pos, window, cx);
+                                            }
+                                        });
+                                    }
+                                }));
+                            }
+                            if has_closed {
+                                items.push(MenuItem::new("rotate-ccw", crate::i18n::t("tab.reopen"), move |window, cx| {
+                                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                                        app.update(cx, |a, cx| a.reopen_closed_tab(window, cx));
+                                    }
+                                }));
+                            }
+                            open_menu(ev.position, items, window, cx);
+                        }),
+                    )
+                    .child(icon(Self::tab_icon(&route)).size_4().text_color(if active { p.accent } else { p.text2 }));
+            if pinned {
+                if is_playing_here {
+                    tab_el = tab_el.child(div().absolute().top(px(3.)).right(px(4.)).size(px(6.)).rounded_full().bg(p.accent));
+                } else {
+                    tab_el = tab_el.child(div().absolute().top(px(3.)).right(px(4.)).size(px(5.)).rounded_full().bg(p.text3));
+                }
+            } else {
+                tab_el = tab_el
                     .child(
                         div()
                             .flex_1()
@@ -1253,6 +1659,31 @@ impl AppView {
                             .text_color(if active { p.text } else { p.text2 })
                             .child(label),
                     )
+                    .when(is_playing_here, |d| {
+                        d.child(
+                            div()
+                                .id(("tab-mute", id))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .rounded_md()
+                                .hover(|d| d.bg(p.hover))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(if playing_muted { "Unmute (M)" } else { "Mute (M)" })
+                                        .build(window, cx)
+                                })
+                                .child(icon(if playing_muted { "volume-x" } else { "volume-2" }).size_3p5().text_color(p.accent))
+                                .on_click(|_, _, cx| {
+                                    cx.stop_propagation();
+                                    player(cx).update(cx, |p, cx| {
+                                        p.toggle_mute();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .id(("tab-close", id))
@@ -1270,8 +1701,9 @@ impl AppView {
                                     this.close_tab(i, window, cx);
                                 }
                             })),
-                    ),
-            );
+                    );
+            }
+            strip = strip.child(tab_el);
         }
         strip = strip.child(
             div()
@@ -1302,7 +1734,8 @@ impl AppView {
                     self.page = build_page(&self.route.clone(), window, cx);
                 }
             }
-            window.set_window_title(&format!("{} - Stream Tube", self.route.title()));
+            window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
+            self.save_session_tabs();
             cx.notify();
         }
     }
@@ -1312,7 +1745,8 @@ impl AppView {
             let cur_r = std::mem::replace(&mut self.route, r);
             let cur_p = std::mem::replace(&mut self.page, p);
             self.history.push((cur_r, cur_p));
-            window.set_window_title(&format!("{} - Stream Tube", self.route.title()));
+            window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
+            self.save_session_tabs();
             cx.notify();
         }
     }
@@ -1399,7 +1833,7 @@ impl AppView {
 
     /// Reloads the current page (the watch page keeps the player going).
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.set_global(OpenMenu(None));
+        cx.set_global(OpenMenu::default());
         if let Route::Watch { id, playlist, .. } = self.route.clone() {
             let t = player(cx).read(cx).time;
             self.route = Route::Watch { id, playlist, start: Some(t) };
@@ -1414,6 +1848,14 @@ impl AppView {
         let open = self.dl_panel;
         let mut btn = div()
             .id("dl")
+            .focusable()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label("Downloads")
+            .aria_expanded(open)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |s| s.border_color(p.text))
             .relative()
             .flex()
             .flex_none()
@@ -1431,7 +1873,7 @@ impl AppView {
         if active > 0 {
             btn = btn
                 .child(
-                    icon("arrow-down-to-line").size_5().text_color(p.accent).with_animation(
+                    icon("arrow-down-to-line").size_5().text_color(p.text).with_animation(
                         "dl-bob",
                         Animation::new(std::time::Duration::from_millis(1100)).repeat().with_easing(pulsating_between(0.35, 1.0)),
                         |svg, d| svg.opacity(d),
@@ -1462,9 +1904,9 @@ impl AppView {
                         .justify_center()
                         .rounded_full()
                         .bg(p.accent)
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(white())
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.on_accent)
                         .child(active.to_string())
                         .with_animation(
                             SharedString::from(format!("dl-badge-{active}")),
@@ -1500,7 +1942,9 @@ impl AppView {
                 .hover(move |s| s.bg(p.hover))
                 .child(icon(ic).size_4().text_color(p.text2))
         };
-        let mut list = div().id("dlp-list").flex().flex_col().max_h(px(420.)).overflow_y_scroll().py_1();
+        let vp = cx.global::<UiState>().viewport;
+        let list_max_h = (vp.height - px(190.)).clamp(px(140.), px(420.));
+        let mut list = div().id("dlp-list").flex().flex_col().max_h(list_max_h).overflow_y_scroll().py_1();
         if jobs.is_empty() {
             list = list.child(
                 div()
@@ -1524,7 +1968,7 @@ impl AppView {
                     p.text2,
                     false,
                 ),
-                JobStatus::Failed(e) => (format!("Failed: {e}"), rgb(0xff4e45).into(), false),
+                JobStatus::Failed(e) => (format!("Failed: {e}"), p.danger, false),
                 JobStatus::Cancelled => ("Cancelled".into(), p.text2, false),
             };
             let done_path = if let JobStatus::Done(pth) = &j.status { Some(pth.clone()) } else { None };
@@ -1632,9 +2076,10 @@ impl AppView {
                             .id("dlp")
                             .occlude()
                             .absolute()
-                            .top(px(52.))
-                            .right(px(150.))
+                            .top(px(64.))
+                            .right(px(12.))
                             .w(px(400.))
+                            .max_w((vp.width - px(24.)).max(px(260.)))
                             .rounded_xl()
                             .bg(p.surface2)
                             .border_1()
@@ -1685,6 +2130,10 @@ impl AppView {
     // ───── keyboard ─────
 
     fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<OpenMenu>().items.is_some() {
+            self.space_down = false;
+            return;
+        }
         if ev.keystroke.key != "space" || !std::mem::take(&mut self.space_down) {
             return;
         }
@@ -1701,17 +2150,84 @@ impl AppView {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let dialog_focused = self.dialog_input.read(cx).focus_handle(cx).is_focused(window);
+        let palette_focused = self.palette_input.read(cx).focus_handle(cx).is_focused(window);
         let k = ev.keystroke.key.as_str();
         let m = &ev.keystroke.modifiers;
-        if k == "f5" || (m.control && k == "r" && !search_focused && !dialog_focused) {
+        if k == "escape" {
+            if self.dl_panel {
+                self.dl_panel = false;
+                cx.notify();
+                return;
+            }
+            if self.dialog.is_some() {
+                self.dialog = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            if cx.global::<OpenMenu>().items.is_some() {
+                close_menu(true, window, cx);
+                cx.notify();
+                return;
+            }
+            if self.drawer_open {
+                self.drawer_open = false;
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            if search_focused {
+                self.show_suggestions = false;
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            if self.main_view.update(cx, |v, cx| v.close_menu(cx)) {
+                return;
+            }
+            if cx.global::<UiState>().fullscreen {
+                toggle_fullscreen(window, cx);
+                return;
+            }
+            if cx.global::<UiState>().zen {
+                cx.global_mut::<UiState>().zen = false;
+                cx.refresh_windows();
+                return;
+            }
+        }
+        if cx.global::<OpenMenu>().items.is_some() {
+            return;
+        }
+        if m.control && m.shift && !m.alt && k == "n" {
+            let on = store::toggle_incognito();
+            toast(cx, crate::i18n::t(if on { "topbar.incognito_on" } else { "topbar.incognito_off" }));
+            refresh_all_pages(cx);
+            return;
+        }
+        if m.control && m.shift && !m.alt && k == "p" {
+            if matches!(self.dialog, Some(Dialog::CommandPalette)) {
+                self.dialog = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            } else {
+                self.show_suggestions = false;
+                self.open_command_palette(window, cx);
+            }
+            return;
+        }
+        if k == "f5" || (m.control && k == "r" && !search_focused && !dialog_focused && !palette_focused) {
             self.refresh(window, cx);
             return;
         }
-        // tabs: Ctrl+T new, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab next / previous, Ctrl+1..9 pick
+        // tabs: Ctrl+T new, Ctrl+Shift+T reopen closed, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab next / previous, Ctrl+1..9 pick
         if m.control && !m.alt {
             match k {
                 "t" if !m.shift => {
                     self.new_tab(Route::Home, true, window, cx);
+                    return;
+                }
+                "t" if m.shift => {
+                    self.reopen_closed_tab(window, cx);
                     return;
                 }
                 "w" if !m.shift && self.tabs.len() > 1 => {
@@ -1736,34 +2252,7 @@ impl AppView {
                 _ => {}
             }
         }
-        if k == "escape" && self.dl_panel {
-            self.dl_panel = false;
-            cx.notify();
-            return;
-        }
-        if k == "escape" {
-            if self.dialog.is_some() {
-                self.dialog = None;
-                cx.notify();
-                return;
-            }
-            if cx.global::<OpenMenu>().0.is_some() {
-                cx.set_global(OpenMenu(None));
-                cx.notify();
-                return;
-            }
-            if search_focused {
-                self.show_suggestions = false;
-                window.focus(&self.focus, cx);
-                cx.notify();
-                return;
-            }
-            if cx.global::<UiState>().fullscreen {
-                toggle_fullscreen(window, cx);
-                return;
-            }
-        }
-        if search_focused || dialog_focused {
+        if search_focused || dialog_focused || palette_focused {
             if search_focused && (k == "down" || k == "up") {
                 let n = self.all_suggestions().len();
                 if n > 0 {
@@ -1775,7 +2264,20 @@ impl AppView {
                     });
                     cx.notify();
                 }
+            } else if palette_focused && (k == "down" || k == "up") {
+                let n = self.filtered_commands(cx).len();
+                if n > 0 {
+                    self.palette_sel = if k == "down" {
+                        (self.palette_sel + 1) % n
+                    } else {
+                        (self.palette_sel + n - 1) % n
+                    };
+                    cx.notify();
+                }
             }
+            return;
+        }
+        if self.dialog.is_some() || self.dl_panel {
             return;
         }
         if m.alt && k == "left" {
@@ -1786,7 +2288,7 @@ impl AppView {
             self.forward(window, cx);
             return;
         }
-        if m.control && (k == "l" || k == "k") || k == "/" {
+        if m.control && (k == "l" || k == "k") || (k == "/" && !m.shift) {
             let fh = self.search.read(cx).focus_handle(cx);
             window.focus(&fh, cx);
             return;
@@ -1797,10 +2299,19 @@ impl AppView {
             if p.read(cx).video.is_some() {
                 p.update(cx, |pl: &mut Player, cx| {
                     if pl.seek_chapter(if k == "right" { 1 } else { -1 }) {
-                        cx.notify();
+                        if let Some(title) = pl.current_chapter().map(|c| c.title.clone()) {
+                            pl.show_osd("list-video", title, cx);
+                        } else {
+                            cx.notify();
+                        }
                     }
                 });
             }
+            return;
+        }
+        if (k == "?" || (k == "/" && m.shift)) && !m.control && !m.alt && !m.platform && window.focused(cx).map(|f| f == self.focus).unwrap_or(true) {
+            self.dialog = Some(Dialog::Shortcuts);
+            cx.notify();
             return;
         }
         if m.control || m.platform || m.alt {
@@ -1858,32 +2369,43 @@ impl AppView {
                 }
                 ("j", false) => {
                     pl.seek_by(-10.0);
+                    pl.show_osd("rewind", "-10s", cx);
                     true
                 }
                 ("l", false) => {
                     pl.seek_by(10.0);
+                    pl.show_osd("fast-forward", "+10s", cx);
                     true
                 }
                 ("left", _) => {
                     pl.seek_by(-step);
+                    pl.show_osd("rewind", format!("-{step:.0}s"), cx);
                     true
                 }
                 ("right", _) => {
                     pl.seek_by(step);
+                    pl.show_osd("fast-forward", format!("+{step:.0}s"), cx);
                     true
                 }
                 ("up", _) => {
-                    let v = pl.volume;
-                    pl.set_volume(v + 5.0);
+                    let v = (pl.volume + 5.0).round().clamp(0.0, 150.0);
+                    pl.set_volume(v);
+                    let ic = if v <= 0.0 { "volume-x" } else if v < 50.0 { "volume-1" } else { "volume-2" };
+                    pl.show_osd(ic, format!("Volume {v:.0}%"), cx);
                     true
                 }
                 ("down", _) => {
-                    let v = pl.volume;
-                    pl.set_volume(v - 5.0);
+                    let v = (pl.volume - 5.0).round().clamp(0.0, 150.0);
+                    pl.set_volume(v);
+                    let ic = if v <= 0.0 { "volume-x" } else if v < 50.0 { "volume-1" } else { "volume-2" };
+                    pl.show_osd(ic, format!("Volume {v:.0}%"), cx);
                     true
                 }
                 ("m", false) => {
                     pl.toggle_mute();
+                    let ic = if pl.muted { "volume-x" } else { "volume-2" };
+                    let txt = if pl.muted { "Muted".to_string() } else { format!("Volume {:.0}%", pl.volume) };
+                    pl.show_osd(ic, txt, cx);
                     true
                 }
                 ("c", false) => {
@@ -1898,24 +2420,26 @@ impl AppView {
                     pl.set_caption(next, cx);
                     true
                 }
-                (",", false) if pl.paused => {
-                    pl.frame_step(false);
+                (",", false) => {
+                    pl.frame_step_osd(false, cx);
                     true
                 }
-                (".", false) if pl.paused => {
-                    pl.frame_step(true);
+                (".", false) => {
+                    pl.frame_step_osd(true, cx);
                     true
                 }
                 (",", true) | ("<", _) => {
                     let s = pl.speed;
                     pl.set_speed(s - 0.25);
-                    crate::ui::toast(cx, format!("Speed {:.2}x", (s - 0.25).max(0.25)));
+                    let sp = pl.speed;
+                    pl.show_osd("gauge", format!("Speed {sp:.2}x"), cx);
                     true
                 }
                 (".", true) | (">", _) => {
                     let s = pl.speed;
                     pl.set_speed(s + 0.25);
-                    crate::ui::toast(cx, format!("Speed {:.2}x", s + 0.25));
+                    let sp = pl.speed;
+                    pl.show_osd("gauge", format!("Speed {sp:.2}x"), cx);
                     true
                 }
                 ("home", _) => {
@@ -1942,6 +2466,24 @@ impl AppView {
                 ("a", false) => {
                     let a = !pl.audio_only;
                     pl.set_audio_only(a, cx);
+                    pl.show_osd("headphones", if a { "Audio only on" } else { "Video on" }, cx);
+                    true
+                }
+                ("a", true) => {
+                    pl.cycle_ab_loop(cx);
+                    true
+                }
+                ("r", true) => {
+                    pl.rotate_video_cw(cx);
+                    true
+                }
+                ("b", false) => {
+                    if let Some(v) = pl.video.clone() {
+                        let t = pl.time.max(0.0);
+                        let label = format!("Bookmark at {}", crate::api::json::format_duration(t as u64));
+                        store::video_note_add(&v, t, &label);
+                        pl.show_osd("bookmark-plus", format!("Bookmarked {}", crate::api::json::format_duration(t as u64)), cx);
+                    }
                     true
                 }
                 _ => false,
@@ -1957,6 +2499,18 @@ impl AppView {
             ("t", false) => {
                 cx.global_mut::<UiState>().theater ^= true;
                 cx.notify();
+            }
+            ("z", false) if matches!(self.route, Route::Watch { .. }) => {
+                let next = {
+                    let ui = cx.global_mut::<UiState>();
+                    ui.zen = !ui.zen;
+                    ui.zen
+                };
+                p.update(cx, |pl, cx| pl.show_osd("focus", if next { "Focus mode on" } else { "Focus mode off" }, cx));
+                cx.refresh_windows();
+            }
+            ("o", true) => {
+                crate::ui::pip::toggle(cx);
             }
             ("i", false) => {
                 if matches!(self.route, Route::Watch { .. }) {
@@ -1979,6 +2533,10 @@ impl AppView {
     fn render_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let can_back = !self.history.is_empty();
+        let settings = store::settings_snapshot();
+        let compact = window.viewport_size().width < px(1040. * settings.ui_scale.clamp(0.75, 1.5));
+        let theme = settings.theme.clone();
+        let theme_icon = match theme.as_str() { "light" => "sun", "system" => "monitor", _ => "moon" };
         let suggestions = if self.show_suggestions { self.all_suggestions() } else { Vec::new() };
         let hist: std::collections::HashSet<String> = self.history_suggestions.iter().cloned().collect();
         let sel = self.sel_suggestion;
@@ -1988,39 +2546,50 @@ impl AppView {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(56.))
+            .h(px(64.))
             .pl_4()
+            .border_b_1()
+            .border_color(p.border)
             .bg(p.bg)
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
-                    .child(icon_button("menu", "menu", cx).on_click(cx.listener(|this, _, _, cx| {
-                        if matches!(this.route, Route::Watch { .. }) {
+                    .child(icon_button("menu", "menu", cx).on_click(cx.listener(|this, _, window, cx| {
+                        if this.drawer_open || matches!(this.route, Route::Watch { .. }) || window.viewport_size().width < px(1040.) {
                             this.drawer_open ^= true;
                         } else {
                             cx.global_mut::<UiState>().sidebar_open ^= true;
                         }
                         cx.refresh_windows();
                     })))
-                    .child(
+                    .when(!compact, |d| d.child(
                         icon_button("back", "arrow-left", cx)
-                            .when(!can_back, |d| d.opacity(0.35))
+                            .when(!can_back, |d| d.opacity(0.35).tab_stop(false))
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-                    )
-                    .child(icon_button("refresh", "rotate-cw", cx).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))))
+                    ))
+                    .when(!compact, |d| d.child(icon_button("refresh", "rotate-cw", cx).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))))
                     .child(
                         div()
                             .id("logo")
+                            .focusable()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label("WeTube Stream home")
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus_visible(move |s| s.border_color(p.text))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_2()
                             .ml_2()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.go(Route::Home, window, cx)))
-                            .child(crate::ui::logo(px(28.)))
-                            .child(crate::ui::wordmark(cx)),
+                            .child(crate::ui::logo(px(32.)))
+                            .when(!compact, |d| d.child(crate::ui::wordmark(cx))),
                     ),
             )
             // only the empty gaps move the window: gpui reports the first matching control
@@ -2033,7 +2602,7 @@ impl AppView {
                     .items_center()
                     // YouTube-width search box that gives way on narrow windows
                     .flex_shrink(1.)
-                    .min_w(px(220.))
+                    .min_w(px(120.))
                     .w(px(640.))
                     .child(
                         div()
@@ -2042,21 +2611,26 @@ impl AppView {
                             .h_10()
                             .items_center()
                             .pl_4()
-                            .rounded_l_full()
+                            .rounded_l_lg()
                             .border_1()
                             .border_color(p.border)
-                            .bg(if p.dark { rgb(0x121212).into() } else { p.bg })
+                            .bg(p.surface)
                             .child(Input::new(&self.search).appearance(false).cleanable(true)),
                     )
                     .child(
                         div()
                             .id("search-btn")
+                            .focusable()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label("Search")
+                            .focus_visible(move |s| s.border_color(p.text))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(64.))
+                            .w(px(48.))
                             .h_10()
-                            .rounded_r_full()
+                            .rounded_r_lg()
                             .border_1()
                             .border_l_0()
                             .border_color(p.border)
@@ -2077,7 +2651,7 @@ impl AppView {
                                     .absolute()
                                     .top(px(44.))
                                     .left_0()
-                                    .right(px(64.))
+                                    .right(px(48.))
                                     .py_2()
                                     .rounded_xl()
                                     .bg(p.surface2)
@@ -2128,77 +2702,175 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1()
                     .child(self.render_dl_button(cx))
+                    .when(!compact, |d| {
+                        let incog = store::incognito();
+                        d.child(
+                            icon_button("incognito-btn", "venetian-mask", cx)
+                                .aria_label(crate::i18n::t("topbar.incognito"))
+                                .when(incog, |b| b.bg(p.chip).border_color(p.accent))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "{} (Ctrl+Shift+N)",
+                                        crate::i18n::t(if incog { "topbar.incognito_on" } else { "topbar.incognito" })
+                                    ))
+                                    .build(window, cx)
+                                })
+                                .on_click(|_, _, cx| {
+                                    let on = store::toggle_incognito();
+                                    toast(cx, crate::i18n::t(if on { "topbar.incognito_on" } else { "topbar.incognito_off" }));
+                                    refresh_all_pages(cx);
+                                }),
+                        )
+                    })
+                    .when(!compact, |d| {
+                        d.child(
+                            icon_button("cmd-palette", "command", cx)
+                                .aria_label(crate::i18n::t("topbar.command_palette"))
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{} (Ctrl+Shift+P)", crate::i18n::t("topbar.command_palette"))).build(window, cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.open_command_palette(window, cx))),
+                        )
+                    })
+                    .child({
+                        let cur_lang = settings.ui_language.clone();
+                        let cur_name = crate::locale::name(crate::i18n::UI_LANGUAGES, &cur_lang);
+                        let tip = format!("{}: {cur_name}", crate::i18n::t("set.ui_lang"));
+                        icon_button("lang-menu", "languages", cx)
+                            .aria_label(tip.clone())
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .on_click(move |ev, window, cx| {
+                                let current = store::settings_snapshot().ui_language.clone();
+                                let items = crate::i18n::UI_LANGUAGES
+                                    .iter()
+                                    .map(|(code, name)| {
+                                        let code_s = (*code).to_string();
+                                        let active = current == *code;
+                                        MenuItem::new("languages", *name, move |_, cx| {
+                                            let c = code_s.clone();
+                                            store::update_settings(|s| s.ui_language = c);
+                                            refresh_all_pages(cx);
+                                        })
+                                        .selected(active)
+                                    })
+                                    .collect();
+                                open_menu(ev.position(), items, window, cx);
+                            })
+                    })
+                    .child(icon_button("theme-menu", theme_icon, cx)
+                        .aria_label({
+                            let theme_label = match theme.as_str() {
+                                "light" => crate::i18n::t("theme.light"),
+                                "system" => crate::i18n::t("theme.system"),
+                                _ => crate::i18n::t("theme.dark"),
+                            };
+                            format!("{}: {theme_label}", crate::i18n::t("topbar.appearance"))
+                        })
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{}: {} / {} / {}", crate::i18n::t("topbar.appearance"), crate::i18n::t("theme.light"), crate::i18n::t("theme.dark"), crate::i18n::t("theme.system"))).build(window, cx))
+                        .on_click(move |ev, window, cx| {
+                            let current = store::settings_snapshot().theme.clone();
+                            let items = [
+                                ("light", "sun", crate::i18n::t("theme.light")),
+                                ("dark", "moon", crate::i18n::t("theme.dark")),
+                                ("system", "monitor", crate::i18n::t("theme.system")),
+                            ]
+                                .into_iter().map(|(value, icon, label)| {
+                                    MenuItem::new(icon, label, move |window, cx| {
+                                        store::update_settings(|s| s.theme = value.into());
+                                        apply_theme(Some(window), cx);
+                                        refresh_all_pages(cx);
+                                    }).selected(current == value)
+                                }).collect();
+                            open_menu(ev.position(), items, window, cx);
+                        }))
                     .child(icon_button("settings", "settings", cx).on_click(cx.listener(|this, _, window, cx| this.go(Route::Settings, window, cx))))
-                    .child(self.account_button(cx))
-                    .child(div().id("drag-c").w_3().h(px(56.)).window_control_area(WindowControlArea::Drag))
+                    .child(self.account_button(compact, cx))
+                    .child(div().id("drag-c").w_3().h(px(64.)).window_control_area(WindowControlArea::Drag))
                     .child(window_controls(maximized, cx)),
             )
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&mut self, drawer: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let ui = *cx.global::<UiState>();
         let route = self.route.clone();
-        let is_watch = matches!(route, Route::Watch { .. });
         let s = store::settings_snapshot();
-        if !ui.sidebar_open && !is_watch {
+        if !drawer && (!ui.sidebar_open || ui.viewport.width < px(1040.)) {
             // compact rail
             let rail = |id: &'static str, ic: &'static str, label: &'static str, r: Route, active: bool, cx: &mut Context<Self>| {
                 div()
                     .id(id)
+                    .focusable()
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(move |s| s.border_color(p.text))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1p5()
-                    .py_3p5()
-                    .w(px(64.))
-                    .rounded_xl()
+                    .gap_2()
+                    .py_3()
+                    .w(px(88.))
+                    .rounded_lg()
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.chip))
                     .hover(move |s| s.bg(p.hover))
-                    .child(icon(ic).size_5().text_color(if active { p.accent } else { p.text }))
-                    .child(div().text_size(px(10.)).text_color(p.text).child(label))
+                    .child(icon(ic).size_5().text_color(if active { p.text } else { p.text2 }))
+                    .child(div().text_size(px(12.)).text_color(p.text).child(label))
                     .on_click(cx.listener(move |this, _, window, cx| this.go(r.clone(), window, cx)))
             };
             return div()
+                .id("sidebar-rail")
                 .flex()
                 .flex_col()
                 .flex_none()
                 .gap_1()
-                .w(px(72.))
+                .w(px(96.))
+                .h_full()
+                .overflow_y_scroll()
                 .px_1()
                 .pt_1()
-                .child(rail("r-home", "house", "Home", Route::Home, route == Route::Home, cx))
-                .when(!s.hide_shorts, |d| d.child(rail("r-shorts", "zap", "Shorts", Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
-                .child(rail("r-subs", "tv", "Subscriptions", Route::Subscriptions, route == Route::Subscriptions, cx))
-                .child(rail("r-you", "circle-user", "You", Route::Library, route == Route::Library, cx))
-                .child(rail("r-dl", "download", "Downloads", Route::Downloads, route == Route::Downloads, cx))
+                .child(rail("r-home", "house", crate::i18n::t("nav.home"), Route::Home, route == Route::Home, cx))
+                .when(!s.hide_shorts, |d| d.child(rail("r-shorts", "zap", crate::i18n::t("nav.shorts"), Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
+                .child(rail("r-subs", "tv", crate::i18n::t("nav.subscriptions"), Route::Subscriptions, route == Route::Subscriptions, cx))
+                .child(rail("r-you", "circle-user", crate::i18n::t("nav.you"), Route::Library, route == Route::Library, cx))
+                .child(rail("r-dl", "download", crate::i18n::t("nav.downloads"), Route::Downloads, route == Route::Downloads, cx))
                 .into_any_element();
         }
         // one row: icon (or avatar) + label, YouTube-like density
         let row = |id: SharedString, lead: AnyElement, label: String, active: bool| {
             div()
                 .id(id)
+                .focusable()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .focus_visible(move |s| s.bg(p.hover).border_color(p.text))
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_5()
+                .gap_3()
                 .px_3()
-                .h(px(38.))
+                .h_9()
                 .rounded_lg()
                 .cursor_pointer()
                 .text_sm()
                 .text_color(p.text)
+                .border_l_2()
+                .border_color(if active { p.accent } else { transparent_black() })
                 .when(active, |d| d.bg(p.chip).font_weight(FontWeight::MEDIUM))
                 .hover(move |s| s.bg(p.hover))
                 .child(div().flex().flex_none().items_center().justify_center().size(px(24.)).child(lead))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let ic = |name: &str, active: bool| -> AnyElement {
-            icon(name).size_5().text_color(if active { p.accent } else { p.text }).into_any_element()
+            icon(name).size_5().text_color(if active { p.text } else { p.text2 }).into_any_element()
         };
         let entry = |id: &'static str, name: &'static str, label: &str, r: Route, active: bool, cx: &mut Context<Self>| {
             row(id.into(), ic(name, active), label.to_string(), active)
@@ -2221,36 +2893,45 @@ impl AppView {
 
         let mut col = div()
             .id("sidebar")
+            .border_r_1()
+            .border_color(p.border)
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(232.))
+            .w(px(240.))
             .h_full()
             .px_2()
-            .pt_1()
+            .pt_2()
             .pb_4()
             .overflow_y_scroll()
-            .child(entry("s-home", "house", "Home", Route::Home, route == Route::Home, cx))
-            .when(!s.hide_shorts, |d| d.child(entry("s-shorts", "zap", "Shorts", Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
-            .child(entry("s-subs", "tv", "Subscriptions", Route::Subscriptions, route == Route::Subscriptions, cx))
+            .child(entry("s-home", "house", crate::i18n::t("nav.home"), Route::Home, route == Route::Home, cx))
+            .when(!s.hide_shorts, |d| d.child(entry("s-shorts", "zap", crate::i18n::t("nav.shorts"), Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
+            .child(entry("s-subs", "tv", crate::i18n::t("nav.subscriptions"), Route::Subscriptions, route == Route::Subscriptions, cx))
             .child(sep())
             .child(
-                heading("You").id("s-you").cursor_pointer().rounded_lg().h(px(38.)).hover(move |s| s.bg(p.hover)).child(icon("chevron-right").size_4().text_color(p.text)).on_click(
+                heading(crate::i18n::t("nav.you")).id("s-you").cursor_pointer().rounded_lg().h_9().hover(move |s| s.bg(p.hover)).child(icon("chevron-right").size_4().text_color(p.text)).on_click(
                     cx.listener(|this, _, window, cx| this.go(Route::Library, window, cx)),
                 ),
             )
-            .child(entry("s-hist", "history", "History", Route::History, route == Route::History, cx))
-            .child(entry("s-pl", "list-video", "Playlists", Route::Library, route == Route::Library, cx));
+            .child(entry("s-hist", "history", crate::i18n::t("nav.history"), Route::History, route == Route::History, cx))
+            .child(entry("s-pl", "list-video", crate::i18n::t("nav.playlists"), Route::Library, route == Route::Library, cx));
         for pl in store::playlists().into_iter().filter(|p| p.protected) {
             let name = if pl.name == "Watch later" { "clock" } else { "thumbs-up" };
+            let disp = if pl.name == "Watch later" {
+                crate::i18n::t("nav.watch_later").to_string()
+            } else if pl.name == "Favorites" {
+                crate::i18n::t("nav.favorites").to_string()
+            } else {
+                pl.name.clone()
+            };
             let active = route == Route::LocalPlaylist(pl.id);
             let id = pl.id;
             col = col.child(
-                row(SharedString::from(format!("s-lp-{id}")), ic(name, active), pl.name.clone(), active)
+                row(SharedString::from(format!("s-lp-{id}")), ic(name, active), disp, active)
                     .on_click(cx.listener(move |this, _, window, cx| this.go(Route::LocalPlaylist(id), window, cx))),
             );
         }
-        col = col.child(entry("s-dl", "download", "Downloads", Route::Downloads, route == Route::Downloads, cx));
+        col = col.child(entry("s-dl", "download", crate::i18n::t("nav.downloads"), Route::Downloads, route == Route::Downloads, cx));
 
         let subs = store::subscriptions();
         if !subs.is_empty() {
@@ -2261,7 +2942,7 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .pr_1()
-                    .child(heading("Subscriptions"))
+                    .child(heading(crate::i18n::t("nav.subscriptions")))
                     .child(
                         div()
                             .id("s-manage")
@@ -2272,7 +2953,7 @@ impl AppView {
                             .text_color(p.text2)
                             .cursor_pointer()
                             .hover(move |s| s.bg(p.hover).text_color(p.text))
-                            .child("Manage")
+                            .child(crate::i18n::t("nav.manage"))
                             .on_click(cx.listener(|this, _, window, cx| this.go(Route::Channels, window, cx))),
                     ),
             );
@@ -2302,7 +2983,7 @@ impl AppView {
             }
         }
         if !s.hide_explore {
-            col = col.child(sep()).child(heading("Explore"));
+            col = col.child(sep()).child(heading(crate::i18n::t("nav.explore")));
             let icons = ["music", "gamepad-2", "newspaper", "trophy", "radio", "shirt", "lightbulb"];
             for (i, (name, _)) in innertube::EXPLORE.iter().enumerate() {
                 let active = route == Route::Explore(i);
@@ -2314,24 +2995,24 @@ impl AppView {
         }
         col = col
             .child(sep())
-            .child(entry("s-set", "settings", "Settings", Route::Settings, route == Route::Settings, cx));
+            .child(entry("s-set", "settings", crate::i18n::t("nav.settings"), Route::Settings, route == Route::Settings, cx));
         col.into_any_element()
     }
 
-    /// The sidebar as a slide-over on the watch page.
+    /// Full navigation as a slide-over while watching or in a narrow window.
     fn render_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.drawer_open || !matches!(self.route, Route::Watch { .. }) {
+        if !self.drawer_open {
             return None;
         }
         let p = pal(cx);
-        let side = self.render_sidebar(cx);
+        let side = self.render_sidebar(true, cx);
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .top(px(56.))
+                .top(px(64.))
                 .flex()
                 .child(
                     div()
@@ -2365,6 +3046,9 @@ impl AppView {
         let pl = player(cx);
         let video = pl.read(cx).video.clone()?;
         if matches!(self.route, Route::Watch { .. } | Route::Shorts(_)) {
+            return None;
+        }
+        if crate::ui::pip::handle(cx).is_some() {
             return None;
         }
         let id = video.id.clone();
@@ -2471,29 +3155,69 @@ impl AppView {
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
-        let (pos, items) = cx.global::<OpenMenu>().0.clone()?;
+        let menu = cx.global::<OpenMenu>().clone();
+        let (pos, items) = menu.items?;
+        let focus = menu.focus;
+        let viewport = cx.global::<UiState>().viewport;
+        let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
+        let max_w = (viewport.width - px(16.)).max(px(200.)).min(px(480. * scale));
+        let min_w = px(240. * scale).min(max_w);
+        let max_h = (viewport.height * 0.7).max(px(160.));
+        let key_focus = focus.clone();
+        let key_scroll = menu.scroll.clone();
         Some(
             deferred(
                 anchored().position(pos).snap_to_window_with_margin(px(8.)).child(
                     div()
                         .id("ctx-menu")
+                        .role(Role::Menu)
                         .occlude()
-                        .min_w(px(240.))
+                        .flex()
+                        .flex_col()
+                        .min_w(min_w)
+                        .max_w(max_w)
+                        .max_h(max_h)
+                        .overflow_y_scroll()
+                        .track_scroll(&menu.scroll)
                         .py_2()
                         .rounded_xl()
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.border)
                         .shadow_xl()
-                        .on_mouse_down_out(|_, _, cx| {
-                            cx.set_global(OpenMenu(None));
-                            cx.refresh_windows();
+                        .on_mouse_down_out(|_, window, cx| close_menu(false, window, cx))
+                        .on_key_down(move |ev, window, cx| {
+                            let current = key_focus.iter().position(|f| f.is_focused(window)).unwrap_or(0);
+                            if let Some(i) = menu_nav_index(ev.keystroke.key.as_str(), current, key_focus.len()) {
+                                window.focus(&key_focus[i], cx);
+                                key_scroll.scroll_to_item(i);
+                                window.refresh();
+                                cx.stop_propagation();
+                                return;
+                            }
+                            if matches!(ev.keystroke.key.as_str(), "escape" | "tab") {
+                                close_menu(true, window, cx);
+                                if ev.keystroke.key == "tab" {
+                                    if ev.keystroke.modifiers.shift { window.focus_prev(cx); } else { window.focus_next(cx); }
+                                }
+                                cx.stop_propagation();
+                            }
                         })
                         .children(items.into_iter().enumerate().map(|(i, it)| {
                             let act = it.action.clone();
                             div()
                                 .id(SharedString::from(format!("mi-{i}")))
+                                .track_focus(&focus[i])
+                                .tab_index(0)
+                                .role(if it.selected.is_some() { Role::MenuItemRadio } else { Role::MenuItem })
+                                .aria_label(it.label.clone())
+                                .when_some(it.selected, |d, selected| d.aria_toggled(if selected { Toggled::True } else { Toggled::False }))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .focus_visible(move |s| s.bg(p.hover).border_color(p.text))
                                 .flex()
+                                .flex_none()
+                                .w_full()
                                 .items_center()
                                 .gap_4()
                                 .px_4()
@@ -2502,10 +3226,11 @@ impl AppView {
                                 .text_sm()
                                 .text_color(p.text)
                                 .hover(move |s| s.bg(p.hover))
-                                .child(icon(it.icon).size_5().text_color(p.text))
-                                .child(it.label.clone())
+                                .when(!it.icon.is_empty(), |d| d.child(icon(it.icon).size_5().text_color(p.text)))
+                                .child(div().flex_1().min_w_0().truncate().child(it.label.clone()))
+                                .when(it.selected == Some(true), |d| d.child(icon("check").size_4().text_color(p.text)))
                                 .on_click(move |_, window, cx| {
-                                    cx.set_global(OpenMenu(None));
+                                    close_menu(true, window, cx);
                                     act(window, cx);
                                     cx.refresh_windows();
                                 })
@@ -2534,9 +3259,9 @@ impl AppView {
             let cut: String = notes.chars().take(1400).collect();
             notes = cut.rsplit_once('\n').map(|(a, _)| a.to_string()).unwrap_or(cut) + "\n\n…";
         }
-        let has_installer = cfg!(windows) && rel.asset.is_some();
+        let has_installer = rel.asset.as_ref().map(crate::updater::supports_in_app_update).unwrap_or(false);
         let size = rel.asset.as_ref().map(|a| a.size).filter(|s| *s > 0).map(|s| format!("{:.0} MB", s as f64 / 1_048_576.0));
-        let version = rel.name.trim_start_matches("Stream Tube").trim().trim_start_matches('v').to_string();
+        let version = rel.name.trim_start_matches("WeTube Stream").trim().trim_start_matches('v').to_string();
         let accent = crate::ui::app_icon::icon_accent(store::settings_snapshot().accent);
         let [c0, _, c2] = crate::ui::app_icon::accent_stops(accent);
         let mut meta = vec![format!("You have {}", crate::updater::current_version())];
@@ -2590,12 +3315,12 @@ impl AppView {
                     .bg(hsla(0., 0., 1., 0.18))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(white())
-                    .child(icon("sparkles").size_3p5().text_color(white()))
+                    .text_color(p.on_accent)
+                    .child(icon("sparkles").size_3p5().text_color(p.on_accent))
                     .child("New version"),
             )
-            .child(div().text_3xl().font_weight(FontWeight::BOLD).text_color(white()).child(format!("Stream Tube {version}")))
-            .child(div().text_sm().text_color(hsla(0., 0., 1., 0.85)).child(meta.join("  ·  ")));
+            .child(div().text_3xl().font_weight(FontWeight::BOLD).text_color(p.on_accent).child(format!("WeTube Stream {version}")))
+            .child(div().text_sm().text_color(p.on_accent.opacity(0.85)).child(meta.join("  ·  ")));
 
         let mut body = div().flex().flex_col().gap_4().p_6();
         if !notes.trim().is_empty() {
@@ -2652,7 +3377,7 @@ impl AppView {
                                 ),
                         ),
                     )
-                    .child(div().text_xs().text_color(p.text2).child("Stream Tube restarts by itself when it's done.")),
+                    .child(div().text_xs().text_color(p.text2).child("WeTube Stream restarts by itself when it's done.")),
             );
             return div().flex().flex_col().child(hero).child(body).into_any_element();
         }
@@ -2708,14 +3433,774 @@ impl AppView {
         div().flex().flex_col().child(hero).child(body).into_any_element()
     }
 
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_sel = 0;
+        let ph = crate::i18n::t("dlg.palette_placeholder");
+        self.palette_input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        self.palette_sub = Self::subscribe_palette_input(&self.palette_input, window, cx);
+        let fh = self.palette_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        self.dialog = Some(Dialog::CommandPalette);
+        cx.notify();
+    }
+
+    fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
+        let mut cmds: Vec<PaletteCommand> = Vec::new();
+        let mut add = |icon: &'static str, title: String, category: &'static str, shortcut: Option<&'static str>, f: Arc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>| {
+            cmds.push(PaletteCommand { icon, title, category, shortcut, action: f });
+        };
+
+        for (ic, label, route) in [
+            ("house", "Go to Home", Route::Home),
+            ("tv", "Go to Subscriptions", Route::Subscriptions),
+            ("users", "Manage Channels", Route::Channels),
+            ("history", "Go to History", Route::History),
+            ("list-video", "Go to Playlists", Route::Library),
+            ("zap", "Open Shorts", Route::Shorts(None)),
+            ("download", "Go to Downloads", Route::Downloads),
+            ("settings", "Open Settings", Route::Settings),
+        ] {
+            add(ic, label.into(), "Navigation", None, Arc::new(move |this, window, cx| this.go(route.clone(), window, cx)));
+        }
+
+        for (val, ic, label) in [
+            ("light", "sun", "Theme: Light"),
+            ("dark", "moon", "Theme: Dark"),
+            ("system", "monitor", "Theme: Follow system"),
+        ] {
+            add(
+                ic,
+                label.into(),
+                "Appearance",
+                None,
+                Arc::new(move |_, window, cx| {
+                    store::update_settings(|s| s.theme = val.into());
+                    apply_theme(Some(window), cx);
+                    refresh_all_pages(cx);
+                }),
+            );
+        }
+        for (code, name) in crate::i18n::UI_LANGUAGES {
+            let code_s = (*code).to_string();
+            add(
+                "languages",
+                format!("UI Language: {name}"),
+                "Appearance",
+                None,
+                Arc::new(move |_, _, cx| {
+                    let c = code_s.clone();
+                    store::update_settings(|s| s.ui_language = c);
+                    refresh_all_pages(cx);
+                }),
+            );
+        }
+        add(
+            "venetian-mask",
+            if store::incognito() { "Disable Incognito session".into() } else { "Enable Incognito session".into() },
+            "Privacy",
+            Some("Ctrl+Shift+N"),
+            Arc::new(|_, _, cx| {
+                let on = store::toggle_incognito();
+                toast(cx, crate::i18n::t(if on { "topbar.incognito_on" } else { "topbar.incognito_off" }));
+                refresh_all_pages(cx);
+            }),
+        );
+        add(
+            "contrast",
+            if store::settings_snapshot().oled_black { "Disable OLED pure black".into() } else { "Enable OLED pure black".into() },
+            "Appearance",
+            None,
+            Arc::new(|_, window, cx| {
+                store::update_settings(|s| s.oled_black ^= true);
+                apply_theme(Some(window), cx);
+                refresh_all_pages(cx);
+            }),
+        );
+        add(
+            "shield",
+            if store::settings_snapshot().high_contrast { "Disable High contrast".into() } else { "Enable High contrast".into() },
+            "Appearance",
+            None,
+            Arc::new(|_, window, cx| {
+                store::update_settings(|s| s.high_contrast ^= true);
+                apply_theme(Some(window), cx);
+                refresh_all_pages(cx);
+            }),
+        );
+        add(
+            "database",
+            crate::i18n::t("set.optimize_db").into(),
+            "Maintenance",
+            None,
+            Arc::new(|_, _, cx| match store::optimize_db() {
+                Ok(res) => toast(cx, format!("Database optimized ({res})")),
+                Err(e) => toast(cx, format!("Optimize failed: {e}")),
+            }),
+        );
+        add(
+            "download",
+            crate::i18n::t("set.backup_now").into(),
+            "Maintenance",
+            None,
+            Arc::new(|_, _, cx| match store::run_backup_snapshot(5) {
+                Ok(path) => toast(cx, format!("Backup saved to {}", path.display())),
+                Err(e) => toast(cx, format!("Backup failed: {e}")),
+            }),
+        );
+        add(
+            "activity",
+            crate::i18n::t("set.diag_report").into(),
+            "Maintenance",
+            None,
+            Arc::new(|_, _, cx| {
+                let ytdlp = crate::api::streams::ytdlp_path();
+                let ffmpeg = crate::downloads::ffmpeg_path().is_some();
+                match store::export_diagnostic_report(ytdlp.as_deref(), ffmpeg, crate::player::mpv::available()) {
+                    Ok(path) => {
+                        toast(cx, format!("Diagnostic report saved to {}", path.display()));
+                        let _ = open::that(store::data_dir());
+                    }
+                    Err(e) => toast(cx, format!("Diagnostic export failed: {e}")),
+                }
+            }),
+        );
+        add(
+            "zap",
+            if store::settings_snapshot().audio_silence_skip {
+                "Disable Silence skipper".into()
+            } else {
+                "Enable Silence skipper".into()
+            },
+            "Studio",
+            None,
+            Arc::new(|_, _, cx| {
+                let next = !store::settings_snapshot().audio_silence_skip;
+                store::update_settings(|s| s.audio_silence_skip = next);
+                player(cx).update(cx, |p, cx| {
+                    p.apply_settings(cx);
+                    p.show_osd("zap", crate::i18n::t("player.silence_skip"), cx);
+                });
+            }),
+        );
+        add(
+            "audio-waveform",
+            if store::settings_snapshot().audio_compressor {
+                "Disable Podcast compressor".into()
+            } else {
+                "Enable Podcast compressor".into()
+            },
+            "Studio",
+            None,
+            Arc::new(|_, _, cx| {
+                let next = !store::settings_snapshot().audio_compressor;
+                store::update_settings(|s| s.audio_compressor = next);
+                player(cx).update(cx, |p, cx| {
+                    p.apply_settings(cx);
+                    p.show_osd("audio-waveform", crate::i18n::t("player.compressor"), cx);
+                });
+            }),
+        );
+
+        let pl = player(cx).read(cx);
+        if pl.video.is_some() {
+            add(
+                if pl.paused { "play" } else { "pause" },
+                if pl.paused { "Play video".into() } else { "Pause video".into() },
+                "Playback",
+                Some("K"),
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| {
+                        p.toggle_pause();
+                        cx.notify();
+                    });
+                }),
+            );
+            add(
+                "rectangle-horizontal",
+                "Toggle Theater mode".into(),
+                "Studio",
+                Some("T"),
+                Arc::new(|_, _, cx| {
+                    cx.global_mut::<UiState>().theater ^= true;
+                    cx.refresh_windows();
+                }),
+            );
+            add(
+                "headphones",
+                if pl.audio_only { "Show video (disable Audio only)".into() } else { "Switch to Audio only".into() },
+                "Studio",
+                Some("A"),
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| {
+                        let a = !p.audio_only;
+                        p.set_audio_only(a, cx);
+                        p.show_osd("headphones", if a { "Audio only on" } else { "Video on" }, cx);
+                    });
+                }),
+            );
+            add(
+                "audio-waveform",
+                if store::settings_snapshot().stable_volume { "Disable Stable volume".into() } else { "Enable Stable volume".into() },
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| {
+                    let next = !store::settings_snapshot().stable_volume;
+                    store::update_settings(|s| s.stable_volume = next);
+                    player(cx).update(cx, |p, cx| {
+                        p.apply_settings(cx);
+                        p.show_osd("audio-waveform", if next { "Stable volume on" } else { "Stable volume off" }, cx);
+                    });
+                }),
+            );
+            add(
+                "audio-lines",
+                "Cycle Audio preset (EQ)".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| {
+                    let cur = store::settings_snapshot().audio_preset.clone();
+                    let list = crate::player::controller::AUDIO_PRESETS;
+                    let idx = list.iter().position(|(k, _)| *k == cur).unwrap_or(0);
+                    let (next_k, next_l) = list[(idx + 1) % list.len()];
+                    store::update_settings(|s| s.audio_preset = next_k.into());
+                    player(cx).update(cx, |p, cx| {
+                        p.apply_settings(cx);
+                        p.show_osd("audio-lines", format!("EQ: {next_l}"), cx);
+                    });
+                }),
+            );
+            add(
+                "repeat-1",
+                "Cycle / clear A–B Loop".into(),
+                "Studio",
+                Some("Shift+A"),
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| p.cycle_ab_loop(cx));
+                }),
+            );
+            if pl.ab_loop.is_some() {
+                add(
+                    "x",
+                    crate::i18n::t("player.clear_ab").into(),
+                    "Studio",
+                    None,
+                    Arc::new(|_, _, cx| {
+                        player(cx).update(cx, |p, cx| p.clear_ab_loop(cx));
+                    }),
+                );
+            }
+            for mins in [15u64, 30] {
+                add(
+                    "timer",
+                    format!("Sleep timer: {mins} minutes"),
+                    "Studio",
+                    None,
+                    Arc::new(move |_, _, cx| {
+                        player(cx).update(cx, |p, cx| p.set_sleep_minutes(mins, cx));
+                    }),
+                );
+            }
+            add(
+                "timer",
+                "Sleep timer: End of video".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| p.set_sleep_end_of_video(cx));
+                }),
+            );
+            if pl.sleep_timer.is_some() {
+                add(
+                    "x",
+                    "Cancel sleep timer".into(),
+                    "Studio",
+                    None,
+                    Arc::new(|_, _, cx| {
+                        player(cx).update(cx, |p, cx| p.cancel_sleep_timer(cx));
+                    }),
+                );
+            }
+            add(
+                "bookmark-plus",
+                "Bookmark current timestamp".into(),
+                "Studio",
+                Some("B"),
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| {
+                        if let Some(v) = p.video.clone() {
+                            let t = p.time.max(0.0);
+                            let label = format!("Bookmark at {}", crate::api::json::format_duration(t as u64));
+                            store::video_note_add(&v, t, &label);
+                            p.show_osd("bookmark-plus", format!("Bookmarked {}", crate::api::json::format_duration(t as u64)), cx);
+                        }
+                    });
+                }),
+            );
+            add(
+                "picture-in-picture",
+                "Toggle Picture-in-Picture".into(),
+                "Studio",
+                Some("Shift+O"),
+                Arc::new(|_, _, cx| crate::ui::pip::toggle(cx)),
+            );
+            add(
+                "focus",
+                "Toggle Focus / Zen mode".into(),
+                "Studio",
+                Some("Z"),
+                Arc::new(|_, _, cx| {
+                    let next = {
+                        let ui = cx.global_mut::<UiState>();
+                        ui.zen = !ui.zen;
+                        ui.zen
+                    };
+                    player(cx).update(cx, |p, cx| p.show_osd("focus", if next { "Focus mode on" } else { "Focus mode off" }, cx));
+                    cx.refresh_windows();
+                }),
+            );
+            add(
+                "scroll-text",
+                "Toggle Transcript panel".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| crate::ui::pages::watch::toggle_transcript(cx)),
+            );
+            add(
+                "bookmark",
+                "Toggle Video notes panel".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| crate::ui::pages::watch::toggle_notes(cx)),
+            );
+            add(
+                "rotate-cw",
+                "Rotate video 90°".into(),
+                "Studio",
+                Some("Shift+R"),
+                Arc::new(|_, _, cx| player(cx).update(cx, |p, cx| p.rotate_video_cw(cx))),
+            );
+            add(
+                "flip-horizontal-2",
+                if pl.video_mirror { "Mirror / Flip H: off".into() } else { "Mirror / Flip H: on".into() },
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| player(cx).update(cx, |p, cx| p.toggle_mirror(cx))),
+            );
+            if pl.picture_modified() {
+                add(
+                    "rotate-ccw",
+                    "Reset picture & geometry".into(),
+                    "Studio",
+                    None,
+                    Arc::new(|_, _, cx| {
+                        player(cx).update(cx, |p, cx| {
+                            p.reset_picture();
+                            p.show_osd("rotate-ccw", "Picture reset", cx);
+                        });
+                    }),
+                );
+            }
+            add(
+                "audio-waveform",
+                "Audio sync −50ms".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| player(cx).update(cx, |p, cx| p.adjust_audio_delay(-0.05, cx))),
+            );
+            add(
+                "audio-waveform",
+                "Audio sync +50ms".into(),
+                "Studio",
+                None,
+                Arc::new(|_, _, cx| player(cx).update(cx, |p, cx| p.adjust_audio_delay(0.05, cx))),
+            );
+            if pl.audio_delay.abs() > 0.001 {
+                add(
+                    "rotate-ccw",
+                    "Reset audio sync".into(),
+                    "Studio",
+                    None,
+                    Arc::new(|_, _, cx| player(cx).update(cx, |p, cx| p.reset_audio_delay(cx))),
+                );
+            }
+            if let Some(vid) = pl.video.as_ref().map(|v| v.id.clone()) {
+                let notes = store::video_notes_for(&vid);
+                if !notes.is_empty() {
+                    let vtitle = pl.video.as_ref().map(|v| v.title.clone()).unwrap_or_default();
+                    let md = crate::ui::pages::watch::format_notes_markdown(&vid, &vtitle, &notes);
+                    add(
+                        "copy",
+                        "Copy video notes as Markdown".into(),
+                        "Studio",
+                        None,
+                        Arc::new(move |_, _, cx| {
+                            copy_to_clipboard(md.clone(), cx);
+                            toast(cx, "Notes copied as Markdown");
+                        }),
+                    );
+                }
+            }
+            add(
+                "activity",
+                "Toggle Stats for nerds".into(),
+                "Playback",
+                Some("Shift+I"),
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| {
+                        p.show_stats = !p.show_stats;
+                        cx.notify();
+                    });
+                }),
+            );
+            add(
+                "camera",
+                "Take video screenshot".into(),
+                "Playback",
+                None,
+                Arc::new(|_, _, cx| {
+                    player(cx).update(cx, |p, cx| p.screenshot(cx));
+                }),
+            );
+        }
+
+        add(
+            "plus",
+            "New tab".into(),
+            "Tabs",
+            Some("Ctrl+T"),
+            Arc::new(|this, window, cx| this.new_tab(Route::Home, true, window, cx)),
+        );
+        if !self.closed_tabs.is_empty() {
+            add(
+                "rotate-ccw",
+                "Reopen closed tab".into(),
+                "Tabs",
+                Some("Ctrl+Shift+T"),
+                Arc::new(|this, window, cx| this.reopen_closed_tab(window, cx)),
+            );
+        }
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if i == self.active_tab {
+                continue;
+            }
+            let label = Self::tab_label(&tab.route, cx);
+            let id = tab.id;
+            add(
+                Self::tab_icon(&tab.route),
+                format!("Switch to tab: {label}"),
+                "Tabs",
+                None,
+                Arc::new(move |this, window, cx| {
+                    if let Some(pos) = this.tabs.iter().position(|t| t.id == id) {
+                        this.switch_tab(pos, window, cx);
+                    }
+                }),
+            );
+        }
+
+        for plist in store::playlists() {
+            let pid = plist.id;
+            add(
+                "list-video",
+                format!("Open playlist: {}", plist.name),
+                "Library",
+                None,
+                Arc::new(move |this, window, cx| this.go(Route::LocalPlaylist(pid), window, cx)),
+            );
+        }
+
+        for h in store::history_list("", 5) {
+            let vid = h.video.id.clone();
+            add(
+                "history",
+                format!("History: {}", h.video.title),
+                "History",
+                None,
+                Arc::new(move |this, window, cx| this.go(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx)),
+            );
+        }
+
+        for sub in store::subscriptions().into_iter().take(5) {
+            let cid = sub.channel_id.clone();
+            add(
+                "tv",
+                format!("Channel: {}", sub.name),
+                "Subscriptions",
+                None,
+                Arc::new(move |this, window, cx| this.go(Route::Channel(cid.clone()), window, cx)),
+            );
+        }
+
+        add(
+            "clock",
+            if store::settings_snapshot().show_continue_watching {
+                "Hide Continue watching on Home".into()
+            } else {
+                "Show Continue watching on Home".into()
+            },
+            "Home",
+            None,
+            Arc::new(|_, _, cx| {
+                store::update_settings(|s| s.show_continue_watching = !s.show_continue_watching);
+                refresh_all_pages(cx);
+            }),
+        );
+
+        add(
+            "keyboard",
+            "Keyboard shortcuts".into(),
+            "Help",
+            Some("?"),
+            Arc::new(|this, window, cx| {
+                window.focus(&this.focus, cx);
+                this.dialog = Some(Dialog::Shortcuts);
+                cx.notify();
+            }),
+        );
+        if cfg!(windows) {
+            add(
+                "monitor",
+                if store::settings_snapshot().minimize_to_tray {
+                    "Disable Minimize to system tray".into()
+                } else {
+                    "Enable Minimize to system tray".into()
+                },
+                "Desktop",
+                None,
+                Arc::new(|_, _, cx| {
+                    store::update_settings(|s| s.minimize_to_tray ^= true);
+                    let s = store::settings_snapshot();
+                    crate::os_desktop::sync_settings(s.minimize_to_tray, s.global_media_keys, s.accent);
+                    refresh_all_pages(cx);
+                }),
+            );
+            add(
+                "headphones",
+                if store::settings_snapshot().global_media_keys {
+                    "Disable Global media keys".into()
+                } else {
+                    "Enable Global media keys".into()
+                },
+                "Desktop",
+                None,
+                Arc::new(|_, _, cx| {
+                    store::update_settings(|s| s.global_media_keys ^= true);
+                    let s = store::settings_snapshot();
+                    crate::os_desktop::sync_settings(s.minimize_to_tray, s.global_media_keys, s.accent);
+                    refresh_all_pages(cx);
+                }),
+            );
+        }
+        add(
+            "sparkles",
+            "Cycle Video sharpen (Off / Subtle / Crisp)".into(),
+            "Studio",
+            None,
+            Arc::new(|_, _, cx| {
+                let next = match store::settings_snapshot().video_sharpen.as_str() {
+                    "off" => "subtle",
+                    "subtle" => "crisp",
+                    _ => "off",
+                };
+                store::update_settings(|s| s.video_sharpen = next.into());
+                player(cx).update(cx, |p, cx| {
+                    p.apply_settings(cx);
+                    p.show_osd("sparkles", format!("Sharpen: {next}"), cx);
+                });
+                refresh_all_pages(cx);
+            }),
+        );
+        add(
+            "x",
+            "Quit WeTube Stream".into(),
+            "Desktop",
+            None,
+            Arc::new(|_, _, cx| {
+                player(cx).update(cx, |p, _| p.save_progress(true));
+                crate::os_desktop::shutdown();
+                cx.quit();
+            }),
+        );
+
+        cmds
+    }
+
+    fn filtered_commands(&self, cx: &App) -> Vec<PaletteCommand> {
+        let mut all = self.palette_commands(cx);
+        let q = self.palette_input.read(cx).value().to_string();
+        let pairs: Vec<(&str, &str)> = all.iter().map(|c| (c.title.as_str(), c.category)).collect();
+        let idxs = filter_command_indices(&q, &pairs);
+        let mut opts: Vec<Option<PaletteCommand>> = all.drain(..).map(Some).collect();
+        idxs.into_iter().filter_map(|i| opts[i].take()).collect()
+    }
+
+    fn run_selected_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cmds = self.filtered_commands(cx);
+        if let Some(cmd) = cmds.into_iter().nth(self.palette_sel) {
+            self.dialog = None;
+            window.focus(&self.focus, cx);
+            (cmd.action)(self, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn render_command_palette(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let cmds = self.filtered_commands(cx);
+        let sel = self.palette_sel.min(cmds.len().saturating_sub(1));
+        let mut list = div().id("cp-list").flex().flex_col().gap_0p5().max_h(px(340.)).overflow_y_scroll();
+        if cmds.is_empty() {
+            list = list.child(div().py_6().text_center().text_sm().text_color(p.text2).child("No matching commands"));
+        } else {
+            for (i, cmd) in cmds.into_iter().enumerate() {
+                let active = i == sel;
+                let act = cmd.action.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("cp-{i}")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .h_10()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .when(active, |d| d.bg(p.hover))
+                        .hover(move |s| s.bg(p.hover))
+                        .child(icon(cmd.icon).size_4().text_color(if active { p.accent } else { p.text2 }))
+                        .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(cmd.title))
+                        .child(div().text_xs().text_color(p.text3).child(cmd.category))
+                        .when_some(cmd.shortcut, |d, sc| d.child(crate::ui::keycap(sc, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dialog = None;
+                            window.focus(&this.focus, cx);
+                            act(this, window, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .h_10()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.bg)
+                    .child(icon("command").size_4().text_color(p.text2))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.palette_input).appearance(false).cleanable(true)))
+                    .child(crate::ui::keycap("Esc", cx)),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let group = |title: &'static str, rows: &[(&'static str, &'static str)]| {
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text2).child(title));
+            for (keys, desc) in rows {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(p.border)
+                        .child(div().text_sm().text_color(p.text).child(*desc))
+                        .child(crate::ui::keycap(*keys, cx)),
+                );
+            }
+            col
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(icon("keyboard").size_5().text_color(p.text))
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::i18n::t("dlg.shortcuts"))),
+                    )
+                    .child(icon_button("sc-close", "x", cx).on_click(cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(group(crate::i18n::t("dlg.playback"), &[
+                ("Space / K", "Play / pause (hold Space for 2x)"),
+                ("J / L", "Seek −10s / +10s"),
+                ("Left / Right", "Seek by configured step"),
+                ("Up / Down", "Volume ±5% (0–150%)"),
+                ("Shift+Scroll", "Adjust volume over video"),
+                ("M", "Mute / unmute"),
+                ("C", "Toggle captions"),
+                ("< / >", "Decrease / increase playback speed"),
+                (", / .", "Frame step backward / forward (paused)"),
+                ("Ctrl+Left / Right", "Previous / next chapter"),
+                ("0–9", "Jump to 0%–90% of video"),
+            ]))
+            .child(group(crate::i18n::t("dlg.studio_view"), &[
+                ("F", "Toggle fullscreen"),
+                ("T", "Toggle theater mode"),
+                ("Z", "Toggle Focus / Zen mode"),
+                ("A", "Toggle audio-only stage"),
+                ("Shift+A", "Set / cycle / clear A–B loop"),
+                ("Shift+R", "Rotate video 90°"),
+                ("B", "Bookmark current timestamp"),
+                ("I", "Miniplayer / return to watch page"),
+                ("Shift+O", "Toggle Picture-in-Picture window"),
+                ("Shift+I", "Toggle Stats for nerds"),
+            ]))
+            .child(group(crate::i18n::t("dlg.nav_tabs"), &[
+                ("Ctrl+Shift+P", "Command palette"),
+                ("Ctrl+Shift+N", "Toggle Incognito session"),
+                ("?", "Show keyboard shortcuts"),
+                ("/ or Ctrl+K", "Focus search"),
+                ("Alt+Left / Right", "Back / forward"),
+                ("Ctrl+T / Ctrl+W", "New tab / close tab"),
+                ("Ctrl+Shift+T", "Reopen closed tab"),
+                ("Ctrl+Tab / Ctrl+1–9", "Switch tabs"),
+                ("F5 / Ctrl+R", "Refresh current page"),
+            ]))
+            .into_any_element()
+    }
+
     fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let d = self.dialog.as_ref()?;
         let wide = matches!(d, Dialog::SignIn | Dialog::WebSignIn);
+        let extra_wide = matches!(d, Dialog::CommandPalette | Dialog::Shortcuts);
         let hero = matches!(d, Dialog::Update);
         let body: AnyElement = match d {
             Dialog::SignIn => self.render_sign_in(cx),
             Dialog::WebSignIn => self.render_web_sign_in(cx),
+            Dialog::CommandPalette => self.render_command_palette(cx),
+            Dialog::Shortcuts => self.render_shortcuts(cx),
             Dialog::SaveToPlaylist(v) => {
                 let v = v.clone();
                 let pls = store::playlists();
@@ -2792,7 +4277,7 @@ impl AppView {
                         this.dialog = None;
                         cx.notify();
                     }))).child(
-                        pill("dlg-ok", None, "Create", cx).bg(p.link).text_color(white()).on_click(cx.listener(|this, _, window, cx| {
+                        pill("dlg-ok", None, "Create", cx).bg(p.chip_active_bg).text_color(p.chip_active_fg).on_click(cx.listener(|this, _, window, cx| {
                             let v = this.dialog_input.read(cx).value().to_string();
                             if let Some(Dialog::TextPrompt { on_submit, .. }) = this.dialog.take() {
                                 if !v.trim().is_empty() {
@@ -2841,11 +4326,13 @@ impl AppView {
                         this.dialog = None;
                         cx.notify();
                     }))
-                    .child(
+                    .child({
+                        let vp = cx.global::<UiState>().viewport;
                         div()
                             .id("dialog")
-                            .w(px(if hero { 520. } else if wide { 420. } else { 380. }))
-                            .max_h(px(if hero { 640. } else { 520. }))
+                            .w(px(if extra_wide { 560. } else if hero { 520. } else if wide { 420. } else { 380. }))
+                            .max_w((vp.width - px(32.)).max(px(280.)))
+                            .max_h((vp.height - px(32.)).max(px(240.)).min(px(if hero || extra_wide { 640. } else { 520. })))
                             .when(!hero, |d| d.overflow_y_scroll().p_5())
                             .when(hero, |d| d.overflow_hidden())
                             .rounded(px(if hero { 20. } else { 12. }))
@@ -2858,8 +4345,8 @@ impl AppView {
                                 "dialog-in",
                                 Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
                                 |d, t| d.opacity(t).mt(px((1. - t) * 18.)),
-                            ),
-                    ),
+                            )
+                    }),
             )
             .with_priority(4)
             .into_any_element(),
@@ -2867,6 +4354,8 @@ impl AppView {
     }
 
     fn render_toasts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let max_width = (cx.global::<UiState>().viewport.width - px(32.)).max(px(240.)).min(px(560.));
         let toasts = cx.default_global::<Toasts>().items.clone();
         div()
             .absolute()
@@ -2879,25 +4368,25 @@ impl AppView {
                 let anim_id = SharedString::from(format!("toast-in-{}", t.id));
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_4()
                     .px_4()
                     .py_3()
                     .rounded_lg()
-                    .bg(rgb(0x323232))
+                    .max_w(max_width)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface2)
                     .text_sm()
-                    .text_color(white())
+                    .text_color(p.text)
                     .shadow_lg()
-                    .child(t.text.clone())
+                    .child(div().flex_1().min_w(px(160.)).child(t.text.clone()))
                     .when_some(t.action.clone(), |d, (label, f)| {
                         let id = t.id;
                         d.child(
-                            div()
-                                .id(SharedString::from(format!("toast-{id}")))
-                                .text_color(rgb(0x3ea6ff))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .child(label)
+                            pill(SharedString::from(format!("toast-{id}")), None, label, cx)
+                                .text_color(p.link)
                                 .on_click(move |_, window, cx| {
                                     f(window, cx);
                                     cx.default_global::<Toasts>().items.retain(|x| x.id != id);
@@ -2907,12 +4396,8 @@ impl AppView {
                     })
                     .children(t.extra.clone().into_iter().enumerate().map(|(i, (label, f))| {
                         let id = t.id;
-                        div()
-                            .id(SharedString::from(format!("toast-{id}-{i}")))
-                            .text_color(rgb(0x3ea6ff))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .child(label)
+                        pill(SharedString::from(format!("toast-{id}-{i}")), None, label, cx)
+                            .text_color(p.link)
                             .on_click(move |_, window, cx| {
                                 f(window, cx);
                                 cx.default_global::<Toasts>().items.retain(|x| x.id != id);
@@ -2954,7 +4439,17 @@ impl Render for AppView {
             }
         }
         let p = pal(cx);
-        let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
+        let st_snap = store::settings_snapshot();
+        if st_snap.ui_language != self.last_lang {
+            self.last_lang = st_snap.ui_language.clone();
+            if self.search.read(cx).value().is_empty() && !self.search.read(cx).focus_handle(cx).is_focused(window) {
+                let ph = crate::i18n::t("topbar.search_placeholder");
+                self.search = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+                self.search_sub = Self::subscribe_search_input(&self.search, window, cx);
+            }
+        }
+        let scale = st_snap.ui_scale.clamp(0.75, 1.5);
+        let reduced_motion = st_snap.reduced_motion;
         if (f32::from(window.rem_size()) - 16.0 * scale).abs() > 0.01 {
             window.set_rem_size(px(16.0 * scale));
         }
@@ -2963,22 +4458,22 @@ impl Render for AppView {
         let is_watch = matches!(self.route, Route::Watch { .. });
         let sidebar_w = if is_watch {
             0.0
-        } else if ui.sidebar_open {
-            232.0
+        } else if ui.sidebar_open && vp.width >= px(1040.) {
+            240.0
         } else {
-            72.0
+            96.0
         };
         {
             let u = cx.global_mut::<UiState>();
             u.viewport = vp;
-            u.content_width = vp.width - px(sidebar_w) - px(48.);
+            u.content_width = vp.width - px(sidebar_w) - px(48. * scale);
         }
         let fullscreen = ui.fullscreen && is_watch;
         let mut root = div()
             .image_cache(self.images.clone())
             .id("app-root")
             .track_focus(&self.focus)
-            .key_context("StreamTube")
+            .key_context("WeTubeStream")
             .size_full()
             .relative()
             .flex()
@@ -2997,20 +4492,24 @@ impl Render for AppView {
                 cx.listener(|this, _, window, cx| this.forward(window, cx)),
             );
         let has_slot = matches!(self.route, Route::Watch { .. } | Route::Shorts(_));
+        let page_view = div()
+            .size_full()
+            .child(self.page.clone().cached(StyleRefinement::default().size_full()));
+        let page_inner = if reduced_motion {
+            page_view.into_any_element()
+        } else {
+            page_view
+                .with_animation(
+                    SharedString::from(format!("page-in-{}", self.page.entity_id())),
+                    Animation::new(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    |d, t| d.opacity(0.35 + 0.65 * t),
+                )
+                .into_any_element()
+        };
         let page_area = div()
             .relative()
             .overflow_hidden()
-            .child(
-                // each newly shown page fades in; the animation stops after 160 ms
-                div()
-                    .size_full()
-                    .child(self.page.clone().cached(StyleRefinement::default().size_full()))
-                    .with_animation(
-                        SharedString::from(format!("page-in-{}", self.page.entity_id())),
-                        Animation::new(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
-                        |d, t| d.opacity(0.35 + 0.65 * t),
-                    ),
-            )
+            .child(page_inner)
             .when(has_slot, |d| d.child(crate::ui::slot::SlotFollower::new(cx, self.main_view.clone().into())))
             // only over a thumbnail drawn on this page (the slot is cleared when a
             // preview stops or moves to another video)
@@ -3028,7 +4527,7 @@ impl Render for AppView {
                 // on watch pages the sidebar is an overlay drawer (like YouTube)
                 None
             } else {
-                Some(self.render_sidebar(cx))
+                Some(self.render_sidebar(false, cx))
             };
             root = root.child(self.render_topbar(window, cx)).children(self.render_tabs(cx)).child(
                 div()
@@ -3074,21 +4573,6 @@ pub fn toggle_maximize(window: &mut Window) {
     }
 }
 
-/// Release notes without their "Download" section (the app installs the update itself).
-fn strip_download_section(notes: &str) -> String {
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in notes.lines() {
-        if line.starts_with("## ") {
-            skipping = line.trim_start_matches('#').trim().eq_ignore_ascii_case("download");
-        }
-        if !skipping {
-            out.push(line);
-        }
-    }
-    out.join("\n").trim().to_string()
-}
-
 /// Brings a minimized window back (leaves maximized/normal windows as they are).
 pub fn restore_window(window: &mut Window) {
     if !window_minimized(window) {
@@ -3112,7 +4596,7 @@ pub fn restore_window(window: &mut Window) {
 
 /// Empty top-bar space that moves the window (with snap and double-click maximize).
 fn drag_gap(id: &'static str) -> impl IntoElement {
-    div().id(id).flex_1().min_w(px(24.)).h(px(56.)).window_control_area(WindowControlArea::Drag)
+    div().id(id).flex_1().min_w(px(8.)).h(px(64.)).window_control_area(WindowControlArea::Drag)
 }
 
 /// Minimize / maximize / close, drawn in the top bar. The OS handles the clicks
@@ -3122,17 +4606,23 @@ fn window_controls(maximized: bool, cx: &App) -> impl IntoElement {
     let btn = |id: &'static str, icon_name: &'static str, area: WindowControlArea, close: bool| {
         div()
             .id(id)
+            .group(id)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .w(px(46.))
-            .h(px(56.))
+            .h(px(64.))
             .text_color(p.text)
             .window_control_area(area)
-            .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(white())))
+            .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c))))
             .when(!close, move |d| d.hover(move |s| s.bg(p.hover)))
-            .child(icon(icon_name).size_4().text_color(p.text))
+            .child(
+                icon(icon_name)
+                    .size_4()
+                    .text_color(p.text)
+                    .when(close, move |s| s.group_hover(id, |st| st.text_color(white()))),
+            )
             // Handle the click ourselves too: Windows only routes it to the caption button
             // when its hit test caught up with the cursor, which isn't always the case.
             // Stopping propagation keeps Windows from acting on it a second time.
@@ -3143,7 +4633,11 @@ fn window_controls(maximized: bool, cx: &App) -> impl IntoElement {
                     WindowControlArea::Max => toggle_maximize(window),
                     WindowControlArea::Close => {
                         crate::save_window_bounds(window);
-                        window.remove_window();
+                        if cfg!(windows) && store::settings_snapshot().minimize_to_tray {
+                            crate::os_desktop::hide_main_window(window);
+                        } else {
+                            window.remove_window();
+                        }
                     }
                     WindowControlArea::Drag => {}
                 }
@@ -3197,23 +4691,194 @@ pub fn reveal_in_folder(path: &str, cx: &mut App) {
     }
 }
 
-/// Redraws every built page (current, back and forward history). Pages are cached
-/// views, so a settings change (density, corners, columns, accent...) only shows
-/// after their entities are notified.
+impl AppView {
+    fn cached_page_ids(&self) -> Vec<EntityId> {
+        let active_history: Vec<_> = self.history.iter().map(|(_, v)| v.entity_id()).collect();
+        let active_forward: Vec<_> = self.forward.iter().map(|(_, v)| v.entity_id()).collect();
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                (
+                    t.page.as_ref().map(|v| v.entity_id()),
+                    t.history.iter().map(|(_, v)| v.entity_id()).collect(),
+                    t.forward.iter().map(|(_, v)| v.entity_id()).collect(),
+                )
+            })
+            .collect();
+        collect_all_page_ids(self.page.entity_id(), &active_history, &active_forward, &tabs, self.active_tab)
+    }
+
+    fn notify_all_pages(&self, cx: &mut Context<Self>) {
+        for id in self.cached_page_ids() {
+            App::notify(cx, id);
+        }
+        cx.notify();
+    }
+
+    fn on_player_ended(&mut self, cx: &mut Context<Self>) {
+        let s = store::settings_snapshot();
+        let (ended_id, is_local, looping, has_more_queue) = {
+            let pl = player(cx).read(cx);
+            let has_more = pl.queue_pos.map(|pos| pos + 1 < pl.queue.len()).unwrap_or(false);
+            (
+                pl.video.as_ref().map(|v| v.id.clone()),
+                pl.local_file.is_some(),
+                pl.loop_video,
+                has_more,
+            )
+        };
+        if has_more_queue || looping {
+            return;
+        }
+        if let Some(ref cur) = ended_id {
+            record_autoplay_history(cur, cx);
+        }
+        let next = cx.try_global::<AutoplayNext>().and_then(|a| a.0.clone()).filter(|_| s.autoplay_next);
+        let should_exit_fs = !s.autoplay_next || (next.is_none() && (is_local || ended_id.is_none()));
+        if should_exit_fs && s.exit_fullscreen_at_end && cx.global::<UiState>().fullscreen {
+            if let Some(w) = main_window(cx) {
+                let _ = w.update(cx, |_, window, cx| toggle_fullscreen(window, cx));
+            }
+        }
+        if !s.autoplay_next {
+            return;
+        }
+        if let Some(v) = next {
+            toast(cx, format!("Up next: {}", v.title));
+            let next_id = v.id.clone();
+            let expected_ended = ended_id.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = cx.update(|cx| {
+                    let pl = player(cx).read(cx);
+                    let same_ended = pl.eof && pl.video.as_ref().map(|x| x.id.as_str()) == expected_ended.as_deref();
+                    if same_ended {
+                        if let Some(w) = main_window(cx) {
+                            let _ = w.update(cx, |_, window, cx| {
+                                navigate_direct(Route::Watch { id: next_id, playlist: None, start: None }, window, cx);
+                            });
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        if !is_local {
+            if let Some(cur_id) = ended_id {
+                let recent = recent_autoplay_ids(cx);
+                let cur_id_bg = cur_id.clone();
+                cx.spawn(async move |_, cx| {
+                    let started = std::time::Instant::now();
+                    let watch_res = blocking(move || innertube::watch_next(&cur_id_bg, None)).await;
+                    let elapsed = started.elapsed();
+                    if elapsed < std::time::Duration::from_millis(1500) {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500) - elapsed).await;
+                    }
+                    let _ = cx.update(|cx| {
+                        let s_now = store::settings_snapshot();
+                        if !s_now.autoplay_next {
+                            return;
+                        }
+                        let still_ended = {
+                            let pl = player(cx).read(cx);
+                            pl.eof && pl.video.as_ref().map(|x| x.id.as_str()) == Some(cur_id.as_str())
+                        };
+                        if !still_ended {
+                            return;
+                        }
+                        let cand = watch_res
+                            .ok()
+                            .and_then(|w| select_autoplay_next(&w.related, &cur_id, &recent, &s_now));
+                        if let Some(v) = cand {
+                            toast(cx, format!("Up next: {}", v.title));
+                            if let Some(w) = main_window(cx) {
+                                let _ = w.update(cx, |_, window, cx| {
+                                    navigate_direct(Route::Watch { id: v.id, playlist: None, start: None }, window, cx);
+                                });
+                            }
+                        } else if s_now.exit_fullscreen_at_end && cx.global::<UiState>().fullscreen {
+                            if let Some(w) = main_window(cx) {
+                                let _ = w.update(cx, |_, window, cx| toggle_fullscreen(window, cx));
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+}
+
+/// Redraws every built page (current, back/forward history, and inactive tabs).
+/// Pages are cached views, so theme or settings changes only show after their
+/// entities are notified.
 pub fn refresh_all_pages(cx: &mut App) {
     let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) else { return };
-    let ids: Vec<EntityId> = {
-        let a = app.read(cx);
-        std::iter::once(a.page.entity_id())
-            .chain(a.history.iter().map(|(_, v)| v.entity_id()))
-            .chain(a.forward.iter().map(|(_, v)| v.entity_id()))
-            .collect()
-    };
+    let ids = app.read(cx).cached_page_ids();
     for id in ids {
         cx.notify(id);
     }
     app.update(cx, |_, cx| cx.notify());
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::{MenuItem, menu_initial_index};
+
+    #[test]
+    fn menu_initial_focus_prefers_selected_item() {
+        let items = vec![
+            MenuItem::new("", "A", |_, _| {}),
+            MenuItem::new("", "B", |_, _| {}).selected(false),
+            MenuItem::new("", "C", |_, _| {}).selected(true),
+        ];
+        assert_eq!(menu_initial_index(&items), 2);
+        let none_selected = vec![MenuItem::new("", "A", |_, _| {}), MenuItem::new("", "B", |_, _| {})];
+        assert_eq!(menu_initial_index(&none_selected), 0);
+    }
+
+    #[test]
+    fn autoplay_next_skips_current_shorts_live_and_avoids_ping_pong() {
+        use super::select_autoplay_next;
+        use crate::api::types::{Item, VideoItem};
+        use crate::store::Settings;
+        use std::collections::VecDeque;
+
+        let mk = |id: &str, is_short: bool, is_live: bool| {
+            Item::Video(VideoItem {
+                id: id.into(),
+                title: format!("Title {id}"),
+                is_short,
+                is_live,
+                ..Default::default()
+            })
+        };
+        let related = vec![
+            mk("cur12345678", false, false),
+            mk("sht12345678", true, false),
+            mk("liv12345678", false, true),
+            mk("prev1234567", false, false),
+            mk("next1234567", false, false),
+        ];
+        let s = Settings::default();
+        let mut recent = VecDeque::new();
+        recent.push_back("prev1234567".to_string());
+
+        // Prefers next1234567 instead of bouncing back to prev1234567
+        let chosen = select_autoplay_next(&related, "cur12345678", &recent, &s).expect("candidate");
+        assert_eq!(chosen.id, "next1234567");
+
+        // Falls back to first valid candidate if all valid candidates are in recent history
+        recent.push_back("next1234567".to_string());
+        let fallback = select_autoplay_next(&related, "cur12345678", &recent, &s).expect("fallback");
+        assert_eq!(fallback.id, "prev1234567");
+
+        // Empty / invalid list returns None
+        assert!(select_autoplay_next(&[mk("cur12345678", false, false)], "cur12345678", &recent, &s).is_none());
+    }
 }
 
 /// True when the window is minimized (iconic). Elsewhere a hidden window counts as minimized.
@@ -3246,19 +4911,6 @@ struct MiniDrag {
     bottom: f32,
     w: f32,
     moved: bool,
-}
-
-const MINI_MIN_W: f32 = 260.0;
-const MINI_MAX_W: f32 = 960.0;
-
-/// Keeps the mini player (right, bottom, width) inside a vw x vh window.
-fn clamp_mini((right, bottom, w): (f32, f32, f32), vw: f32, vh: f32) -> (f32, f32, f32) {
-    let w = w.clamp(MINI_MIN_W, MINI_MAX_W).min((vw - 16.0).max(MINI_MIN_W));
-    // video plus the title strip
-    let h = w * 9.0 / 16.0 + 52.0;
-    let right = right.clamp(8.0, (vw - w - 8.0).max(8.0));
-    let bottom = bottom.clamp(8.0, (vh - h - 8.0).max(8.0));
-    (right, bottom, w)
 }
 
 fn load_mini_geom() -> (f32, f32, f32) {
