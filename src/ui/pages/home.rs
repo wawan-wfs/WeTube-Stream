@@ -144,12 +144,13 @@ pub struct HomePage {
 
 #[derive(PartialEq)]
 enum FeedRow {
+    ContinueWatching { items: Vec<VideoItem>, gap: Pixels },
     Cards { indices: Vec<usize>, gap: Pixels },
     Shorts { indices: Vec<usize>, gap: Pixels },
     Loading { gap: Pixels },
 }
 
-fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: Pixels, rem: Pixels, cx: &App) -> Vec<FeedRow> {
+fn feed_rows(items: &[Item], cw: Vec<VideoItem>, settings: &store::Settings, columns: usize, width: Pixels, rem: Pixels, cx: &App) -> Vec<FeedRow> {
     let shorts_count = ((f32::from(width + rem) / f32::from(px(200.) + rem)).ceil() as usize).clamp(1, 8);
     let row_gap = grid_row_gap();
     let section_gap = rem * 2.0;
@@ -173,6 +174,12 @@ fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: 
     let split = cards.len().min(12);
     let (first, rest) = cards.split_at(split);
     let mut rows = Vec::new();
+    if !cw.is_empty() {
+        rows.push(FeedRow::ContinueWatching {
+            items: cw.into_iter().take(columns.max(1)).collect(),
+            gap: section_gap,
+        });
+    }
     for (index, row) in first.chunks(columns).enumerate() {
         let gap = if index + 1 < first.len().div_ceil(columns) {
             row_gap
@@ -195,6 +202,74 @@ fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: 
 
 fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut App) -> AnyElement {
     match row {
+        FeedRow::ContinueWatching { items: cw, gap } => {
+            let p = pal(cx);
+            let cards = cw
+                .iter()
+                .map(|v| {
+                    let vid = v.id.clone();
+                    div()
+                        .relative()
+                        .w(card_width)
+                        .flex_none()
+                        .child(video_card(v, card_width, false, cx))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("cw-x-{vid}")))
+                                .absolute()
+                                .top_2()
+                                .right_2()
+                                .size_6()
+                                .rounded_full()
+                                .bg(hsla(0., 0., 0., 0.72))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hsla(0., 0., 0., 0.9)))
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Dismiss from Continue watching").build(window, cx))
+                                .child(icon("x").size_3p5().text_color(white()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store::history_clear_progress(&vid);
+                                    if let Some(entry) = cx.default_global::<Watched>().0.get_mut(&vid) {
+                                        entry.0 = 0.0;
+                                    }
+                                    crate::ui::app::refresh_all_pages(cx);
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap_3()
+                .pb(*gap)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icon("clock").size_5().text_color(p.accent))
+                                .child(section_title(crate::i18n::t("home.continue_watching"), cx)),
+                        )
+                        .child(pill("cw-hide", Some("eye-off"), crate::i18n::t("home.hide"), cx).on_click(|_, _, cx| {
+                            store::update_settings(|s| s.show_continue_watching = false);
+                            crate::ui::app::refresh_all_pages(cx);
+                        })),
+                )
+                .child(grid(cards, card_width).flex_nowrap())
+                .into_any_element()
+        }
         FeedRow::Cards { indices, gap } => grid(
             indices.iter().map(|&index| grid_item(&items[index], card_width, true, cx)).collect(),
             card_width,
@@ -454,17 +529,18 @@ impl Render for HomePage {
         let p = pal(cx);
         let s = store::settings_snapshot();
         let rem = window.rem_size();
-        let width = content_width(cx) + px(48.) - rem * 3.0;
-        let (columns, card_width) = grid_columns_with_gap(width, 300.0, rem);
+        let width = content_width(cx);
+        let min_card = match s.density.as_str() { "compact" => 280., "comfortable" => 400., _ => 360. };
+        let (columns, card_width) = grid_columns_with_gap(width, min_card, rem);
         let mut chips = div().flex().gap_3().py_3().px_6().bg(p.bg).child(
             chip(
                 "chip-all",
                 if crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty() {
-                    "All"
+                    crate::i18n::t("home.all")
                 } else if crate::recommend::available() {
-                    "For you"
+                    crate::i18n::t("home.for_you")
                 } else {
-                    "Popular"
+                    crate::i18n::t("home.popular")
                 },
                 self.chip == 0,
                 cx,
@@ -474,7 +550,7 @@ impl Render for HomePage {
                     this.load(cx);
                 })),
         );
-        chips = chips.child(chip("chip-recent", "Recently uploaded", self.chip == RECENT, cx).on_click(cx.listener(|this, _, _, cx| {
+        chips = chips.child(chip("chip-recent", crate::i18n::t("home.recent"), self.chip == RECENT, cx).on_click(cx.listener(|this, _, _, cx| {
             this.chip = RECENT;
             this.load(cx);
         })));
@@ -496,7 +572,12 @@ impl Render for HomePage {
             Load::Error(e) => message(error_state(e, cx).into_any_element()),
             Load::Ready(items) => {
                 let items = items.clone();
-                let mut rows = feed_rows(&items, &s, columns, width, rem, cx);
+                let cw = if self.chip == 0 && s.show_continue_watching {
+                    store::continue_watching_candidates(&store::history_list("", 200), 8)
+                } else {
+                    Vec::new()
+                };
+                let mut rows = feed_rows(&items, cw, &s, columns, width, rem, cx);
                 if rows.is_empty() && self.continuation.is_none() {
                     message(empty_state("tv", "Nothing here yet", "", cx).into_any_element())
                 } else {

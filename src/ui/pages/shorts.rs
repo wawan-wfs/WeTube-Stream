@@ -485,7 +485,7 @@ impl ShortsPage {
         }
     }
 
-    fn render_comments(&mut self, h: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comments(&mut self, panel_w: Pixels, h: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let ready = self.comments.as_ref().and_then(|c| c.ready());
         let count = ready.and_then(|c| c.count_text.clone());
@@ -566,7 +566,7 @@ impl ShortsPage {
         div()
             .flex()
             .flex_col()
-            .w(px(380.))
+            .w(panel_w)
             .h(h)
             .rounded_xl()
             .overflow_hidden()
@@ -600,8 +600,12 @@ impl Render for ShortsPage {
             return div().size_full().child(if self.loading { spinner(cx).into_any_element() } else { empty_state("zap", "No Shorts found", "", cx).into_any_element() }).into_any_element();
         }
         let v = self.list[self.idx].clone();
-        let h = (ui.viewport.height - px(56. + 32.)).max(px(400.));
+        let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
+        let h = (ui.viewport.height - px(128.)).max(px(200.))
+            .min((ui.content_width - px(192. * scale)).max(px(120.)) * (16. / 9.));
         let w = h * (9. / 16.);
+        let inline_comments = ui.content_width >= w + px(592. * scale);
+        let panel_w = (ui.content_width + px(16.)).clamp(px(260.), px(380.));
         let votes = self.votes.get(&v.id).cloned();
         let cid = v.channel_id.clone();
         let watch_id = v.id.clone();
@@ -611,6 +615,7 @@ impl Render for ShortsPage {
             div()
                 .id(id)
                 .flex()
+                .flex_none()
                 .flex_col()
                 .items_center()
                 .gap_1()
@@ -618,11 +623,12 @@ impl Render for ShortsPage {
                 .child(div().flex().items_center().justify_center().size_12().rounded_full().bg(p.chip).hover(move |s| s.bg(p.hover)).child(icon(ic).size_6().text_color(p.text)))
                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
         };
-        let comments_panel = if self.show_comments { self.render_comments(h, cx) } else { div().into_any_element() };
+        let comments_panel = if self.show_comments { self.render_comments(panel_w, h, cx) } else { div().into_any_element() };
         let can_up = self.idx > 0;
         let can_down = self.idx + 1 < self.list.len();
         div()
             .id("shorts")
+            .relative()
             .size_full()
             .flex()
             .items_center()
@@ -692,17 +698,23 @@ impl Render for ShortsPage {
             )
             .child(
                 div()
+                    .id("shorts-actions")
                     .flex()
                     .flex_col()
-                    .justify_end()
+                    .overflow_y_scroll()
                     .h(h)
                     .gap_4()
                     .pb_4()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| compact_number(v.likes)).unwrap_or_else(|| "Like".into()), cx))
                     .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| compact_number(v.dislikes)).unwrap_or_else(|| "Dislike".into()), cx))
                     .child({
-                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Comments".into());
-                        action("sh-comments", "message-square", n, cx).on_click(cx.listener(|t, _, _, cx| {
+                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::i18n::t("shorts.comments").into());
+                        action("sh-comments", "message-square", n, cx).focusable().tab_index(0).role(Role::Button)
+                            .aria_label(crate::i18n::t("shorts.comments")).aria_expanded(self.show_comments)
+                            .border_1().border_color(transparent_black()).rounded_lg()
+                            .focus_visible(move |s| s.border_color(p.text))
+                            .on_click(cx.listener(|t, _, _, cx| {
                             if t.show_comments {
                                 t.show_comments = false;
                                 cx.notify();
@@ -711,28 +723,64 @@ impl Render for ShortsPage {
                             }
                         }))
                     })
-                    .child(action("sh-share", "share-2", "Share".into(), cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
-                    .child(action("sh-watch", "monitor-play", "Full".into(), cx).on_click(move |_, window, cx| {
+                    .child(action("sh-share", "share-2", crate::i18n::t("shorts.share").into(), cx).focusable().tab_index(0).role(Role::Button)
+                        .aria_label(crate::i18n::t("shorts.share")).border_1().border_color(transparent_black()).rounded_lg()
+                        .focus_visible(move |s| s.border_color(p.text))
+                        .on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
+                    .child(action("sh-watch", "monitor-play", crate::i18n::t("shorts.full_watch").into(), cx).focusable().tab_index(0).role(Role::Button)
+                        .aria_label(crate::i18n::t("shorts.full_watch")).border_1().border_color(transparent_black()).rounded_lg()
+                        .focus_visible(move |s| s.border_color(p.text))
+                        .on_click(move |_, window, cx| {
                         navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
                     })),
             )
             .when(self.show_comments, |d| {
                 let b = self.comments_bounds.clone();
-                d.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {}).absolute().size_full())
-                        .child(comments_panel),
-                )
+                let panel = div()
+                    .relative()
+                    .flex_none()
+                    .child(canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {}).absolute().size_full())
+                    .child(comments_panel);
+                if inline_comments {
+                    d.child(panel)
+                } else {
+                    // Overlay paints via deferred above SlotFollower (player_slot) on narrow windows.
+                    d.child(
+                        deferred(
+                            div()
+                                .id("shorts-comments-overlay")
+                                .absolute()
+                                .right_4()
+                                .top_4()
+                                .occlude()
+                                .shadow_lg()
+                                .child(panel),
+                        )
+                        .with_priority(1),
+                    )
+                }
             })
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(icon_button("sh-up", "arrow-up", cx).size_12().bg(p.chip).when(!can_up, |d| d.opacity(0.3)).on_click(cx.listener(|t, _, window, cx| t.step(-1, window, cx))))
-                    .child(icon_button("sh-down", "arrow-down", cx).size_12().bg(p.chip).when(!can_down, |d| d.opacity(0.3)).on_click(cx.listener(|t, _, window, cx| t.step(1, window, cx)))),
+                    .child(
+                        icon_button("sh-up", "arrow-up", cx)
+                            .aria_label("Previous Short")
+                            .size_12()
+                            .bg(p.chip)
+                            .when(!can_up, |d| d.opacity(0.3).tab_stop(false))
+                            .on_click(cx.listener(|t, _, window, cx| t.step(-1, window, cx))),
+                    )
+                    .child(
+                        icon_button("sh-down", "arrow-down", cx)
+                            .aria_label("Next Short")
+                            .size_12()
+                            .bg(p.chip)
+                            .when(!can_down, |d| d.opacity(0.3).tab_stop(false))
+                            .on_click(cx.listener(|t, _, window, cx| t.step(1, window, cx))),
+                    ),
             )
             .into_any_element()
     }

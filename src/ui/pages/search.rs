@@ -140,13 +140,25 @@ impl Render for SearchPage {
         let width = content_width(cx).min(px(1280.));
         let thumb_w = if width < px(900.) { px(240.) } else { px(360.) };
         let f = self.filter;
+        let active_filters = (f.date != 0) as usize
+            + (f.kind != 0) as usize
+            + (f.duration != 0) as usize
+            + (f.sort != 0) as usize
+            + f.live as usize
+            + f.four_k as usize
+            + f.hd as usize
+            + f.subtitles as usize
+            + f.creative_commons as usize
+            + f.hdr as usize;
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
             .pb_2()
             .child(
-                div().flex().gap_2().children(
+                div().flex().flex_wrap().gap_2().children(
                     [("All", 0u8), ("Videos", 1), ("Channels", 2), ("Playlists", 3), ("Movies", 4)].into_iter().map(|(l, k)| {
                         chip(SharedString::from(format!("t-{l}")), l, f.kind == k, cx).on_click(cx.listener(move |this, _, _, cx| {
                             this.filter.kind = k;
@@ -156,16 +168,37 @@ impl Render for SearchPage {
                 ),
             )
             .child(
-                pill("filters", Some("sliders-horizontal"), if f.is_default() { "Filters".to_string() } else { "Filters •".to_string() }, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.show_filters ^= true;
-                        cx.notify();
-                    }),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(active_filters > 0, |d| {
+                        d.child(pill("filters-reset", Some("rotate-ccw"), crate::i18n::t("search.reset"), cx).on_click(cx.listener(|this, _, _, cx| {
+                            this.filter = SearchFilter::default();
+                            this.load(cx);
+                        })))
+                    })
+                    .child(
+                        pill(
+                            "filters",
+                            Some("sliders-horizontal"),
+                            if active_filters == 0 {
+                                crate::i18n::t("search.filters").to_string()
+                            } else {
+                                format!("{} ({active_filters})", crate::i18n::t("search.filters"))
+                            },
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_filters ^= true;
+                            cx.notify();
+                        })),
+                    ),
             );
         let filters = self.show_filters.then(|| {
             div()
                 .flex()
+                .flex_wrap()
                 .gap_6()
                 .p_4()
                 .mb_4()
