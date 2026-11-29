@@ -15,10 +15,33 @@ enum Kind {
     Live,
 }
 
+fn matches_duration_filter(secs: Option<u64>, filter: u8) -> bool {
+    match filter {
+        1 => secs.map(|d| d > 0 && d < 300).unwrap_or(false),
+        2 => secs.map(|d| (300..=1200).contains(&d)).unwrap_or(false),
+        3 => secs.map(|d| d > 1200).unwrap_or(false),
+        _ => true,
+    }
+}
+
+fn sort_feed_videos(vids: &mut Vec<&VideoItem>, mode: u8) {
+    match mode {
+        1 => vids.sort_by_key(|v| v.duration_secs.unwrap_or(u64::MAX)),
+        2 => vids.sort_by_key(|v| std::cmp::Reverse(v.duration_secs.unwrap_or(0))),
+        3 => vids.sort_by(|a, b| a.channel_name.to_lowercase().cmp(&b.channel_name.to_lowercase())),
+        _ => {}
+    }
+}
+
 pub struct FeedPage {
     videos: Vec<VideoItem>,
     profile: Option<i64>,
     kind: Kind,
+    dur_filter: u8,
+    sort_mode: u8,
+    unwatched_only: bool,
+    search: Entity<InputState>,
+    _search_sub: Subscription,
     refreshing: bool,
     progress: Arc<(AtomicUsize, AtomicUsize)>,
     scroll: ScrollHandle,
@@ -27,11 +50,18 @@ pub struct FeedPage {
 }
 
 impl FeedPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter feed…"));
+        let search_sub = cx.observe(&search, |_, _, cx| cx.notify());
         let mut s = Self {
             videos: Vec::new(),
             profile: None,
             kind: Kind::All,
+            dur_filter: 0,
+            sort_mode: 0,
+            unwatched_only: false,
+            search,
+            _search_sub: search_sub,
             refreshing: false,
             progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
             scroll: ScrollHandle::new(),
@@ -145,7 +175,7 @@ impl Render for FeedPage {
                 .into_any_element();
         }
         let profiles = store::profiles();
-        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", "All channels", self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
+        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", crate::i18n::t("subs.all_channels"), self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
             t.profile = None;
             t.load_cached();
             cx.notify();
@@ -159,18 +189,67 @@ impl Render for FeedPage {
             })));
         }
         bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_2());
-        for (k, l) in [(Kind::All, "All"), (Kind::Videos, "Videos"), (Kind::Shorts, "Shorts"), (Kind::Live, "Live")] {
+        for (k, id, l) in [
+            (Kind::All, "All", crate::i18n::t("subs.all")),
+            (Kind::Videos, "Videos", crate::i18n::t("subs.videos")),
+            (Kind::Shorts, "Shorts", crate::i18n::t("subs.shorts")),
+            (Kind::Live, "Live", crate::i18n::t("subs.live")),
+        ] {
             if k == Kind::Shorts && s.hide_shorts {
                 continue;
             }
-            bar = bar.child(chip(SharedString::from(format!("k-{l}")), l, self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
+            bar = bar.child(chip(SharedString::from(format!("k-{id}")), l, self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
                 t.kind = k;
                 cx.notify();
             })));
         }
+        bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_1());
+        for (d_id, label) in [(0u8, crate::i18n::t("subs.any_dur")), (1u8, "< 5m"), (2u8, "5–20m"), (3u8, "> 20m")] {
+            bar = bar.child(chip(SharedString::from(format!("dur-{d_id}")), label, self.dur_filter == d_id, cx).on_click(cx.listener(move |t, _, _, cx| {
+                t.dur_filter = d_id;
+                cx.notify();
+            })));
+        }
+        bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_1());
+        bar = bar.child(chip("unwatched-chip", crate::i18n::t("subs.unwatched_only"), self.unwatched_only, cx).on_click(cx.listener(|t, _, _, cx| {
+            t.unwatched_only ^= true;
+            cx.notify();
+        })));
+        for (sm, key) in [
+            (0u8, "subs.sort_newest"),
+            (1u8, "subs.sort_shortest"),
+            (2u8, "subs.sort_longest"),
+            (3u8, "subs.sort_channel"),
+        ] {
+            bar = bar.child(chip(SharedString::from(format!("sort-{sm}")), crate::i18n::t(key), self.sort_mode == sm, cx).on_click(cx.listener(move |t, _, _, cx| {
+                t.sort_mode = sm;
+                cx.notify();
+            })));
+        }
         let (done, total) = (self.progress.0.load(Ordering::SeqCst), self.progress.1.load(Ordering::SeqCst));
+        let q = self.search.read(cx).value().trim().to_lowercase();
+        let kind = self.kind;
+        let dur_filter = self.dur_filter;
+        let unwatched_only = self.unwatched_only;
+        let mut vids: Vec<&VideoItem> = self
+            .videos
+            .iter()
+            .filter(|v| !store::is_filtered(v, &s))
+            .filter(|v| !((s.hide_watched_in_feed || unwatched_only) && is_watched(&v.id, cx)))
+            .filter(|v| q.is_empty() || v.title.to_lowercase().contains(&q) || v.channel_name.to_lowercase().contains(&q))
+            .filter(|v| match kind {
+                Kind::All => true,
+                Kind::Videos => !v.is_short && !v.is_live,
+                Kind::Shorts => v.is_short,
+                Kind::Live => v.is_live || v.is_upcoming,
+            })
+            .filter(|v| matches_duration_filter(v.duration_secs, dur_filter))
+            .collect();
+        sort_feed_videos(&mut vids, self.sort_mode);
+        let play_list: Vec<VideoItem> = vids.iter().take(100).map(|v| (*v).clone()).collect();
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_4()
@@ -179,32 +258,44 @@ impl Render for FeedPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w(px(210.))
+                            .max_w_full()
+                            .px_3()
+                            .h_8()
+                            .rounded_full()
+                            .bg(p.chip)
+                            .child(icon("search").size_4().text_color(p.text2))
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false).cleanable(true))),
+                    )
+                    .when(!play_list.is_empty(), |d| {
+                        d.child(pill("feed-play", Some("play"), crate::i18n::t("subs.play_queue"), cx).on_click(move |_, window, cx| {
+                            let first = play_list[0].id.clone();
+                            crate::player::controller::player(cx).update(cx, |p, _| {
+                                p.queue = play_list.clone();
+                                p.queue_pos = Some(0);
+                            });
+                            navigate(Route::Watch { id: first, playlist: None, start: None }, window, cx);
+                        }))
+                    })
                     .when_some(self.last_updated.filter(|_| !self.refreshing), |d, t| d.child(div().text_xs().text_color(p.text2).child(format!("Updated {}", crate::api::json::relative_from_ts(t)))))
                     .when(self.refreshing, |d| d.child(div().text_xs().text_color(p.text2).child(if total == 0 { "Refreshing…".to_string() } else { format!("Refreshing {done}/{total}…") })))
                     .child(
-                        pill("hide-watched", Some(if s.hide_watched_in_feed { "eye-off" } else { "eye" }), if s.hide_watched_in_feed { "Watched hidden" } else { "Hide watched" }, cx).on_click(|_, _, cx| {
+                        pill("hide-watched", Some(if s.hide_watched_in_feed { "eye-off" } else { "eye" }), if s.hide_watched_in_feed { crate::i18n::t("subs.watched_hidden") } else { crate::i18n::t("subs.hide_watched") }, cx).on_click(|_, _, cx| {
                             store::update_settings(|s| s.hide_watched_in_feed ^= true);
                             cx.refresh_windows();
                         }),
                     )
-                    .child(pill("refresh", Some("refresh-cw"), "Refresh", cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
-                    .child(pill("manage", Some("users"), "Manage", cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
+                    .child(pill("refresh", Some("refresh-cw"), crate::i18n::t("subs.refresh"), cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
+                    .child(pill("manage", Some("users"), crate::i18n::t("nav.manage"), cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
             );
-        let kind = self.kind;
-        let vids: Vec<&VideoItem> = self
-            .videos
-            .iter()
-            .filter(|v| !store::is_filtered(v, &s))
-            .filter(|v| !(s.hide_watched_in_feed && is_watched(&v.id, cx)))
-            .filter(|v| match kind {
-                Kind::All => true,
-                Kind::Videos => !v.is_short && !v.is_live,
-                Kind::Shorts => v.is_short,
-                Kind::Live => v.is_live || v.is_upcoming,
-            })
-            .collect();
         let total_vids = vids.len();
         let body: AnyElement = if vids.is_empty() && self.refreshing {
             spinner(cx).into_any_element()
@@ -337,6 +428,8 @@ impl Render for ChannelsPage {
                         div()
                             .id(SharedString::from(format!("mc-{}", s.channel_id)))
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_base()
                             .text_color(p.text)
                             .cursor_pointer()
@@ -382,18 +475,53 @@ impl Render for ChannelsPage {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .w(px(900.))
+                    .w_full()
+                    .max_w(px(900.))
+                    .min_w_0()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap_4()
                             .child(section_title(format!("Subscriptions ({})", store::subscriptions().len()), cx))
-                            .child(div().w(px(260.)).px_3().py_1().rounded_full().border_1().border_color(p.border).child(Input::new(&self.filter).appearance(false).cleanable(true))),
+                            .child(div().w(px(260.)).max_w_full().px_3().py_1().rounded_full().border_1().border_color(p.border).child(Input::new(&self.filter).appearance(false).cleanable(true))),
                     )
                     .child(pbar)
                     .child(list),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{matches_duration_filter, sort_feed_videos};
+    use crate::api::types::VideoItem;
+
+    #[test]
+    fn duration_filter_matches_expected_ranges() {
+        assert!(matches_duration_filter(None, 0));
+        assert!(!matches_duration_filter(None, 1));
+        assert!(matches_duration_filter(Some(120), 1));
+        assert!(!matches_duration_filter(Some(300), 1));
+        assert!(matches_duration_filter(Some(300), 2));
+        assert!(matches_duration_filter(Some(1200), 2));
+        assert!(!matches_duration_filter(Some(1201), 2));
+        assert!(matches_duration_filter(Some(1201), 3));
+    }
+
+    #[test]
+    fn sort_videos_orders_by_mode() {
+        let a = VideoItem { id: "1".into(), channel_name: "Beta".into(), duration_secs: Some(600), ..Default::default() };
+        let b = VideoItem { id: "2".into(), channel_name: "Alpha".into(), duration_secs: Some(120), ..Default::default() };
+        let mut refs = vec![&a, &b];
+        sort_feed_videos(&mut refs, 1);
+        assert_eq!(refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), vec!["2", "1"]);
+        sort_feed_videos(&mut refs, 2);
+        assert_eq!(refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), vec!["1", "2"]);
+        sort_feed_videos(&mut refs, 3);
+        assert_eq!(refs.iter().map(|v| v.channel_name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Beta"]);
     }
 }

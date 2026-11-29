@@ -197,6 +197,7 @@ impl PlaylistPage {
 impl Render for PlaylistPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
+        let narrow = content_width(cx) < px(1000. * store::settings_snapshot().ui_scale.clamp(0.75, 1.5));
         let has_more = self.continuation.is_some();
         maybe_load_more(&self.scroll, &mut self.loading_more, has_more, cx, |this, cx| this.load_more(cx));
         let videos = self.videos.ready().cloned().unwrap_or_default();
@@ -211,9 +212,12 @@ impl Render for PlaylistPage {
             .flex_none()
             .gap_4()
             .w(px(360.))
+            .when(narrow, |d| d.w_full())
             .p_6()
             .rounded_2xl()
-            .bg(linear_gradient(180., linear_color_stop(p.hover, 0.), linear_color_stop(p.bg, 1.)))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
             .child(
                 div()
                     .w_full()
@@ -269,7 +273,18 @@ impl Render for PlaylistPage {
                         )
                     })
                     .when_some(local_id.filter(|_| !self.protected), |d, id| {
-                        d.child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
+                        d.child(
+                            icon_button("pl-dedup", "list-x", cx)
+                                .bg(p.chip)
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t("pl.dedup")).build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let removed = store::playlist_recompact_or_dedup(id);
+                                    this.reload_local();
+                                    toast(cx, format!("{}: {removed}", crate::i18n::t("pl.dedup")));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
                             prompt_text("Rename playlist", "Name", window, cx, move |name, _, cx| {
                                 store::playlist_rename(id, &name);
                                 cx.refresh_windows();
@@ -286,16 +301,22 @@ impl Render for PlaylistPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
-                        pill("pl-play", Some("play"), "Play all", cx)
+                        pill("pl-play", Some("play"), crate::i18n::t("pl.play_all"), cx)
                             .flex_1()
                             .justify_center()
                             .bg(p.chip_active_bg)
                             .text_color(p.chip_active_fg)
                             .on_click(cx.listener(|this, _, window, cx| this.play(false, 0, window, cx))),
                     )
-                    .child(pill("pl-shuffle", Some("shuffle"), "Shuffle", cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
+                    .child(pill("pl-shuffle", Some("shuffle"), crate::i18n::t("pl.shuffle"), cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx))))
+                    .child(pill("pl-audio", Some("headphones"), crate::i18n::t("pl.play_audio"), cx).w_full().justify_center().on_click(cx.listener(|this, _, window, cx| {
+                        store::update_settings(|s| s.audio_only = true);
+                        player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
+                        this.play(false, 0, window, cx);
+                    }))),
             )
             .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
 
@@ -306,7 +327,7 @@ impl Render for PlaylistPage {
             Load::Ready(_) => {
                 let shown = self.visible(cx);
                 let sort = self.sort;
-                let mut bar = div().flex().items_center().gap_2().pb_3().mb_1().border_b_1().border_color(p.border);
+                let mut bar = div().flex().flex_wrap().items_center().gap_2().pb_3().mb_1().border_b_1().border_color(p.border);
                 if let Some(f) = &self.filter {
                     bar = bar.child(
                         div()
@@ -314,6 +335,7 @@ impl Render for PlaylistPage {
                             .items_center()
                             .gap_2()
                             .w(px(260.))
+                            .max_w_full()
                             .px_3()
                             .h_8()
                             .rounded_full()
@@ -393,6 +415,11 @@ impl Render for PlaylistPage {
                 col.into_any_element()
             }
         };
-        page_scroll("pl-scroll", &self.scroll).child(div().flex().items_start().gap_6().px_6().pt_6().pb_24().child(header).child(list))
+        page_scroll("pl-scroll", &self.scroll).child(
+            div().flex().items_start().gap_6().px_6().pt_6().pb_24()
+                .when(narrow, |d| d.flex_col())
+                .child(header)
+                .child(div().flex_1().min_w_0().when(narrow, |d| d.flex_none().w_full()).child(list)),
+        )
     }
 }

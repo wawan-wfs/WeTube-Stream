@@ -1,7 +1,7 @@
 use crate::api::innertube;
 use crate::api::types::*;
 use crate::store;
-use crate::ui::app::{MenuItem, open_menu};
+use crate::ui::app::{MenuItem, Route, navigate, open_menu};
 use crate::ui::cards::*;
 use crate::ui::widgets::*;
 use crate::ui::*;
@@ -196,9 +196,15 @@ impl Render for ChannelPage {
             Load::Ready(d) => d.clone(),
         };
         let s = store::settings_snapshot();
+        let narrow = width < px(800. * s.ui_scale.clamp(0.75, 1.5));
         let subscribed = store::is_subscribed(&d.info.id);
         let blocked = s.blocked_channels.iter().any(|(i, _)| *i == d.info.id);
         let speed = store::channel_speed(&d.info.id);
+        let play_list: Vec<VideoItem> = self
+            .tab_items
+            .ready()
+            .map(|items| items.iter().filter_map(|i| i.as_video().cloned()).take(100).collect())
+            .unwrap_or_default();
         let info2 = d.info.clone();
         let header = div()
             .flex()
@@ -213,13 +219,14 @@ impl Render for ChannelPage {
                     .items_center()
                     .gap_6()
                     .py_2()
-                    .child(avatar(d.info.avatar.as_deref(), px(160.), &d.info.name, cx))
+                    .child(avatar(d.info.avatar.as_deref(), px(if narrow { 96. } else { 160. }), &d.info.name, cx))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
                             .flex_1()
+                            .min_w_0()
                             .child(div().text_3xl().font_weight(FontWeight::BOLD).text_color(p.text).child(d.info.name.clone()))
                             .child(
                                 div().text_sm().text_color(p.text2).child(
@@ -266,9 +273,32 @@ impl Render for ChannelPage {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .pt_2()
                                     .child(subscribe_button("ch-sub".into(), &d.info, subscribed, cx))
+                                    .when(!play_list.is_empty(), |el| {
+                                        let q1 = play_list.clone();
+                                        let q2 = play_list.clone();
+                                        el.child(pill("ch-play", Some("play"), crate::i18n::t("chan.play_latest"), cx).on_click(move |_, window, cx| {
+                                            let first = q1[0].id.clone();
+                                            crate::player::controller::player(cx).update(cx, |p, _| {
+                                                p.queue = q1.clone();
+                                                p.queue_pos = Some(0);
+                                            });
+                                            navigate(Route::Watch { id: first, playlist: None, start: None }, window, cx);
+                                        }))
+                                        .child(pill("ch-audio", Some("headphones"), crate::i18n::t("chan.play_audio"), cx).on_click(move |_, window, cx| {
+                                            let first = q2[0].id.clone();
+                                            store::update_settings(|s| s.audio_only = true);
+                                            crate::player::controller::player(cx).update(cx, |p, cx| {
+                                                p.set_audio_only(true, cx);
+                                                p.queue = q2.clone();
+                                                p.queue_pos = Some(0);
+                                            });
+                                            navigate(Route::Watch { id: first, playlist: None, start: None }, window, cx);
+                                        }))
+                                    })
                                     .when_some(speed, |el, sp| el.child(pill("ch-speed", Some("gauge"), format!("{sp}x speed"), cx)))
                                     .child(pill("ch-more", Some("ellipsis"), "", cx).w_9().px_0().justify_center().on_click(move |ev, window, cx| {
                                         let info = info2.clone();
@@ -307,12 +337,16 @@ impl Render for ChannelPage {
                             ),
                     ),
             );
-        let mut tabs = div().flex().items_center().gap_6().border_b_1().border_color(p.border);
+        let mut tabs = div().flex().flex_wrap().items_center().gap_x_6().gap_y_1().border_b_1().border_color(p.border);
         for (i, t) in d.tabs.iter().enumerate() {
             let active = i == self.tab && self.searching.is_none();
             tabs = tabs.child(
                 div()
                     .id(SharedString::from(format!("ct-{i}")))
+                    .focusable()
+                    .tab_index(0)
+                    .role(Role::Tab)
+                    .aria_selected(active)
                     .py_3()
                     .text_base()
                     .font_weight(FontWeight::MEDIUM)
@@ -330,6 +364,7 @@ impl Render for ChannelPage {
                 .items_center()
                 .gap_2()
                 .w(px(220.))
+                .max_w_full()
                 .child(icon("search").size_4().text_color(p.text2))
                 .child(Input::new(&self.search).appearance(false).cleanable(true)),
         );
