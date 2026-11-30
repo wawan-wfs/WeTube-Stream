@@ -1,0 +1,854 @@
+package com.wfsproject.wetubestream.downloads
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Environment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.WatchBundle
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
+
+@Serializable
+enum class DownloadStatus {
+    QUEUED,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+@Serializable
+data class DownloadItem(
+    val id: String = "",
+    val videoId: String = "",
+    val title: String = "",
+    val channelName: String = "",
+    val thumbnail: String = "",
+    val localThumbPath: String? = null,
+    val durationText: String? = null,
+    val durationSecs: Long = 0,
+    val quality: Int = 720,
+    val qualityLabel: String = "720p",
+    val audioOnly: Boolean = false,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalSegments: Int = 0,
+    val downloadedSegments: Int = 0,
+    val localDir: String = "",
+    val localPlayPath: String = "",
+    val isHlsLocal: Boolean = false,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+class DownloadManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
+
+    private val rootDir: File by lazy {
+        val base = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir
+        File(base, "WeTubeStream").apply {
+            mkdirs()
+            runCatching {
+                val nm = File(this, ".nomedia")
+                if (!nm.exists()) nm.createNewFile()
+            }
+        }
+    }
+    private val indexFile: File by lazy { File(appContext.filesDir, "wetube_downloads.json") }
+    private val prefs by lazy { appContext.getSharedPreferences("wetube_download_prefs", Context.MODE_PRIVATE) }
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val lastNotifyMs = ConcurrentHashMap<String, Long>()
+    private val downloadSemaphore = Semaphore(permits = 2)
+    @Volatile
+    private var lastIndexWriteMs: Long = 0L
+
+    var items by mutableStateOf<List<DownloadItem>>(emptyList())
+        private set
+
+    var wifiOnlyDownloads by mutableStateOf(prefs.getBoolean("wifi_only", false))
+        private set
+    var smartDownloadsEnabled by mutableStateOf(prefs.getBoolean("smart_enabled", false))
+        private set
+    var smartDownloadsLimitMb by mutableIntStateOf(prefs.getInt("smart_limit_mb", 1024))
+        private set
+
+    init {
+        createNotificationChannel()
+        loadIndex()
+    }
+
+    private fun createNotificationChannel() {
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Video and audio download progress"
+            }
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun postDownloadNotification(item: DownloadItem, finished: Boolean = false, failed: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!finished && !failed) {
+            val prev = lastNotifyMs[item.id] ?: 0L
+            if (now - prev < 500L) return
+            lastNotifyMs[item.id] = now
+        } else {
+            lastNotifyMs.remove(item.id)
+        }
+        try {
+            val notifId = item.id.hashCode()
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(
+                    when {
+                        finished -> android.R.drawable.stat_sys_download_done
+                        failed -> android.R.drawable.stat_notify_error
+                        else -> android.R.drawable.stat_sys_download
+                    }
+                )
+                .setContentTitle(item.title.ifBlank { item.videoId })
+                .setOnlyAlertOnce(true)
+                .setOngoing(!finished && !failed)
+
+            when {
+                finished -> {
+                    builder.setContentText("${item.qualityLabel} • Download complete")
+                        .setProgress(0, 0, false)
+                        .setAutoCancel(true)
+                }
+                failed -> {
+                    builder.setContentText(item.errorMessage ?: "Download failed")
+                        .setProgress(0, 0, false)
+                        .setAutoCancel(true)
+                }
+                else -> {
+                    val pct = (item.progress * 100f).toInt().coerceIn(0, 100)
+                    builder.setContentText("${item.qualityLabel} • $pct%")
+                        .setProgress(100, pct, pct == 0)
+                }
+            }
+            NotificationManagerCompat.from(appContext).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently
+        } catch (_: Throwable) {
+            // Ignore transient notification errors
+        }
+    }
+
+    fun updateWifiOnly(enabled: Boolean) {
+        wifiOnlyDownloads = enabled
+        prefs.edit().putBoolean("wifi_only", enabled).apply()
+    }
+
+    fun updateSmartDownloads(enabled: Boolean) {
+        smartDownloadsEnabled = enabled
+        prefs.edit().putBoolean("smart_enabled", enabled).apply()
+    }
+
+    fun updateSmartDownloadsLimitMb(limitMb: Int) {
+        val clamped = limitMb.coerceIn(256, 16384)
+        smartDownloadsLimitMb = clamped
+        prefs.edit().putInt("smart_limit_mb", clamped).apply()
+    }
+
+    fun isOnWifi(): Boolean {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }.getOrDefault(false)
+    }
+
+    fun enqueueDownload(video: VideoItem, quality: Int = 720, audioOnly: Boolean = false) {
+        startDownload(video, quality, audioOnly)
+    }
+
+    fun runSmartDownloads(candidates: List<VideoItem>, quality: Int = 720): Int {
+        if (!smartDownloadsEnabled) return 0
+        if (wifiOnlyDownloads && !isOnWifi()) return 0
+        val limitBytes = smartDownloadsLimitMb.toLong() * 1024L * 1024L
+        var projectedBytes = totalStorageBytes()
+        val estPerVideoBytes = 120L * 1024L * 1024L
+        var queued = 0
+        for (v in candidates) {
+            if (queued >= 3) break
+            if (v.id.isBlank() || v.isLive || v.isUpcoming) continue
+            if (findCompletedForVideo(v.id) != null || findActiveForVideo(v.id) != null) continue
+            if (projectedBytes + estPerVideoBytes > limitBytes) break
+            startDownload(v, quality, false)
+            projectedBytes += estPerVideoBytes
+            queued++
+        }
+        return queued
+    }
+
+    @Synchronized
+    private fun loadIndex() {
+        if (!indexFile.exists()) {
+            items = emptyList()
+            return
+        }
+        val loaded = runCatching {
+            json.decodeFromString<List<DownloadItem>>(indexFile.readText())
+        }.getOrDefault(emptyList())
+        var changed = false
+        val normalized = loaded.map { item ->
+            if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED) {
+                changed = true
+                item.copy(
+                    status = DownloadStatus.FAILED,
+                    errorMessage = "Interrupted — tap Retry"
+                )
+            } else {
+                item
+            }
+        }
+        items = normalized.sortedByDescending { it.createdAt }
+        if (changed) saveIndexLocked(items)
+    }
+
+    @Synchronized
+    private fun updateItem(id: String, persistImmediately: Boolean = true, transform: (DownloadItem) -> DownloadItem) {
+        val updated = items.map { if (it.id == id) transform(it) else it }
+        items = updated
+        val now = System.currentTimeMillis()
+        if (persistImmediately || now - lastIndexWriteMs >= 2000L) {
+            lastIndexWriteMs = now
+            saveIndexLocked(updated)
+        }
+    }
+
+    @Synchronized
+    private fun insertOrReplace(item: DownloadItem) {
+        val updated = listOf(item) + items.filterNot { it.id == item.id }
+        items = updated.sortedByDescending { it.createdAt }
+        lastIndexWriteMs = System.currentTimeMillis()
+        saveIndexLocked(items)
+    }
+
+    @Synchronized
+    private fun removeFromIndex(id: String) {
+        val updated = items.filterNot { it.id == id }
+        items = updated
+        lastIndexWriteMs = System.currentTimeMillis()
+        saveIndexLocked(updated)
+    }
+
+    private fun saveIndexLocked(list: List<DownloadItem>) {
+        runCatching {
+            val tmp = File(indexFile.parentFile, "${indexFile.name}.tmp")
+            tmp.writeText(json.encodeToString(list))
+            if (!tmp.renameTo(indexFile)) {
+                tmp.copyTo(indexFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    fun findCompletedForVideo(videoId: String): DownloadItem? =
+        items.firstOrNull {
+            it.videoId == videoId &&
+                it.status == DownloadStatus.COMPLETED &&
+                it.localPlayPath.isNotBlank() &&
+                File(it.localPlayPath).exists()
+        }
+
+    fun findActiveForVideo(videoId: String): DownloadItem? =
+        items.firstOrNull {
+            it.videoId == videoId &&
+                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING)
+        }
+
+    fun totalStorageBytes(): Long =
+        items.filter { it.status == DownloadStatus.COMPLETED }
+            .sumOf { dirSize(File(it.localDir)) }
+
+    private fun dirSize(f: File): Long {
+        if (!f.exists()) return 0L
+        if (f.isFile) return f.length()
+        return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+    }
+
+    fun startDownload(video: VideoItem, quality: Int, audioOnly: Boolean) {
+        if (video.id.isBlank()) return
+        val existingActive = findActiveForVideo(video.id)
+        if (existingActive != null) return
+
+        val label = if (audioOnly) "Audio" else "${if (quality > 0) quality else 720}p"
+        val id = "${video.id}_${UUID.randomUUID().toString().take(8)}"
+        val safeDir = File(rootDir, id).apply { mkdirs() }
+        if (wifiOnlyDownloads && !isOnWifi()) {
+            val pausedItem = DownloadItem(
+                id = id,
+                videoId = video.id,
+                title = video.title.ifBlank { video.id },
+                channelName = video.channelName,
+                thumbnail = video.thumbnail,
+                durationText = video.durationText,
+                durationSecs = video.durationSecs ?: 0L,
+                quality = if (quality > 0) quality else 720,
+                qualityLabel = label,
+                audioOnly = audioOnly,
+                status = DownloadStatus.FAILED,
+                progress = 0f,
+                localDir = safeDir.absolutePath,
+                errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+            )
+            insertOrReplace(pausedItem)
+            postDownloadNotification(pausedItem, failed = true)
+            return
+        }
+        val newItem = DownloadItem(
+            id = id,
+            videoId = video.id,
+            title = video.title.ifBlank { video.id },
+            channelName = video.channelName,
+            thumbnail = video.thumbnail,
+            durationText = video.durationText,
+            durationSecs = video.durationSecs ?: 0L,
+            quality = if (quality > 0) quality else 720,
+            qualityLabel = label,
+            audioOnly = audioOnly,
+            status = DownloadStatus.QUEUED,
+            progress = 0f,
+            localDir = safeDir.absolutePath
+        )
+        insertOrReplace(newItem)
+        launchDownloadJob(newItem)
+    }
+
+    fun retryDownload(id: String) {
+        val item = items.firstOrNull { it.id == id } ?: return
+        jobs.remove(id)?.cancel()
+        if (wifiOnlyDownloads && !isOnWifi()) {
+            updateItem(id) {
+                val blocked = it.copy(
+                    status = DownloadStatus.FAILED,
+                    errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                )
+                postDownloadNotification(blocked, failed = true)
+                blocked
+            }
+            return
+        }
+        val dir = File(item.localDir).apply { mkdirs() }
+        // Clean partial/stale media segments before retrying so mixed HLS variants cannot collide
+        dir.listFiles()?.forEach { f ->
+            if (f.name != "thumb.jpg") runCatching { f.deleteRecursively() }
+        }
+        val resetItem = item.copy(
+            status = DownloadStatus.QUEUED,
+            progress = 0f,
+            downloadedBytes = 0L,
+            downloadedSegments = 0,
+            totalSegments = 0,
+            errorMessage = null,
+            localDir = dir.absolutePath,
+            localPlayPath = ""
+        )
+        insertOrReplace(resetItem)
+        launchDownloadJob(resetItem)
+    }
+
+    fun cancelDownload(id: String) {
+        jobs.remove(id)?.cancel()
+        val target = items.firstOrNull { it.id == id }
+        updateItem(id) {
+            it.copy(status = DownloadStatus.CANCELLED, errorMessage = "Cancelled")
+        }
+        if (target != null && target.status != DownloadStatus.COMPLETED && target.localDir.isNotBlank()) {
+            scope.launch {
+                runCatching { File(target.localDir).deleteRecursively() }
+            }
+        }
+    }
+
+    fun deleteDownload(id: String) {
+        jobs.remove(id)?.cancel()
+        val item = items.firstOrNull { it.id == id }
+        removeFromIndex(id)
+        if (item != null && item.localDir.isNotBlank()) {
+            scope.launch {
+                runCatching { File(item.localDir).deleteRecursively() }
+            }
+        }
+    }
+
+    fun release() {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        scope.cancel()
+    }
+
+    private fun launchDownloadJob(initial: DownloadItem) {
+        val job = scope.launch {
+            val id = initial.id
+            val dir = File(initial.localDir).apply { mkdirs() }
+            try {
+                downloadSemaphore.withPermit {
+                    coroutineContext.ensureActive()
+                    updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, errorMessage = null) }
+                    val bundle = WeTubeRepository.getWatchBundleForDownload(
+                        videoId = initial.videoId,
+                        quality = initial.quality,
+                        audioOnly = initial.audioOnly
+                    ).getOrThrow()
+
+                    coroutineContext.ensureActive()
+
+                    // Cache thumbnail locally for full offline rendering
+                    var thumbFile: File? = null
+                    if (bundle.video.thumbnail.isNotBlank()) {
+                        val dst = File(dir, "thumb.jpg")
+                        if (runCatching { downloadSingleFile(bundle.video.thumbnail, dst, null) }.isSuccess && dst.length() > 0) {
+                            thumbFile = dst
+                        }
+                    }
+
+                    updateItem(id) {
+                        it.copy(
+                            title = bundle.title.ifBlank { it.title },
+                            channelName = bundle.channelName.ifBlank { it.channelName },
+                            durationSecs = bundle.durationSecs.coerceAtLeast(it.durationSecs),
+                            localThumbPath = thumbFile?.absolutePath
+                        )
+                    }
+
+                    val muxedH = bundle.muxedHeight ?: 360
+                    val preferHls = !bundle.hlsUrl.isNullOrBlank() &&
+                        (bundle.hlsOnly || bundle.muxedUrl.isNullOrBlank() || (!initial.audioOnly && initial.quality > muxedH))
+
+                    if (preferHls) {
+                        downloadHls(id, bundle, dir, initial.audioOnly, initial.quality)
+                    } else {
+                        downloadProgressive(id, bundle, dir, initial.audioOnly, initial.quality)
+                    }
+                    items.firstOrNull { it.id == id }?.let { doneItem ->
+                        postDownloadNotification(doneItem, finished = true)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                updateItem(id) {
+                    val failedItem = it.copy(
+                        status = DownloadStatus.FAILED,
+                        errorMessage = e.message ?: "Download failed"
+                    )
+                    postDownloadNotification(failedItem, failed = true)
+                    failedItem
+                }
+            } finally {
+                jobs.remove(id)
+            }
+        }
+        jobs[initial.id] = job
+    }
+
+    private suspend fun downloadProgressive(id: String, bundle: WatchBundle, dir: File, audioOnly: Boolean, requestedQuality: Int) {
+        val url = when {
+            audioOnly -> bundle.audioUrl ?: bundle.muxedUrl
+            else -> bundle.muxedUrl ?: bundle.videoUrl ?: bundle.audioUrl
+        } ?: error("No downloadable stream URL available")
+
+        val actualQuality = if (!audioOnly && url == bundle.muxedUrl) {
+            bundle.muxedHeight ?: 360
+        } else {
+            requestedQuality
+        }
+        val actualLabel = if (audioOnly) "Audio" else "${actualQuality}p"
+
+        val ext = if (audioOnly) "m4a" else "mp4"
+        val outFile = File(dir, "media.$ext")
+        downloadSingleFile(url, outFile) { downloaded, total ->
+            val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+            updateItem(id, persistImmediately = false) {
+                val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = actualQuality, qualityLabel = actualLabel)
+                postDownloadNotification(updated)
+                updated
+            }
+        }
+        updateItem(id) {
+            it.copy(
+                status = DownloadStatus.COMPLETED,
+                progress = 1f,
+                quality = actualQuality,
+                qualityLabel = actualLabel,
+                downloadedBytes = outFile.length(),
+                localPlayPath = outFile.absolutePath,
+                isHlsLocal = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    private fun parseHlsHeightClass(streamInfLine: String): Int {
+        val res = extractAttr(streamInfLine, "RESOLUTION") ?: return 0
+        val parts = res.split('x', 'X')
+        if (parts.size != 2) return 0
+        val w = parts[0].toIntOrNull() ?: return 0
+        val h = parts[1].toIntOrNull() ?: return 0
+        return minOf(w, h)
+    }
+
+    private suspend fun downloadHls(id: String, bundle: WatchBundle, dir: File, audioOnly: Boolean, targetQuality: Int) {
+        val masterUrl = bundle.hlsUrl ?: error("Missing HLS manifest")
+        val masterText = fetchTextWithRetry(masterUrl)
+        val masterLines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+        if (masterText.contains("#EXT-X-STREAM-INF")) {
+            var audioMediaLine: String? = null
+            var audioPlaylistUrl: String? = null
+            val variants = mutableListOf<Triple<String, String, Int>>() // (infLine, url, heightClass)
+
+            var i = 0
+            while (i < masterLines.size) {
+                val line = masterLines[i]
+                if (line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=AUDIO")) {
+                    val uri = extractAttr(line, "URI")
+                    if (!uri.isNullOrBlank() && audioPlaylistUrl == null) {
+                        audioMediaLine = line
+                        audioPlaylistUrl = resolveRelativeUrl(masterUrl, uri)
+                    }
+                } else if (line.startsWith("#EXT-X-STREAM-INF") && i + 1 < masterLines.size) {
+                    val next = masterLines[i + 1]
+                    if (!next.startsWith("#")) {
+                        variants.add(Triple(line, resolveRelativeUrl(masterUrl, next), parseHlsHeightClass(line)))
+                        i++
+                    }
+                }
+                i++
+            }
+
+            val chosen = if (targetQuality > 0) {
+                val fits = variants.filter { it.third in 1..targetQuality }
+                fits.maxByOrNull { it.third } ?: variants.minByOrNull { if (it.third > 0) it.third else Int.MAX_VALUE }
+            } else {
+                variants.maxByOrNull { it.third }
+            }
+            val videoStreamInf = chosen?.first
+            val videoPlaylistUrl = chosen?.second
+
+            if (audioOnly && !audioPlaylistUrl.isNullOrBlank()) {
+                val audioPlText = fetchTextWithRetry(audioPlaylistUrl)
+                val (localAudioLines, segTasks) = rewriteMediaPlaylist(audioPlText, audioPlaylistUrl, "a")
+                executeSegmentTasks(id, dir, segTasks)
+                val audioM3u8 = File(dir, "audio.m3u8")
+                audioM3u8.writeText(localAudioLines.joinToString("\n") + "\n")
+                updateItem(id) {
+                    it.copy(
+                        status = DownloadStatus.COMPLETED,
+                        progress = 1f,
+                        localPlayPath = audioM3u8.absolutePath,
+                        isHlsLocal = true,
+                        errorMessage = null
+                    )
+                }
+                return
+            }
+
+            val vidUrl = videoPlaylistUrl ?: error("No video variant in HLS playlist")
+            val chosenHeight = chosen?.third?.takeIf { it > 0 } ?: targetQuality
+            val videoPlText = fetchTextWithRetry(vidUrl)
+            val (localVideoLines, videoTasks) = rewriteMediaPlaylist(videoPlText, vidUrl, "v")
+
+            val audioPair = audioPlaylistUrl?.let { aUrl ->
+                val aText = fetchTextWithRetry(aUrl)
+                rewriteMediaPlaylist(aText, aUrl, "a")
+            }
+
+            val allTasks = videoTasks + (audioPair?.second ?: emptyList())
+            executeSegmentTasks(id, dir, allTasks)
+
+            File(dir, "video.m3u8").writeText(localVideoLines.joinToString("\n") + "\n")
+
+            val masterOut = StringBuilder()
+            masterOut.append("#EXTM3U\n")
+            masterLines.filter {
+                it.startsWith("#EXT-X-VERSION") || it.startsWith("#EXT-X-INDEPENDENT-SEGMENTS")
+            }.forEach { masterOut.append(it).append('\n') }
+
+            if (audioPair != null && audioMediaLine != null) {
+                File(dir, "audio.m3u8").writeText(audioPair.first.joinToString("\n") + "\n")
+                val replacedAudioLine = replaceAttr(audioMediaLine, "URI", "audio.m3u8")
+                masterOut.append(replacedAudioLine).append('\n')
+            }
+            masterOut.append(videoStreamInf ?: "#EXT-X-STREAM-INF:BANDWIDTH=1500000").append('\n')
+            masterOut.append("video.m3u8\n")
+
+            val masterFile = File(dir, "master.m3u8")
+            masterFile.writeText(masterOut.toString())
+
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    progress = 1f,
+                    quality = chosenHeight,
+                    qualityLabel = "${chosenHeight}p",
+                    localPlayPath = masterFile.absolutePath,
+                    isHlsLocal = true,
+                    errorMessage = null
+                )
+            }
+        } else {
+            val (localLines, tasks) = rewriteMediaPlaylist(masterText, masterUrl, "m")
+            executeSegmentTasks(id, dir, tasks)
+            val plFile = File(dir, "media.m3u8")
+            plFile.writeText(localLines.joinToString("\n") + "\n")
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    progress = 1f,
+                    localPlayPath = plFile.absolutePath,
+                    isHlsLocal = true,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    private data class SegmentTask(val url: String, val filename: String)
+
+    private fun rewriteMediaPlaylist(
+        text: String,
+        baseUrl: String,
+        prefix: String
+    ): Pair<List<String>, List<SegmentTask>> {
+        val out = ArrayList<String>()
+        val tasks = ArrayList<SegmentTask>()
+        var segIdx = 0
+        var initIdx = 0
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (!line.startsWith("#")) {
+                val fname = "${prefix}_seg_%05d.ts".format(segIdx++)
+                tasks.add(SegmentTask(resolveRelativeUrl(baseUrl, line), fname))
+                out.add(fname)
+            } else if (line.startsWith("#EXT-X-MAP") && line.contains("URI=\"")) {
+                val uri = extractAttr(line, "URI")
+                if (!uri.isNullOrBlank()) {
+                    val fname = "${prefix}_init_${initIdx++}.mp4"
+                    tasks.add(SegmentTask(resolveRelativeUrl(baseUrl, uri), fname))
+                    out.add(replaceAttr(line, "URI", fname))
+                } else {
+                    out.add(line)
+                }
+            } else {
+                out.add(line)
+            }
+        }
+        return out to tasks
+    }
+
+    private suspend fun executeSegmentTasks(id: String, dir: File, tasks: List<SegmentTask>) {
+        if (tasks.isEmpty()) error("Playlist contained zero downloadable segments")
+        val total = tasks.size
+        var totalBytes = 0L
+        updateItem(id) { it.copy(totalSegments = total, downloadedSegments = 0, progress = 0f) }
+
+        tasks.forEachIndexed { idx, task ->
+            coroutineContext.ensureActive()
+            val out = File(dir, task.filename)
+            if (!out.exists() || out.length() == 0L) {
+                downloadSingleFile(task.url, out, null)
+            }
+            totalBytes += out.length()
+            val doneCount = idx + 1
+            if (doneCount % 3 == 0 || doneCount == total) {
+                updateItem(id, persistImmediately = (doneCount == total)) {
+                    val updated = it.copy(
+                        downloadedSegments = doneCount,
+                        totalSegments = total,
+                        downloadedBytes = totalBytes,
+                        progress = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    )
+                    postDownloadNotification(updated)
+                    updated
+                }
+            }
+        }
+    }
+
+    private fun isSafeDownloadUrl(url: String): Boolean {
+        return url.startsWith("https://") || url.startsWith("http://127.0.0.1:")
+    }
+
+    private suspend fun fetchTextWithRetry(url: String): String = withContext(Dispatchers.IO) {
+        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme for download" }
+        var lastErr: Throwable? = null
+        repeat(3) { attempt ->
+            coroutineContext.ensureActive()
+            val result = try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) error("HTTP $code")
+                    Result.success(conn.inputStream.bufferedReader().use { it.readText() })
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (result.isSuccess) return@withContext result.getOrThrow()
+            lastErr = result.exceptionOrNull()
+            delay(400L * (attempt + 1))
+        }
+        throw lastErr ?: IllegalStateException("Failed to fetch playlist")
+    }
+
+    private suspend fun downloadSingleFile(
+        url: String,
+        target: File,
+        onBytes: ((Long, Long) -> Unit)?
+    ) = withContext(Dispatchers.IO) {
+        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme for download" }
+        var lastErr: Throwable? = null
+        repeat(3) { attempt ->
+            coroutineContext.ensureActive()
+            val tmp = File(target.parentFile, "${target.name}.part")
+            val result = try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) error("HTTP $code")
+                    val contentLen = conn.contentLengthLong
+                    var copied = 0L
+                    var lastReport = 0L
+                    val buf = ByteArray(32 * 1024)
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                copied += n
+                                if (onBytes != null && (copied - lastReport >= 128 * 1024 || copied == contentLen)) {
+                                    lastReport = copied
+                                    onBytes(copied, contentLen)
+                                }
+                            }
+                        }
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    Result.success(Unit)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (ce: CancellationException) {
+                runCatching { tmp.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { tmp.delete() }
+                Result.failure(t)
+            }
+            if (result.isSuccess) return@withContext
+            lastErr = result.exceptionOrNull()
+            delay(400L * (attempt + 1))
+        }
+        throw lastErr ?: IllegalStateException("Download failed")
+    }
+
+    private fun extractAttr(line: String, key: String): String? {
+        val pattern = Regex("""(?:^|[,:])$key=("([^"]*)"|([^,\s]*))""")
+        val m = pattern.find(line) ?: return null
+        return m.groups[2]?.value ?: m.groups[3]?.value
+    }
+
+    private fun replaceAttr(line: String, key: String, newValue: String): String {
+        val quoted = Regex("""($key=")[^"]*(")""")
+        if (quoted.containsMatchIn(line)) {
+            return quoted.replaceFirst(line, "$1$newValue$2")
+        }
+        return line
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, ref: String): String {
+        if (ref.startsWith("http://") || ref.startsWith("https://")) return ref
+        return runCatching { URI(baseUrl).resolve(ref).toString() }.getOrDefault(ref)
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "wetube_downloads"
+
+        fun formatBytes(bytes: Long): String {
+            if (bytes < 1024) return "$bytes B"
+            val kb = bytes / 1024.0
+            if (kb < 1024) return "%.1f KB".format(kb)
+            val mb = kb / 1024.0
+            if (mb < 1024) return "%.1f MB".format(mb)
+            return "%.2f GB".format(mb / 1024.0)
+        }
+    }
+}
