@@ -1,0 +1,312 @@
+package com.wfsproject.wetubestream.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+object WeTubeRepository {
+    val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    private inline fun <reified T> unwrap(raw: String?): Result<T> = runCatching {
+        if (raw.isNullOrBlank()) {
+            error("Native JNI returned null response")
+        }
+        val env = json.decodeFromString<ApiEnvelope<T>>(raw)
+        if (!env.ok) {
+            error(env.error ?: "Unknown native error")
+        }
+        env.data ?: error("Empty native payload")
+    }
+
+    suspend fun initCore(dataDir: String): Result<InitPayload> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.initCore(dataDir))
+    }
+
+    suspend fun getHomeFeed(tabIdx: Int, continuation: String = ""): Result<FeedPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getHomeFeed(tabIdx, continuation))
+        }
+
+    suspend fun searchVideos(query: String, continuation: String = ""): Result<FeedPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.searchVideos(query, continuation))
+        }
+
+    suspend fun getSuggestions(query: String): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSuggestions(query))
+        }
+
+    suspend fun getWatchBundle(
+        videoId: String,
+        quality: Int = -1,
+        audioOnly: Boolean = false
+    ): Result<WatchBundle> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.getWatchBundle(videoId, quality, audioOnly))
+    }
+
+    suspend fun getWatchBundleForDownload(
+        videoId: String,
+        quality: Int = -1,
+        audioOnly: Boolean = false
+    ): Result<WatchBundle> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.getWatchBundleNoHistory(videoId, quality, audioOnly))
+    }
+
+    suspend fun getChannel(channelId: String): Result<ChannelPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getChannel(channelId))
+        }
+
+    suspend fun getSubscriptions(): Result<List<SubscriptionItem>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSubscriptions())
+        }
+
+    suspend fun getSubscriptionsFeed(refresh: Boolean = false): Result<List<VideoItem>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSubscriptionsFeed(refresh))
+        }
+
+    suspend fun toggleSubscribe(
+        channelId: String,
+        name: String,
+        avatar: String?
+    ): Result<ToggleSubPayload> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.toggleSubscribe(channelId, name, avatar ?: ""))
+    }
+
+    suspend fun getHistory(query: String = "", limit: Int = 100): Result<List<HistoryEntry>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getHistory(query, limit))
+        }
+
+    suspend fun recordProgress(video: VideoItem, progress: Double, duration: Double): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.recordProgress(json.encodeToString(video), progress, duration))
+        }
+
+    suspend fun clearHistory(): Result<Boolean> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.clearHistory())
+    }
+
+    suspend fun getWatchInsights(): Result<WatchInsightsDto> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.getWatchInsights())
+    }
+
+    suspend fun getPlaylists(): Result<List<LocalPlaylistSummary>> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.getPlaylists())
+    }
+
+    suspend fun getPlaylistVideos(playlistId: Long): Result<List<VideoItem>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getPlaylistVideos(playlistId))
+        }
+
+    suspend fun createPlaylist(name: String): Result<LocalPlaylistSummary> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.createPlaylist(name))
+        }
+
+    suspend fun addToPlaylist(playlistId: Long, video: VideoItem): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.addToPlaylist(playlistId, json.encodeToString(video)))
+        }
+
+    suspend fun getNotes(videoId: String): Result<List<VideoNoteDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getNotes(videoId))
+        }
+
+    suspend fun addNote(video: VideoItem, timeSecs: Double, note: String): Result<CreatedIdDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.addNote(json.encodeToString(video), timeSecs, note))
+        }
+
+    suspend fun deleteNote(noteId: Long): Result<Boolean> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.deleteNote(noteId))
+    }
+
+    suspend fun getSettings(): Result<AppSettings> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.getSettings())
+    }
+
+    suspend fun updateSettingsPatch(block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): Result<AppSettings> =
+        withContext(Dispatchers.IO) {
+            val obj: JsonObject = buildJsonObject(block)
+            unwrap(NativeBridge.updateSettingsPatch(obj.toString()))
+        }
+
+    suspend fun getTranslations(lang: String): Result<TranslationsPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getTranslations(lang))
+        }
+
+    suspend fun invalidateStream(videoId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.invalidateStream(videoId))
+        }
+
+    suspend fun getComments(token: String): Result<CommentPageDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getComments(token))
+        }
+
+    suspend fun getShortsFeed(continuation: String = ""): Result<FeedPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getShortsFeed(continuation))
+        }
+
+    suspend fun searchVideosFiltered(
+        query: String,
+        sort: Int = 0,
+        date: Int = 0,
+        duration: Int = 0,
+        kind: Int = 0,
+        continuation: String = ""
+    ): Result<FeedPayload> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.searchVideosFiltered(query, sort, date, duration, kind, continuation))
+    }
+
+    suspend fun getSearchHistory(prefix: String = ""): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSearchHistory(prefix))
+        }
+
+    suspend fun removeSearchHistory(query: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.removeSearchHistory(query))
+        }
+
+    suspend fun clearSearchHistory(): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.clearSearchHistory())
+        }
+
+    suspend fun getChannelTab(channelId: String, tabParams: String = ""): Result<ChannelPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getChannelTab(channelId, tabParams))
+        }
+
+    suspend fun searchChannel(channelId: String, query: String): Result<FeedPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.searchChannel(channelId, query))
+        }
+
+    suspend fun getOnlinePlaylist(playlistId: String): Result<OnlinePlaylistPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getOnlinePlaylist(playlistId))
+        }
+
+    suspend fun renamePlaylist(id: Long, name: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.renamePlaylist(id, name))
+        }
+
+    suspend fun deletePlaylist(id: Long): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.deletePlaylist(id))
+        }
+
+    suspend fun removeFromPlaylist(id: Long, videoId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.removeFromPlaylist(id, videoId))
+        }
+
+    suspend fun moveInPlaylist(id: Long, videoId: String, delta: Long): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.moveInPlaylist(id, videoId, delta))
+        }
+
+    suspend fun getSavedPlaylists(): Result<List<PlaylistItem>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSavedPlaylists())
+        }
+
+    suspend fun toggleSavePlaylist(playlist: PlaylistItem): Result<SavedPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.toggleSavePlaylist(json.encodeToString(playlist)))
+        }
+
+    suspend fun setVideoRating(videoId: String, rating: Int): Result<RatingPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.setVideoRating(videoId, rating))
+        }
+
+    suspend fun getTranscript(captionUrl: String): Result<List<TranscriptCueDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getTranscript(captionUrl))
+        }
+
+    suspend fun getLiveChat(token: String): Result<LiveChatBatchDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getLiveChat(token))
+        }
+
+    suspend fun getLocaleOptions(): Result<LocaleOptionsPayload> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getLocaleOptions())
+        }
+
+    suspend fun blockChannel(channelId: String, name: String): Result<AppSettings> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.blockChannel(channelId, name))
+        }
+
+    suspend fun unblockChannel(channelId: String): Result<AppSettings> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.unblockChannel(channelId))
+        }
+
+    suspend fun exportBackupJson(): Result<String> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.exportBackupJson())
+        }
+
+    suspend fun importBackupText(content: String): Result<ImportReportDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.importBackupText(content))
+        }
+
+    suspend fun trimOldHistory(days: Long): Result<RemovedCountDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.trimOldHistory(days))
+        }
+
+    suspend fun optimizeDatabase(): Result<String> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.optimizeDatabase())
+        }
+
+    suspend fun getDbStats(): Result<DbStatsDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getDbStats())
+        }
+
+    suspend fun getProfiles(): Result<List<ProfileDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getProfiles())
+        }
+
+    suspend fun createProfile(name: String, color: Int): Result<LocalPlaylistSummary> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.createProfile(name, color))
+        }
+
+    suspend fun deleteProfile(id: Long): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.deleteProfile(id))
+        }
+
+    suspend fun setProfileChannel(profileId: Long, channelId: String, member: Boolean): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.setProfileChannel(profileId, channelId, member))
+        }
+}
