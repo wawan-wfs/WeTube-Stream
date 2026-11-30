@@ -1,0 +1,360 @@
+package com.wfsproject.wetubestream
+
+import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.wfsproject.wetubestream.core.AppSettings
+import com.wfsproject.wetubestream.core.CategoryDto
+import com.wfsproject.wetubestream.core.LanguageOption
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.remote.RemoteController
+import com.wfsproject.wetubestream.ui.WeTubeApp
+import com.wfsproject.wetubestream.ui.components.WeTubeLogoMark
+import com.wfsproject.wetubestream.ui.theme.WeTubeTheme
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.put
+
+class MainActivity : ComponentActivity() {
+    private lateinit var playerController: PlayerController
+    private lateinit var downloadManager: DownloadManager
+    private lateinit var remoteController: RemoteController
+    private var watchOpenState by mutableStateOf(false)
+    private var inPipState by mutableStateOf(false)
+    private var fullscreenState by mutableStateOf(false)
+    private var shortsActiveState by mutableStateOf(false)
+    private var backgroundPlayEnabled by mutableStateOf(true)
+    private var coreReadyState by mutableStateOf(false)
+    private var pendingDeepLinkVideoId: String? = null
+    private var routeEventState by mutableStateOf<String?>(null)
+
+    private val requestNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val app = application as WeTubeApplication
+        playerController = app.playerController
+        downloadManager = app.downloadManager
+        remoteController = app.remoteController
+        handleIncomingIntent(intent)
+
+        setContent {
+            val scope = rememberCoroutineScope()
+            var ready by remember { mutableStateOf(false) }
+            var initError by remember { mutableStateOf<String?>(null) }
+            var settings by remember { mutableStateOf(AppSettings()) }
+            var strings by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+            var languages by remember { mutableStateOf<List<LanguageOption>>(emptyList()) }
+            var categories by remember { mutableStateOf<List<CategoryDto>>(emptyList()) }
+
+            fun loadCore() {
+                scope.launch {
+                    initError = null
+                    WeTubeRepository.initCore(filesDir.absolutePath).fold(
+                        onSuccess = { init ->
+                            settings = init.settings
+                            backgroundPlayEnabled = init.settings.backgroundPlay
+                            strings = init.i18n.strings
+                            languages = init.i18n.languages
+                            categories = init.categories
+                            ready = true
+                            coreReadyState = true
+                            pendingDeepLinkVideoId?.let { vid ->
+                                pendingDeepLinkVideoId = null
+                                playerController.playVideo(vid)
+                                watchOpenState = true
+                            }
+                        },
+                        onFailure = { e ->
+                            initError = e.message ?: "Failed to initialize core"
+                        }
+                    )
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                loadCore()
+            }
+
+            val darkTheme = when (settings.theme) {
+                "light" -> false
+                "dark" -> true
+                else -> isSystemInDarkTheme()
+            }
+            SideEffect {
+                val forceDarkBars = darkTheme || watchOpenState || shortsActiveState
+                val barStyle = if (forceDarkBars) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            ) {
+                SideEffect {
+                    runCatching {
+                        val params = PictureInPictureParams.Builder()
+                            .setAspectRatio(Rational(16, 9))
+                            .setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
+                            .build()
+                        setPictureInPictureParams(params)
+                    }
+                }
+            }
+
+            WeTubeTheme(
+                themeMode = settings.theme,
+                accentHex = settings.accent,
+                oledBlack = settings.oledBlack,
+                highContrast = settings.highContrast
+            ) {
+                if (!ready) {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            WeTubeLogoMark(accentHex = 0xF0307EL, size = 64.dp)
+                            if (initError != null) {
+                                Text(
+                                    text = initError!!,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = { loadCore() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = YouTubeColors.Red,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Text("Retry")
+                                }
+                            } else {
+                                CircularProgressIndicator(
+                                    color = YouTubeColors.Red,
+                                    modifier = Modifier.size(28.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    WeTubeApp(
+                        settings = settings,
+                        i18nMap = strings,
+                        languages = languages,
+                        categories = categories,
+                        playerController = playerController,
+                        downloadManager = downloadManager,
+                        remoteController = remoteController,
+                        appUpdater = app.appUpdater,
+                        watchOpen = watchOpenState,
+                        onWatchOpenChange = { watchOpenState = it },
+                        isInPip = inPipState,
+                        isFullscreen = fullscreenState,
+                        onSetFullscreen = { enable -> setFullscreen(enable) },
+                        onEnterPip = { enterPipIfPossible() },
+                        onPatchSettings = { block ->
+                            scope.launch {
+                                WeTubeRepository.updateSettingsPatch(block).onSuccess {
+                                    settings = it
+                                    backgroundPlayEnabled = it.backgroundPlay
+                                }
+                            }
+                        },
+                        onSettingsUpdated = {
+                            settings = it
+                            backgroundPlayEnabled = it.backgroundPlay
+                        },
+                        onSwitchLanguage = { code ->
+                            scope.launch {
+                                WeTubeRepository.updateSettingsPatch { put("ui_language", code) }.onSuccess {
+                                    settings = it
+                                    backgroundPlayEnabled = it.backgroundPlay
+                                }
+                                WeTubeRepository.getTranslations(code).onSuccess { t ->
+                                    strings = t.strings
+                                    languages = t.languages
+                                }
+                            }
+                        },
+                        onShortsActiveChange = { shortsActiveState = it },
+                        initialRouteEvent = routeEventState,
+                        onConsumeRouteEvent = { routeEventState = null }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun setFullscreen(enable: Boolean) {
+        fullscreenState = enable
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (enable) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (watchOpenState && playerController.isPlaying) {
+            enterPipIfPossible()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipState = isInPictureInPictureMode
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!backgroundPlayEnabled && !isInPictureInPictureMode && !isChangingConfigurations) {
+            playerController.pause()
+        }
+    }
+
+    private fun enterPipIfPossible() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching {
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAutoEnterEnabled(true)
+            }
+            enterPictureInPictureMode(builder.build())
+        }
+    }
+
+    private fun isValidYtId(raw: String?): Boolean =
+        raw != null && YT_VIDEO_ID_REGEX.matches(raw.trim())
+
+    private fun isValidPlaylistId(raw: String?): Boolean =
+        raw != null && YT_PLAYLIST_ID_REGEX.matches(raw.trim())
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val uri: Uri = intent?.data ?: return
+        if (uri.scheme == "wetube-stream") {
+            val tab = uri.getQueryParameter("tab")
+            if (uri.host == "open" && !tab.isNullOrBlank()) {
+                routeEventState = tab
+                return
+            }
+            if (uri.host == "playlist") {
+                val pid = uri.pathSegments.firstOrNull() ?: uri.getQueryParameter("list")
+                if (isValidPlaylistId(pid)) {
+                    routeEventState = "playlist:${pid!!.trim()}"
+                    return
+                }
+            }
+        }
+        val listParam = uri.getQueryParameter("list")
+        if (isValidPlaylistId(listParam) && extractVideoId(uri) == null) {
+            routeEventState = "playlist:${listParam!!.trim()}"
+            return
+        }
+        val vid = extractVideoId(uri) ?: return
+        if (coreReadyState) {
+            playerController.playVideo(vid)
+            watchOpenState = true
+        } else {
+            pendingDeepLinkVideoId = vid
+        }
+    }
+
+    private fun extractVideoId(uri: Uri, depth: Int = 0): String? {
+        if (depth > 1) return null
+        val s = uri.toString()
+        if (uri.scheme == "wetube-stream" && depth == 0) {
+            val inner = uri.getQueryParameter("url") ?: uri.getQueryParameter("v")
+            if (!inner.isNullOrBlank()) return extractVideoId(Uri.parse(inner), depth + 1)
+        }
+        uri.getQueryParameter("v")?.trim()?.takeIf { isValidYtId(it) }?.let { return it }
+        if (uri.host?.contains("youtu.be") == true) {
+            return uri.pathSegments.firstOrNull()?.trim()?.takeIf { isValidYtId(it) }
+        }
+        val segs = uri.pathSegments
+        val idx = segs.indexOfFirst { it == "shorts" || it == "live" || it == "embed" }
+        if (idx >= 0 && idx + 1 < segs.size) {
+            return segs[idx + 1].trim().takeIf { isValidYtId(it) }
+        }
+        return if (isValidYtId(s)) s.trim() else null
+    }
+
+    companion object {
+        private val YT_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+        private val YT_PLAYLIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{2,64}$")
+    }
+}
