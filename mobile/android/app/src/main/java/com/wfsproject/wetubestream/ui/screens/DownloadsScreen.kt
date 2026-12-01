@@ -1,0 +1,401 @@
+package com.wfsproject.wetubestream.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.DownloadForOffline
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.downloads.DownloadItem
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.downloads.DownloadStatus
+import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import java.io.File
+
+@Composable
+fun DownloadsScreen(
+    downloadManager: DownloadManager,
+    tr: (String) -> String,
+    onPlayOffline: (DownloadItem) -> Unit,
+    onOpenMusicGallery: () -> Unit = {}
+) {
+    var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Video, 2=Audio
+    var pendingDelete by remember { mutableStateOf<DownloadItem?>(null) }
+
+    val allItems = downloadManager.items
+    val filtered = remember(allItems, filter) {
+        when (filter) {
+            1 -> allItems.filter { !it.audioOnly }
+            2 -> allItems.filter { it.audioOnly }
+            else -> allItems
+        }
+    }
+    val completedCount = allItems.count { it.status == DownloadStatus.COMPLETED }
+    val totalBytes = downloadManager.totalStorageBytes()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DownloadForOffline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        tr("nav.downloads"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "$completedCount • ${DownloadManager.formatBytes(totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            val chips = listOf(0 to tr("subs.all"), 1 to tr("mobile.videos"), 2 to tr("player.audio_only"))
+            items(chips, key = { it.first }) { (idx, label) ->
+                YouTubeCategoryChip(
+                    label = label,
+                    selected = filter == idx,
+                    onClick = { filter = idx }
+                )
+            }
+        }
+
+        // Local Music Gallery card
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenMusicGallery)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.LibraryMusic,
+                            contentDescription = tr("mobile.music_gallery"),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        tr("mobile.music_gallery"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        tr("mobile.music_gallery_desc"),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.DownloadForOffline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        tr("mobile.no_downloads"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        tr("mobile.no_downloads_hint"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { item ->
+                    DownloadRowCard(
+                        item = item,
+                        tr = tr,
+                        onPlay = {
+                            if (item.status == DownloadStatus.COMPLETED) {
+                                onPlayOffline(item)
+                            }
+                        },
+                        onCancel = { downloadManager.cancelDownload(item.id) },
+                        onRetry = { downloadManager.retryDownload(item.id) },
+                        onDelete = { pendingDelete = item }
+                    )
+                }
+                item { Spacer(Modifier.height(84.dp)) }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(tr("common.delete")) },
+            text = { Text("${target.title}\n\n${tr("mobile.delete_download_confirm")}") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        downloadManager.deleteDownload(target.id)
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                ) {
+                    Text(tr("common.delete"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(tr("common.cancel"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DownloadRowCard(
+    item: DownloadItem,
+    tr: (String) -> String,
+    onPlay: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val thumbModel: Any = remember(item.localThumbPath, item.thumbnail) {
+        val f = item.localThumbPath?.let { File(it) }
+        if (f != null && f.exists()) f else item.thumbnail
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = item.status == DownloadStatus.COMPLETED, onClick = onPlay)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 148.dp, height = 84.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            AsyncImage(
+                model = thumbModel,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                color = Color(0xCC000000),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    if (item.audioOnly) {
+                        Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                        Spacer(Modifier.width(3.dp))
+                    }
+                    Text(
+                        text = item.qualityLabel,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = item.channelName,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(5.dp))
+            when (item.status) {
+                DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                    val pct = (item.progress * 100).toInt()
+                    val segText = if (item.totalSegments > 0) " (${item.downloadedSegments}/${item.totalSegments})" else ""
+                    Text(
+                        text = "${tr("mobile.downloading")} $pct%$segText • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { item.progress },
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+                DownloadStatus.COMPLETED -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.DownloadDone,
+                            contentDescription = null,
+                            tint = Color(0xFF2BA640),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${tr("mobile.offline_ready")} • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                    Text(
+                        text = item.errorMessage ?: tr("common.retry"),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            when (item.status) {
+                DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                    }
+                }
+                DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = tr("common.retry"), modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                    }
+                }
+                DownloadStatus.COMPLETED -> {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
+}
