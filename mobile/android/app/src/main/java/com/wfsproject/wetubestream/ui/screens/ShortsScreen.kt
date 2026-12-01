@@ -1,0 +1,601 @@
+package com.wfsproject.wetubestream.ui.screens
+
+import android.graphics.Color as AndroidColor
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.CommentDto
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.formatCompactCount
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.launch
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
+@Composable
+fun ShortsScreen(
+    controller: PlayerController,
+    tr: (String) -> String,
+    onOpenFullPlayer: (VideoItem) -> Unit,
+    onDownloadVideo: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
+    onOpenChannel: (String) -> Unit = {},
+    onSubscriptionChanged: () -> Unit = {}
+) {
+    val scope = rememberCoroutineScope()
+    var shorts by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var continuation by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val ratingByVideo = remember { mutableStateMapOf<String, Int>() }
+    val subscribedByChannel = remember { mutableStateMapOf<String, Boolean>() }
+
+    var showCommentsSheet by remember { mutableStateOf(false) }
+    var comments by remember { mutableStateOf<List<CommentDto>>(emptyList()) }
+    var commentsCont by remember { mutableStateOf<String?>(null) }
+    var commentsLoading by remember { mutableStateOf(false) }
+    var commentsVideoTitle by remember { mutableStateOf("") }
+
+    fun loadInitial() {
+        scope.launch {
+            loading = true
+            error = null
+            WeTubeRepository.getShortsFeed("").fold(
+                onSuccess = { feed ->
+                    shorts = feed.videos
+                    continuation = feed.continuation
+                    loading = false
+                },
+                onFailure = { e ->
+                    error = e.message ?: "Could not load Shorts"
+                    loading = false
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadInitial()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            controller.setLooping(false)
+            controller.pause()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        when {
+            loading -> CircularProgressIndicator(
+                color = YouTubeColors.Red,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            error != null || shorts.isEmpty() -> Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    error ?: tr("mobile.no_uploads_hint"),
+                    color = Color.White
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = { loadInitial() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("subs.refresh"))
+                }
+            }
+            else -> {
+                val pagerState = rememberPagerState(pageCount = { shorts.size })
+
+                LaunchedEffect(pagerState.currentPage, shorts.size) {
+                    val current = shorts.getOrNull(pagerState.currentPage)
+                    if (current != null && controller.activeBundle?.video?.id != current.id) {
+                        controller.setLooping(true)
+                        controller.playVideo(current.id)
+                    }
+                    if (pagerState.currentPage >= shorts.size - 3 && continuation != null) {
+                        val tok = continuation ?: return@LaunchedEffect
+                        continuation = null
+                        WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
+                            val seen = shorts.map { it.id }.toHashSet()
+                            shorts = shorts + more.videos.filter { it.id !in seen }
+                            continuation = more.continuation
+                        }
+                    }
+                }
+
+                VerticalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val shortItem = shorts[page]
+                    val isCurrent = page == pagerState.currentPage
+                    val activeBundle = if (isCurrent) controller.activeBundle else null
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (isCurrent) controller.togglePlayPause()
+                            }
+                    ) {
+                        if (isCurrent && controller.playerReady) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        player = controller.exoPlayer
+                                    }
+                                },
+                                update = { pv ->
+                                    if (pv.player !== controller.exoPlayer) {
+                                        pv.player = controller.exoPlayer
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Keep thumbnail visible until ExoPlayer actually renders the first video frame
+                        if (!isCurrent || !controller.hasRenderedFirstFrame || controller.loading) {
+                            AsyncImage(
+                                model = shortItem.thumbnail,
+                                contentDescription = shortItem.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        if (isCurrent && controller.loading) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        } else if (isCurrent && !controller.isPlaying && !controller.isBuffering) {
+                            Surface(
+                                color = Color(0x88000000),
+                                shape = CircleShape,
+                                modifier = Modifier.align(Alignment.Center).size(64.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xCC000000))
+                                    )
+                                )
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 76.dp, bottom = 22.dp)
+                        ) {
+                            val chId = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
+                            val chName = activeBundle?.channelName?.ifBlank { shortItem.channelName } ?: shortItem.channelName
+                            val title = activeBundle?.title?.ifBlank { shortItem.title } ?: shortItem.title
+                            val isSub = subscribedByChannel[chId] ?: (activeBundle?.isSubscribed ?: false)
+                            if (chName.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable(enabled = chId.isNotBlank()) { onOpenChannel(chId) }
+                                    ) {
+                                        ChannelAvatar(
+                                            name = chName,
+                                            avatarUrl = activeBundle?.channelAvatar ?: shortItem.channelAvatar,
+                                            size = 34.dp
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = "@$chName",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (chId.isNotBlank()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            color = if (isSub) Color(0x66FFFFFF) else Color.White,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.clickable {
+                                                scope.launch {
+                                                    WeTubeRepository.toggleSubscribe(
+                                                        chId,
+                                                        chName,
+                                                        activeBundle?.channelAvatar ?: shortItem.channelAvatar
+                                                    ).onSuccess { res ->
+                                                        subscribedByChannel[chId] = res.subscribed
+                                                        onSubscriptionChanged()
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                text = tr(if (isSub) "chan.subscribed" else "chan.subscribe"),
+                                                color = if (isSub) Color.White else Color.Black,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            if (title.isNotBlank()) {
+                                Text(
+                                    text = title,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        val curRating = ratingByVideo[shortItem.id] ?: activeBundle?.userRating ?: 0
+                        val likesLabel = activeBundle?.likesCount?.let { formatCompactCount(it) }
+                            ?: activeBundle?.likesText?.takeIf { it.isNotBlank() }
+                            ?: "Like"
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .statusBarsPadding()
+                                .padding(top = 56.dp, end = 8.dp, bottom = 18.dp)
+                                .width(60.dp)
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ShortActionButton(
+                                icon = Icons.Default.ThumbUp,
+                                label = likesLabel,
+                                tint = if (curRating == 1) YouTubeColors.Red else Color.White,
+                                onClick = {
+                                    val next = if (curRating == 1) 0 else 1
+                                    ratingByVideo[shortItem.id] = next
+                                    if (isCurrent) {
+                                        controller.updateUserRating(next)
+                                    } else {
+                                        scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                    }
+                                }
+                            )
+                            ShortActionButton(
+                                icon = Icons.Default.ThumbDown,
+                                label = "Dislike",
+                                tint = if (curRating == -1) YouTubeColors.Red else Color.White,
+                                onClick = {
+                                    val next = if (curRating == -1) 0 else -1
+                                    ratingByVideo[shortItem.id] = next
+                                    if (isCurrent) {
+                                        controller.updateUserRating(next)
+                                    } else {
+                                        scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                    }
+                                }
+                            )
+                            ShortActionButton(
+                                icon = Icons.AutoMirrored.Filled.Comment,
+                                label = activeBundle?.commentCountText?.takeIf { it.isNotBlank() } ?: tr("shorts.comments"),
+                                onClick = {
+                                    commentsVideoTitle = activeBundle?.title ?: shortItem.title
+                                    comments = emptyList()
+                                    commentsCont = null
+                                    showCommentsSheet = true
+                                    commentsLoading = true
+                                    scope.launch {
+                                        val tok = activeBundle?.commentsToken
+                                            ?: WeTubeRepository.getWatchBundleForDownload(shortItem.id).getOrNull()?.commentsToken
+                                        if (!tok.isNullOrBlank()) {
+                                            WeTubeRepository.getComments(tok).onSuccess { pg ->
+                                                comments = pg.comments
+                                                commentsCont = pg.continuation
+                                            }
+                                        }
+                                        commentsLoading = false
+                                    }
+                                }
+                            )
+                            ShortActionButton(
+                                icon = Icons.Default.Share,
+                                label = tr("shorts.share"),
+                                onClick = {
+                                    val resolved = activeBundle?.video ?: shortItem
+                                    onShareVideo(resolved)
+                                }
+                            )
+                            ShortActionButton(
+                                icon = Icons.Default.Download,
+                                label = tr("cards.download"),
+                                onClick = {
+                                    val resolved = activeBundle?.video ?: shortItem
+                                    onDownloadVideo(resolved)
+                                }
+                            )
+                            ShortActionButton(
+                                icon = Icons.Default.Fullscreen,
+                                label = tr("nav.watch"),
+                                onClick = {
+                                    val resolved = activeBundle?.video ?: shortItem
+                                    controller.setLooping(false)
+                                    onOpenFullPlayer(resolved)
+                                }
+                            )
+                        }
+
+                        if (isCurrent && controller.durationMs > 0L) {
+                            var barWidthPx by remember { mutableIntStateOf(1) }
+                            val frac = (controller.positionMs.toFloat() / controller.durationMs.toFloat()).coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(14.dp)
+                                    .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { offset ->
+                                            val f = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                                            controller.seekToMs((f * controller.durationMs).toLong())
+                                        }
+                                    }
+                                    .pointerInput(Unit) {
+                                        detectHorizontalDragGestures { change, _ ->
+                                            change.consume()
+                                            val f = (change.position.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                                            controller.seekToMs((f * controller.durationMs).toLong())
+                                        }
+                                    },
+                                contentAlignment = Alignment.BottomStart
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .background(Color(0x44FFFFFF))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(2.5.dp)
+                                            .background(YouTubeColors.Red)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            color = YouTubeColors.Red,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .statusBarsPadding()
+                                .padding(start = 16.dp, top = 10.dp)
+                        ) {
+                            Text(
+                                text = tr("nav.shorts"),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCommentsSheet) {
+        ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                Text(
+                    "${tr("shorts.comments")} • $commentsVideoTitle",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                if (commentsLoading && comments.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = YouTubeColors.Red)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(360.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(comments) { c ->
+                            Row(verticalAlignment = Alignment.Top) {
+                                ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 28.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${c.author} • ${c.published}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(c.text, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        val nextTok = commentsCont
+                        if (!nextTok.isNullOrBlank()) {
+                            item {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    OutlinedButton(onClick = {
+                                        if (!commentsLoading) {
+                                            commentsLoading = true
+                                            scope.launch {
+                                                WeTubeRepository.getComments(nextTok).onSuccess { pg ->
+                                                    comments = comments + pg.comments
+                                                    commentsCont = pg.continuation
+                                                }
+                                                commentsLoading = false
+                                            }
+                                        }
+                                    }) {
+                                        Text(tr("common.load_more"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 1.dp)
+    ) {
+        Surface(
+            color = Color(0x59000000),
+            shape = CircleShape,
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall.copy(
+                shadow = Shadow(
+                    color = Color(0xB3000000),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 3f
+                )
+            )
+        )
+    }
+}
