@@ -1,0 +1,977 @@
+package com.wfsproject.wetubestream.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Subscriptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.AndroidUpdateStatus
+import com.wfsproject.wetubestream.core.AppSettings
+import com.wfsproject.wetubestream.core.AppUpdater
+import com.wfsproject.wetubestream.core.CategoryDto
+import com.wfsproject.wetubestream.core.LanguageOption
+import com.wfsproject.wetubestream.core.LocalPlaylistSummary
+import com.wfsproject.wetubestream.core.SubscriptionItem
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.downloads.DownloadStatus
+import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.remote.RemoteController
+import com.wfsproject.wetubestream.ui.components.CastConnectSheet
+import com.wfsproject.wetubestream.ui.components.DesktopRemoteControlSheet
+import com.wfsproject.wetubestream.ui.components.DownloadQualitySheet
+import com.wfsproject.wetubestream.ui.components.SaveToPlaylistSheet
+import com.wfsproject.wetubestream.ui.components.YouTubeBrandLogo
+import com.wfsproject.wetubestream.ui.components.shareVideoLink
+import com.wfsproject.wetubestream.ui.screens.ChannelScreen
+import com.wfsproject.wetubestream.ui.screens.DownloadsScreen
+import com.wfsproject.wetubestream.ui.screens.HomeScreen
+import com.wfsproject.wetubestream.ui.screens.LibraryScreen
+import com.wfsproject.wetubestream.ui.screens.MusicGalleryScreen
+import com.wfsproject.wetubestream.ui.screens.PlaylistScreen
+import com.wfsproject.wetubestream.ui.screens.SearchScreen
+import com.wfsproject.wetubestream.ui.screens.SettingsScreen
+import com.wfsproject.wetubestream.ui.screens.ShortsScreen
+import com.wfsproject.wetubestream.ui.screens.SubscriptionsScreen
+import com.wfsproject.wetubestream.ui.screens.WatchScreen
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.put
+
+@Composable
+fun WeTubeApp(
+    settings: AppSettings,
+    i18nMap: Map<String, String>,
+    languages: List<LanguageOption>,
+    categories: List<CategoryDto>,
+    playerController: PlayerController,
+    downloadManager: DownloadManager,
+    remoteController: RemoteController,
+    appUpdater: AppUpdater,
+    watchOpen: Boolean,
+    onWatchOpenChange: (Boolean) -> Unit,
+    isInPip: Boolean,
+    isFullscreen: Boolean,
+    onSetFullscreen: (Boolean) -> Unit,
+    onEnterPip: () -> Unit,
+    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
+    onSettingsUpdated: (AppSettings) -> Unit = {},
+    onSwitchLanguage: (String) -> Unit,
+    initialRouteEvent: String? = null,
+    onConsumeRouteEvent: () -> Unit = {},
+    onShortsActiveChange: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tr: (String) -> String = { key -> i18nMap[key] ?: key }
+
+    // 5 real YouTube bottom tabs: 0=Home, 1=Shorts, 2=Subscriptions, 3=Downloads, 4=You
+    var navIndex by remember { mutableIntStateOf(0) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var musicGalleryOpen by remember { mutableStateOf(false) }
+    var activeChannelId by remember { mutableStateOf<String?>(null) }
+    var activePlaylistId by remember { mutableStateOf<String?>(null) }
+    var langMenuOpen by remember { mutableStateOf(false) }
+    var showCastConnectSheet by remember { mutableStateOf(false) }
+    var showRemoteControlSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings) {
+        playerController.syncSettings(settings)
+    }
+
+    LaunchedEffect(settings.checkUpdates, settings.version) {
+        if (settings.checkUpdates) {
+            appUpdater.autoCheckIfEnabled(settings.version)
+        }
+    }
+
+    LaunchedEffect(
+        navIndex,
+        searchOpen,
+        settingsOpen,
+        musicGalleryOpen,
+        activeChannelId,
+        activePlaylistId,
+        watchOpen
+    ) {
+        onShortsActiveChange(
+            !watchOpen &&
+                !musicGalleryOpen &&
+                !searchOpen &&
+                !settingsOpen &&
+                activeChannelId == null &&
+                activePlaylistId == null &&
+                navIndex == 1
+        )
+    }
+
+    LaunchedEffect(initialRouteEvent) {
+        val route = initialRouteEvent ?: return@LaunchedEffect
+        when {
+            route == "search" -> {
+                onWatchOpenChange(false)
+                settingsOpen = false
+                musicGalleryOpen = false
+                activeChannelId = null
+                activePlaylistId = null
+                searchOpen = true
+            }
+            route == "shorts" -> {
+                onWatchOpenChange(false)
+                settingsOpen = false
+                musicGalleryOpen = false
+                searchOpen = false
+                activeChannelId = null
+                activePlaylistId = null
+                navIndex = 1
+            }
+            route == "downloads" -> {
+                onWatchOpenChange(false)
+                settingsOpen = false
+                musicGalleryOpen = false
+                searchOpen = false
+                activeChannelId = null
+                activePlaylistId = null
+                navIndex = 3
+            }
+            route.startsWith("playlist:") -> {
+                onWatchOpenChange(false)
+                settingsOpen = false
+                musicGalleryOpen = false
+                searchOpen = false
+                activeChannelId = null
+                activePlaylistId = route.removePrefix("playlist:")
+            }
+        }
+        onConsumeRouteEvent()
+    }
+
+    // Hoisted tab caches so switching tabs is instant with zero re-fetch
+    var homeSelectedTab by remember { mutableIntStateOf(0) }
+    val homeVideosByTab = remember { mutableStateMapOf<Int, List<VideoItem>>() }
+    val homeContByTab = remember { mutableStateMapOf<Int, String?>() }
+
+    var subsList by remember { mutableStateOf<List<SubscriptionItem>>(emptyList()) }
+    var subsFeed by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var subsLoadedOnce by remember { mutableStateOf(false) }
+
+    var downloadTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var playlists by remember { mutableStateOf<List<LocalPlaylistSummary>>(emptyList()) }
+
+    val openVideo: (VideoItem) -> Unit = { v ->
+        playerController.playVideo(v.id)
+        onWatchOpenChange(true)
+    }
+
+    val playQueue: (List<VideoItem>, Int, Boolean) -> Unit = { vids, startIdx, shuf ->
+        playerController.playQueue(vids, startIdx, shuf)
+        onWatchOpenChange(true)
+    }
+
+    val openChannel: (String) -> Unit = { cid ->
+        if (cid.isNotBlank()) {
+            if (watchOpen) onWatchOpenChange(false)
+            searchOpen = false
+            activePlaylistId = null
+            activeChannelId = cid
+        }
+    }
+
+    val openPlaylist: (String) -> Unit = { pid ->
+        if (pid.isNotBlank()) {
+            if (watchOpen) onWatchOpenChange(false)
+            searchOpen = false
+            activePlaylistId = pid
+        }
+    }
+
+    val blockChannel: (String, String) -> Unit = { cid, cname ->
+        if (cid.isNotBlank()) {
+            scope.launch {
+                WeTubeRepository.blockChannel(cid, cname).onSuccess { updated ->
+                    onSettingsUpdated(updated)
+                }
+                homeVideosByTab.keys.toList().forEach { tabKey ->
+                    val existing = homeVideosByTab[tabKey] ?: return@forEach
+                    homeVideosByTab[tabKey] = existing.filterNot { it.channelId == cid }
+                }
+                subsFeed = subsFeed.filterNot { it.channelId == cid }
+            }
+        }
+    }
+
+    val triggerSavePlaylist: (VideoItem) -> Unit = { v ->
+        playlistTargetVideo = v
+        scope.launch {
+            WeTubeRepository.getPlaylists().onSuccess { playlists = it }
+        }
+    }
+
+    val activeDownloadCount = downloadManager.items.count {
+        it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+    }
+
+    BackHandler(
+        enabled = isFullscreen || watchOpen || musicGalleryOpen || activePlaylistId != null || activeChannelId != null || searchOpen || settingsOpen || navIndex != 0
+    ) {
+        when {
+            isFullscreen -> onSetFullscreen(false)
+            watchOpen -> onWatchOpenChange(false)
+            musicGalleryOpen -> musicGalleryOpen = false
+            activePlaylistId != null -> activePlaylistId = null
+            activeChannelId != null -> activeChannelId = null
+            searchOpen -> searchOpen = false
+            settingsOpen -> settingsOpen = false
+            navIndex != 0 -> navIndex = 0
+        }
+    }
+
+    if (watchOpen) {
+        WatchScreen(
+            controller = playerController,
+            downloadManager = downloadManager,
+            isInPip = isInPip,
+            isFullscreen = isFullscreen,
+            tr = tr,
+            onBack = { onWatchOpenChange(false) },
+            onEnterPip = onEnterPip,
+            onSetFullscreen = onSetFullscreen,
+            onPlayVideo = openVideo,
+            onOpenChannel = openChannel,
+            onDownloadVideo = { downloadTargetVideo = it },
+            onSavePlaylistVideo = triggerSavePlaylist,
+            onSubscriptionChanged = { subsLoadedOnce = false },
+            onPatchSettings = onPatchSettings,
+            isCastConnected = remoteController.isConnected,
+            onOpenCast = {
+                if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
+            },
+            onCastToDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.castVideo(v) }
+            } else null,
+            onQueueOnDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.queueAdd(v) }
+            } else null
+        )
+    } else if (musicGalleryOpen) {
+        MusicGalleryScreen(
+            controller = playerController,
+            downloadManager = downloadManager,
+            tr = tr,
+            onBack = { musicGalleryOpen = false },
+            onPatchSettings = onPatchSettings
+        )
+    } else if (activePlaylistId != null) {
+        PlaylistScreen(
+            playlistId = activePlaylistId!!,
+            downloadManager = downloadManager,
+            tr = tr,
+            onBack = { activePlaylistId = null },
+            onPlayQueue = playQueue,
+            onPlayNext = { playerController.enqueueNext(it) },
+            onAddToQueue = { playerController.enqueueLast(it) },
+            onOpenChannel = openChannel,
+            onDownloadVideo = { downloadTargetVideo = it },
+            onSavePlaylistVideo = triggerSavePlaylist,
+            onShareVideo = { shareVideoLink(context, it.id, it.title) },
+            onBlockChannel = blockChannel,
+            onCastToDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.castVideo(v) }
+            } else null,
+            onQueueOnDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.queueAdd(v) }
+            } else null
+        )
+    } else if (activeChannelId != null) {
+        ChannelScreen(
+            channelId = activeChannelId!!,
+            downloadManager = downloadManager,
+            tr = tr,
+            onBack = { activeChannelId = null },
+            onPlayVideo = openVideo,
+            onDownloadVideo = { downloadTargetVideo = it },
+            onSavePlaylistVideo = triggerSavePlaylist,
+            onShareVideo = { shareVideoLink(context, it.id, it.title) },
+            onSubscriptionChanged = { subsLoadedOnce = false },
+            onOpenPlaylist = openPlaylist,
+            onPlayNext = { playerController.enqueueNext(it) },
+            onAddToQueue = { playerController.enqueueLast(it) },
+            onBlockChannel = blockChannel,
+            onCastToDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.castVideo(v) }
+            } else null,
+            onQueueOnDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.queueAdd(v) }
+            } else null
+        )
+    } else if (searchOpen) {
+        SearchScreen(
+            downloadManager = downloadManager,
+            tr = tr,
+            onBack = { searchOpen = false },
+            onPlayVideo = openVideo,
+            onOpenChannel = openChannel,
+            onDownloadVideo = { downloadTargetVideo = it },
+            onSavePlaylistVideo = triggerSavePlaylist,
+            onShareVideo = { shareVideoLink(context, it.id, it.title) },
+            onOpenPlaylist = openPlaylist,
+            onPlayNext = { playerController.enqueueNext(it) },
+            onAddToQueue = { playerController.enqueueLast(it) },
+            onBlockChannel = blockChannel,
+            onCastToDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.castVideo(v) }
+            } else null,
+            onQueueOnDesktop = if (remoteController.isConnected) {
+                { v -> remoteController.queueAdd(v) }
+            } else null
+        )
+    } else if (settingsOpen) {
+        SettingsScreen(
+            settings = settings,
+            languages = languages,
+            downloadManager = downloadManager,
+            appUpdater = appUpdater,
+            tr = tr,
+            onBack = { settingsOpen = false },
+            onPatchSettings = onPatchSettings,
+            onSettingsUpdated = onSettingsUpdated,
+            onSwitchLanguage = onSwitchLanguage
+        )
+    } else {
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                if (navIndex != 1) {
+                    Surface(color = MaterialTheme.colorScheme.surface) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .height(54.dp)
+                                .padding(start = 14.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            YouTubeBrandLogo(accentHex = settings.accent)
+                            Spacer(Modifier.weight(1f))
+                            if (settings.incognito) {
+                                IconButton(onClick = { onPatchSettings { put("incognito", false) } }) {
+                                    Icon(
+                                        Icons.Default.VisibilityOff,
+                                        contentDescription = tr("topbar.incognito"),
+                                        tint = YouTubeColors.Red
+                                    )
+                                }
+                            }
+                            if (activeDownloadCount > 0) {
+                                Box(modifier = Modifier.clickable { navIndex = 3 }.padding(horizontal = 6.dp)) {
+                                    Surface(
+                                        color = YouTubeColors.Red,
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = "↓$activeDownloadCount",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = {
+                                if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
+                            }) {
+                                Icon(
+                                    if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                                    contentDescription = tr("mobile.cast_remote"),
+                                    tint = if (remoteController.isConnected) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            IconButton(onClick = { searchOpen = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
+                            }
+                            Box {
+                                IconButton(onClick = { langMenuOpen = true }) {
+                                    Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
+                                }
+                                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                                    languages.forEach { lang ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(if (lang.code == settings.uiLanguage) "✓ ${lang.name}" else lang.name)
+                                            },
+                                            onClick = {
+                                                langMenuOpen = false
+                                                onSwitchLanguage(lang.code)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { settingsOpen = true }) {
+                                Icon(Icons.Default.Settings, contentDescription = tr("nav.settings"))
+                            }
+                        }
+                    }
+                }
+            },
+            bottomBar = {
+                Column(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surface)
+                        .navigationBarsPadding()
+                ) {
+                    val active = playerController.activeBundle
+                    val activeMusic = playerController.activeMusicTrack
+                    if (remoteController.isConnected) {
+                        val rDev = remoteController.connectedDevice
+                        val rState = remoteController.desktopState
+                        Surface(
+                            color = YouTubeColors.Red.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showRemoteControlSheet = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Computer, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = rState?.title?.takeIf { it.isNotBlank() }
+                                        ?: "${tr("mobile.cast_connected")} ${rDev?.name ?: "Desktop"}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { remoteController.togglePause() },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        if (rState?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Remote Play/Pause",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (active == null && activeMusic != null && navIndex != 1) {
+                        val frac = if (playerController.durationMs > 0L) {
+                            (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { musicGalleryOpen = true }
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(activeMusic.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text(activeMusic.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { playerController.togglePlayPause() }, modifier = Modifier.size(40.dp)) {
+                                        Icon(if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause")
+                                    }
+                                    IconButton(onClick = { playerController.stopAndClear() }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"))
+                                    }
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))) {
+                                    Box(modifier = Modifier.fillMaxWidth(frac).height(2.dp).background(MaterialTheme.colorScheme.primary))
+                                }
+                            }
+                        }
+                    }
+                    if (active != null && navIndex != 1) {
+                        val frac = if (playerController.durationMs > 0L) {
+                            (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onWatchOpenChange(true) }
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = active.video.thumbnail,
+                                        contentDescription = active.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 96.dp, height = 54.dp)
+                                            .background(Color.Black)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            active.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            active.channelName,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { playerController.togglePlayPause() }, modifier = Modifier.size(40.dp)) {
+                                        Icon(
+                                            if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause"
+                                        )
+                                    }
+                                    IconButton(onClick = { playerController.stopAndClear() }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"))
+                                    }
+                                    Spacer(Modifier.width(2.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(2.dp)
+                                            .background(YouTubeColors.Red)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .background(MaterialTheme.colorScheme.surface),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        YouTubeNavItem(
+                            selected = navIndex == 0,
+                            selectedIcon = Icons.Default.Home,
+                            unselectedIcon = Icons.Outlined.Home,
+                            label = tr("nav.home"),
+                            onClick = { navIndex = 0 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        YouTubeNavItem(
+                            selected = navIndex == 1,
+                            selectedIcon = Icons.Default.PlayCircle,
+                            unselectedIcon = Icons.Outlined.PlayCircle,
+                            label = tr("nav.shorts"),
+                            onClick = { navIndex = 1 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        YouTubeNavItem(
+                            selected = navIndex == 2,
+                            selectedIcon = Icons.Default.Subscriptions,
+                            unselectedIcon = Icons.Outlined.Subscriptions,
+                            label = tr("nav.subscriptions"),
+                            onClick = { navIndex = 2 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        YouTubeNavItem(
+                            selected = navIndex == 3,
+                            selectedIcon = Icons.Default.Download,
+                            unselectedIcon = Icons.Outlined.Download,
+                            label = tr("nav.downloads"),
+                            onClick = { navIndex = 3 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        YouTubeNavItem(
+                            selected = navIndex == 4,
+                            selectedIcon = Icons.Default.AccountCircle,
+                            unselectedIcon = Icons.Outlined.AccountCircle,
+                            label = tr("nav.you"),
+                            onClick = { navIndex = 4 },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                when (navIndex) {
+                    0 -> HomeScreen(
+                        categories = categories,
+                        selectedTab = homeSelectedTab,
+                        onSelectTab = { homeSelectedTab = it },
+                        cachedVideosByTab = homeVideosByTab,
+                        cachedContByTab = homeContByTab,
+                        onUpdateCache = { tab, vids, cont ->
+                            homeVideosByTab[tab] = vids
+                            homeContByTab[tab] = cont
+                        },
+                        downloadManager = downloadManager,
+                        tr = tr,
+                        onPlayVideo = openVideo,
+                        onOpenChannel = openChannel,
+                        onDownloadVideo = { downloadTargetVideo = it },
+                        onSavePlaylistVideo = triggerSavePlaylist,
+                        onShareVideo = { shareVideoLink(context, it.id, it.title) },
+                        onPlayNext = { playerController.enqueueNext(it) },
+                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onBlockChannel = blockChannel,
+                        onCastToDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.castVideo(v) }
+                        } else null,
+                        onQueueOnDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.queueAdd(v) }
+                        } else null
+                    )
+                    1 -> ShortsScreen(
+                        controller = playerController,
+                        tr = tr,
+                        onOpenFullPlayer = { openVideo(it) },
+                        onDownloadVideo = { downloadTargetVideo = it },
+                        onShareVideo = { shareVideoLink(context, it.id, it.title) },
+                        onOpenChannel = openChannel,
+                        onSubscriptionChanged = { subsLoadedOnce = false }
+                    )
+                    2 -> SubscriptionsScreen(
+                        subs = subsList,
+                        feed = subsFeed,
+                        loadedOnce = subsLoadedOnce,
+                        onUpdateSubsCache = { s, f ->
+                            subsList = s
+                            subsFeed = f
+                            subsLoadedOnce = true
+                        },
+                        downloadManager = downloadManager,
+                        tr = tr,
+                        onPlayVideo = openVideo,
+                        onOpenChannel = openChannel,
+                        onDownloadVideo = { downloadTargetVideo = it },
+                        onSavePlaylistVideo = triggerSavePlaylist,
+                        onShareVideo = { shareVideoLink(context, it.id, it.title) },
+                        onPlayNext = { playerController.enqueueNext(it) },
+                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onBlockChannel = blockChannel,
+                        onCastToDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.castVideo(v) }
+                        } else null,
+                        onQueueOnDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.queueAdd(v) }
+                        } else null
+                    )
+                    3 -> DownloadsScreen(
+                        downloadManager = downloadManager,
+                        tr = tr,
+                        onPlayOffline = { item ->
+                            playerController.playOffline(item)
+                            onWatchOpenChange(true)
+                        },
+                        onOpenMusicGallery = { musicGalleryOpen = true }
+                    )
+                    else -> LibraryScreen(
+                        incognito = settings.incognito,
+                        downloadManager = downloadManager,
+                        tr = tr,
+                        onPlayVideo = openVideo,
+                        onOpenChannel = openChannel,
+                        onDownloadVideo = { downloadTargetVideo = it },
+                        onSavePlaylistVideo = triggerSavePlaylist,
+                        onShareVideo = { shareVideoLink(context, it.id, it.title) },
+                        onOpenDownloadsTab = { navIndex = 3 },
+                        onOpenSettings = { settingsOpen = true },
+                        onToggleIncognito = { onPatchSettings { put("incognito", !settings.incognito) } },
+                        onPlayQueue = playQueue,
+                        onOpenPlaylist = openPlaylist,
+                        onPlayNext = { playerController.enqueueNext(it) },
+                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onBlockChannel = blockChannel,
+                        onCastToDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.castVideo(v) }
+                        } else null,
+                        onQueueOnDesktop = if (remoteController.isConnected) {
+                            { v -> remoteController.queueAdd(v) }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+
+    downloadTargetVideo?.let { vid ->
+        DownloadQualitySheet(
+            video = vid,
+            defaultQuality = settings.defaultQuality,
+            tr = tr,
+            onDismiss = { downloadTargetVideo = null },
+            onStartDownload = { quality, audioOnly ->
+                downloadManager.startDownload(vid, quality, audioOnly)
+            }
+        )
+    }
+
+    playlistTargetVideo?.let { vid ->
+        SaveToPlaylistSheet(
+            playlists = playlists,
+            tr = tr,
+            onDismiss = { playlistTargetVideo = null },
+            onSelectPlaylist = { pl ->
+                playlistTargetVideo = null
+                scope.launch { WeTubeRepository.addToPlaylist(pl.id, vid) }
+            },
+            onCreatePlaylist = { name ->
+                scope.launch {
+                    WeTubeRepository.createPlaylist(name)
+                    WeTubeRepository.getPlaylists().onSuccess { playlists = it }
+                }
+            }
+        )
+    }
+
+    val currentPhoneVideo = playerController.activeBundle?.video
+    val currentPhonePosSecs = playerController.positionMs / 1000.0
+    val castFromPhone: (VideoItem, Double) -> Unit = { v, secs ->
+        remoteController.castVideo(v, secs)
+        if (playerController.isPlaying) playerController.pause()
+    }
+
+    if (showCastConnectSheet) {
+        CastConnectSheet(
+            remoteController = remoteController,
+            currentPhoneVideo = currentPhoneVideo,
+            currentPhonePosSecs = currentPhonePosSecs,
+            tr = tr,
+            onCastPhoneVideo = castFromPhone,
+            onOpenRemoteControls = { showRemoteControlSheet = true },
+            onDismiss = { showCastConnectSheet = false }
+        )
+    }
+
+    if (showRemoteControlSheet) {
+        DesktopRemoteControlSheet(
+            remoteController = remoteController,
+            currentPhoneVideo = currentPhoneVideo,
+            currentPhonePosSecs = currentPhonePosSecs,
+            tr = tr,
+            onCastPhoneVideo = castFromPhone,
+            onDismiss = { showRemoteControlSheet = false }
+        )
+    }
+
+    if (appUpdater.showUpdateDialog) {
+        val updState = appUpdater.status
+        val release = when (updState) {
+            is AndroidUpdateStatus.Available -> updState.release
+            is AndroidUpdateStatus.Downloading -> updState.release
+            else -> null
+        }
+        val progress = (updState as? AndroidUpdateStatus.Downloading)?.progress
+        if (release != null) {
+            AlertDialog(
+                onDismissRequest = { if (progress == null) appUpdater.showUpdateDialog = false },
+                title = {
+                    Column {
+                        Text(tr("mobile.outdated"), fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        val abiTag = release.asset?.abiLabel ?: appUpdater.devicePrimaryAbi
+                        Text(
+                            "v${settings.version} -> ${release.tag} ($abiTag)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (release.notes.isNotBlank()) {
+                            Text(
+                                text = release.notes.take(1200),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (progress != null) {
+                            val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                            Text("Downloading APK ($pct%)…", style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator(
+                                progress = { progress.coerceIn(0f, 1f) },
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = progress == null,
+                        onClick = { appUpdater.downloadAndInstall(release) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(tr("mobile.update_now"))
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = progress == null,
+                            onClick = { appUpdater.skipVersion(release.tag) }
+                        ) {
+                            Text("Skip")
+                        }
+                        TextButton(
+                            enabled = progress == null,
+                            onClick = { appUpdater.showUpdateDialog = false }
+                        ) {
+                            Text(tr("common.cancel"))
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun YouTubeNavItem(
+    selected: Boolean,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .height(58.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = if (selected) selectedIcon else unselectedIcon,
+            contentDescription = label,
+            tint = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(23.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

@@ -1,0 +1,667 @@
+@file:kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package com.wfsproject.wetubestream.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.CaptionDto
+import com.wfsproject.wetubestream.core.LiveChatMessageDto
+import com.wfsproject.wetubestream.core.TranscriptCueDto
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.player.PlayerStats
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private fun fmtTimestamp(secs: Double): String {
+    val s = secs.toLong().coerceAtLeast(0L)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+@Composable
+fun QueueBottomSheet(
+    controller: PlayerController,
+    tr: (String) -> String,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "${tr("mobile.queue")} (${controller.queue.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (controller.queue.isNotEmpty()) {
+                    TextButton(onClick = { controller.clearQueue() }) {
+                        Text(tr("mobile.clear_queue"), color = YouTubeColors.Red)
+                    }
+                }
+            }
+            HorizontalDivider()
+            if (controller.queue.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        tr("mobile.queue_empty"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(380.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
+                    itemsIndexed(controller.queue) { idx, item ->
+                        val isCurrent = idx == controller.queueIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isCurrent) YouTubeColors.Red.copy(alpha = 0.12f) else Color.Transparent
+                                )
+                                .clickable {
+                                    controller.playQueueAt(idx)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = item.thumbnail,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 96.dp, height = 54.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    item.title,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCurrent) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    item.channelName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { controller.moveQueueItem(idx, idx - 1) },
+                                enabled = idx > 0,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { controller.moveQueueItem(idx, idx + 1) },
+                                enabled = idx < controller.queue.lastIndex,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { controller.removeFromQueue(idx) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SleepTimerSheet(
+    controller: PlayerController,
+    tr: (String) -> String,
+    onDismiss: () -> Unit
+) {
+    val activeLabel = controller.sleepTimerLabel
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.NightsStay, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    tr("mobile.sleep_timer"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                activeLabel?.let { lbl ->
+                    Text(lbl, color = YouTubeColors.Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+            SleepRow(
+                label = tr("common.off"),
+                selected = activeLabel == null
+            ) {
+                controller.cancelSleepTimer()
+                onDismiss()
+            }
+            listOf(10, 15, 20, 30, 45, 60).forEach { mins ->
+                val txt = tr("mobile.sleep_minutes").replace("{n}", mins.toString())
+                SleepRow(
+                    label = if (txt == "mobile.sleep_minutes" || !txt.contains(mins.toString())) "$mins min" else txt,
+                    selected = !controller.sleepEndOfVideo && controller.sleepRemainingSecs != null &&
+                        ((controller.sleepRemainingSecs ?: 0) + 59) / 60 == mins
+                ) {
+                    controller.setSleepTimerMinutes(mins)
+                    onDismiss()
+                }
+            }
+            SleepRow(
+                label = tr("mobile.sleep_end_of_video"),
+                selected = controller.sleepEndOfVideo
+            ) {
+                controller.setSleepTimerEndOfVideo()
+                onDismiss()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+fun AudioFxSheet(
+    controller: PlayerController,
+    tr: (String) -> String,
+    onPersistAudio: (preset: String, stable: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val presets = listOf(
+        "flat" to "Flat",
+        "bass" to "Bass Boost",
+        "voice" to "Voice",
+        "cinema" to "Cinema",
+        "night" to "Night"
+    )
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.GraphicEq, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    tr("mobile.audio_fx"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(tr("mobile.stable_volume"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Balances quiet and loud segments",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = controller.stableVolume,
+                    onCheckedChange = { enabled ->
+                        controller.applyAudioFx(controller.audioPreset, controller.audioBoostMb, enabled)
+                        onPersistAudio(controller.audioPreset, enabled)
+                    }
+                )
+            }
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(tr("mobile.audio_boost"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "+${controller.audioBoostMb / 100} dB",
+                        fontSize = 13.sp,
+                        color = YouTubeColors.Red,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = controller.audioBoostMb.toFloat(),
+                    onValueChange = { v ->
+                        controller.applyAudioFx(controller.audioPreset, v.roundToInt(), controller.stableVolume)
+                    },
+                    valueRange = 0f..1000f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = YouTubeColors.Red,
+                        activeTrackColor = YouTubeColors.Red
+                    )
+                )
+            }
+            Text(tr("mobile.eq_preset"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                presets.forEach { (key, label) ->
+                    val selected = controller.audioPreset == key
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            controller.applyAudioFx(key, controller.audioBoostMb, controller.stableVolume)
+                            onPersistAudio(key, controller.stableVolume)
+                        },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = YouTubeColors.Red,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TranscriptSheet(
+    captions: List<CaptionDto>,
+    currentPosSecs: Double,
+    tr: (String) -> String,
+    onSeek: (Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedTrackIdx by remember { mutableIntStateOf(0) }
+    var cues by remember { mutableStateOf<List<TranscriptCueDto>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+
+    val activeTrack = captions.getOrNull(selectedTrackIdx)
+
+    LaunchedEffect(activeTrack?.url) {
+        val url = activeTrack?.url ?: return@LaunchedEffect
+        loading = true
+        WeTubeRepository.getTranscript(url).onSuccess { cues = it }
+        loading = false
+    }
+
+    val filtered = remember(cues, search) {
+        val q = search.trim()
+        if (q.isEmpty()) cues else cues.filter { it.text.contains(q, ignoreCase = true) }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Subtitles, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    tr("mobile.transcript"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (captions.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    captions.take(6).forEachIndexed { idx, cap ->
+                        FilterChip(
+                            selected = idx == selectedTrackIdx,
+                            onClick = { selectedTrackIdx = idx },
+                            label = { Text(cap.name, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeColors.Red,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text(tr("mobile.search_transcript")) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            when {
+                captions.isEmpty() -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    Text(tr("mobile.no_transcript"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                loading -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = YouTubeColors.Red)
+                }
+                filtered.isEmpty() -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    Text(tr("mobile.no_transcript"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filtered) { cue ->
+                        val isNow = currentPosSecs >= cue.start && currentPosSecs <= cue.end + 0.5
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isNow) YouTubeColors.Red.copy(alpha = 0.14f) else Color.Transparent
+                                )
+                                .clickable { onSeek(cue.start) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                fmtTimestamp(cue.start),
+                                color = YouTubeColors.Red,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.width(56.dp)
+                            )
+                            Text(
+                                cue.text,
+                                fontSize = 13.sp,
+                                fontWeight = if (isNow) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveChatSheet(
+    liveChatToken: String,
+    tr: (String) -> String,
+    onDismiss: () -> Unit
+) {
+    var messages by remember(liveChatToken) { mutableStateOf<List<LiveChatMessageDto>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(liveChatToken) {
+        var token: String? = liveChatToken
+        while (!token.isNullOrBlank()) {
+            var nextWait = 4000L
+            WeTubeRepository.getLiveChat(token).fold(
+                onSuccess = { batch ->
+                    error = null
+                    if (batch.messages.isNotEmpty()) {
+                        val existing = messages.map { it.id }.toHashSet()
+                        val added = batch.messages.filter { it.id !in existing }
+                        messages = (messages + added).takeLast(180)
+                    }
+                    token = batch.next
+                    nextWait = batch.timeoutMs.coerceIn(2500L, 12000L)
+                },
+                onFailure = { e ->
+                    error = e.message
+                    token = null
+                }
+            )
+            delay(nextWait)
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("mobile.live_chat"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(color = YouTubeColors.Red, shape = RoundedCornerShape(4.dp)) {
+                    Text(
+                        tr("mobile.live"),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            HorizontalDivider()
+            if (messages.isEmpty() && error == null) {
+                Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = YouTubeColors.Red)
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().height(400.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(messages, key = { it.id.ifBlank { it.author + it.text } }) { m ->
+                        val bg = if (!m.paid.isNullOrBlank()) {
+                            YouTubeColors.Red.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(bg)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            ChannelAvatar(name = m.author, avatarUrl = m.authorPhoto, size = 24.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        m.author,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = when (m.role) {
+                                            "owner" -> YouTubeColors.Red
+                                            "moderator" -> Color(0xFF3EA6FF)
+                                            "member" -> Color(0xFF2BA640)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                    m.paid?.takeIf { it.isNotBlank() }?.let { amount ->
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(color = YouTubeColors.Red, shape = RoundedCornerShape(4.dp)) {
+                                            Text(
+                                                amount,
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(m.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatsForNerdsOverlay(
+    stats: PlayerStats,
+    tr: (String) -> String,
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit
+) {
+    Surface(
+        color = Color(0xCC0D0D10),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.padding(8.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    tr("mobile.stats_for_nerds"),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(12.dp))
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = tr("common.cancel"),
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp).clickable(onClick = onClose)
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            val lines = listOf(
+                "Video ID: ${stats.videoId}",
+                "Source: ${stats.streamSource}",
+                "Res: ${stats.resolution} @ ${stats.fps} (${if (stats.isAbrAuto) "ABR" else "Fixed"})",
+                "Video: ${stats.videoCodec}",
+                "Audio: ${stats.audioCodec}",
+                "Bitrate: ${stats.bitrateKbps} kbps | Speed: ${stats.speed}x",
+                "Buffer: ${"%.1f".format(stats.bufferSecs)}s"
+            )
+            lines.forEach { line ->
+                Text(
+                    line,
+                    color = Color(0xFFE0E0E0),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
