@@ -1,0 +1,2054 @@
+package com.wfsproject.wetubestream.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.media.AudioManager
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.CommentDto
+import com.wfsproject.wetubestream.core.SponsorSegmentDto
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.VideoNoteDto
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.ui.components.AudioFxSheet
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.LiveChatSheet
+import com.wfsproject.wetubestream.ui.components.QueueBottomSheet
+import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
+import com.wfsproject.wetubestream.ui.components.StatsForNerdsOverlay
+import com.wfsproject.wetubestream.ui.components.TranscriptSheet
+import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
+import com.wfsproject.wetubestream.ui.components.formatCompactCount
+import com.wfsproject.wetubestream.ui.components.shareVideoLink
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
+
+private fun fmtSecs(s: Long): String {
+    val safe = s.coerceAtLeast(0L)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val sec = safe % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+private fun sponsorColor(cat: String): Color = when (cat) {
+    "sponsor" -> Color(0xFF00D400)
+    "selfpromo" -> Color(0xFFFFFF00)
+    "interaction" -> Color(0xFFCC00FF)
+    "intro", "outro" -> Color(0xFF00FFFF)
+    "preview" -> Color(0xFF008FD6)
+    "music_offtopic" -> Color(0xFFFF9900)
+    else -> Color(0xFFFF5252)
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
+@Composable
+fun WatchScreen(
+    controller: PlayerController,
+    downloadManager: DownloadManager,
+    isInPip: Boolean,
+    isFullscreen: Boolean,
+    tr: (String) -> String,
+    onBack: () -> Unit,
+    onEnterPip: () -> Unit,
+    onSetFullscreen: (Boolean) -> Unit,
+    onPlayVideo: (VideoItem) -> Unit,
+    onOpenChannel: (String) -> Unit,
+    onDownloadVideo: (VideoItem) -> Unit,
+    onSavePlaylistVideo: (VideoItem) -> Unit,
+    onSubscriptionChanged: () -> Unit,
+    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {},
+    isCastConnected: Boolean = false,
+    onOpenCast: (() -> Unit)? = null,
+    onCastToDesktop: ((VideoItem) -> Unit)? = null,
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val bundle = controller.activeBundle
+    var subscribed by remember(bundle?.channelId) { mutableStateOf(bundle?.isSubscribed ?: false) }
+    var notes by remember(bundle?.video?.id) { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var screenLocked by remember { mutableStateOf(false) }
+    var unlockHintVisible by remember { mutableStateOf(false) }
+    var seekFlashText by remember { mutableStateOf<String?>(null) }
+    var seekFlashDirection by remember { mutableIntStateOf(0) }
+    var hudLabel by remember { mutableStateOf<String?>(null) }
+    var zoomNotice by remember { mutableStateOf<String?>(null) }
+
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showCaptionsDialog by remember { mutableStateOf(false) }
+    var showDescriptionSheet by remember { mutableStateOf(false) }
+    var showCommentsSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showSleepSheet by remember { mutableStateOf(false) }
+    var showAudioFxSheet by remember { mutableStateOf(false) }
+    var showTranscriptSheet by remember { mutableStateOf(false) }
+    var showLiveChatSheet by remember { mutableStateOf(false) }
+    var showStatsOverlay by remember { mutableStateOf(false) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf("") }
+
+    var comments by remember(bundle?.video?.id) { mutableStateOf<List<CommentDto>>(emptyList()) }
+    var commentsCont by remember(bundle?.video?.id) { mutableStateOf<String?>(bundle?.commentsToken) }
+    var commentsSortTopToken by remember(bundle?.video?.id) { mutableStateOf<String?>(bundle?.commentsSortTop) }
+    var commentsSortNewToken by remember(bundle?.video?.id) { mutableStateOf<String?>(bundle?.commentsSortNew) }
+    var commentsSortIsNewest by remember(bundle?.video?.id) { mutableStateOf(false) }
+    var commentsLoading by remember { mutableStateOf(false) }
+    var commentsLoadedOnce by remember(bundle?.video?.id) { mutableStateOf(false) }
+    var repliesByComment by remember(bundle?.video?.id) { mutableStateOf<Map<String, List<CommentDto>>>(emptyMap()) }
+    var loadingRepliesId by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bundle?.video?.id) {
+        val vid = bundle?.video?.id ?: return@LaunchedEffect
+        WeTubeRepository.getNotes(vid).onSuccess { notes = it }
+    }
+
+    LaunchedEffect(controlsVisible, controller.isPlaying, isScrubbing) {
+        if (controlsVisible && controller.isPlaying && !isScrubbing) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(seekFlashText) {
+        if (seekFlashText != null) {
+            delay(650)
+            seekFlashText = null
+            seekFlashDirection = 0
+        }
+    }
+
+    LaunchedEffect(zoomNotice) {
+        if (zoomNotice != null) {
+            delay(1100)
+            zoomNotice = null
+        }
+    }
+
+    LaunchedEffect(unlockHintVisible) {
+        if (unlockHintVisible) {
+            delay(2500)
+            unlockHintVisible = false
+        }
+    }
+
+    val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            val win = (context as? Activity)?.window
+            if (win != null) {
+                val lp = win.attributes
+                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = lp
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = screenLocked) {
+        unlockHintVisible = true
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            controller.endBoost2x()
+            val win = (context as? Activity)?.window
+            if (win != null) {
+                val lp = win.attributes
+                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = lp
+                }
+            }
+            if (currentIsFullscreen) {
+                onSetFullscreen(false)
+            }
+        }
+    }
+
+    fun loadCommentsToken(tok: String) {
+        commentsLoading = true
+        scope.launch {
+            WeTubeRepository.getComments(tok).onSuccess { page ->
+                comments = page.comments
+                commentsCont = page.continuation
+                if (!page.sortTopToken.isNullOrBlank()) commentsSortTopToken = page.sortTopToken
+                if (!page.sortNewToken.isNullOrBlank()) commentsSortNewToken = page.sortNewToken
+                commentsLoadedOnce = true
+            }
+            commentsLoading = false
+        }
+    }
+
+    fun openComments() {
+        showCommentsSheet = true
+        if (!commentsLoadedOnce && !bundle?.commentsToken.isNullOrBlank()) {
+            loadCommentsToken(bundle!!.commentsToken!!)
+        }
+    }
+
+    if (isInPip) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            if (controller.playerReady) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                            player = controller.exoPlayer
+                        }
+                    },
+                    update = { pv -> pv.player = controller.exoPlayer },
+                    onRelease = { pv -> pv.player = null },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        return
+    }
+
+    val totalMs = controller.durationMs.coerceAtLeast(1L)
+    val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val bufferedFraction = (controller.bufferedPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val swipeThresholdPx = with(density) { 80.dp.toPx() }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            val playerFrameWrapper = if (isFullscreen) {
+                Modifier.fillMaxSize().background(Color.Black)
+            } else {
+                Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().aspectRatio(16f / 9f)
+            }
+
+            Box(modifier = playerFrameWrapper) {
+                if (controller.playerReady) {
+                    val resizeModeTarget = if (controller.zoomToFill && isFullscreen) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                keepScreenOn = true
+                                setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                                resizeMode = resizeModeTarget
+                                player = controller.exoPlayer
+                            }
+                        },
+                        update = { pv ->
+                            if (pv.player !== controller.exoPlayer) {
+                                pv.player = controller.exoPlayer
+                            }
+                            if (pv.resizeMode != resizeModeTarget) {
+                                pv.resizeMode = resizeModeTarget
+                            }
+                        },
+                        onRelease = { pv -> pv.player = null },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                val showArtwork = bundle != null &&
+                    bundle.video.thumbnail.isNotBlank() &&
+                    (controller.audioOnly || !controller.hasRenderedFirstFrame)
+                if (showArtwork) {
+                    AsyncImage(
+                        model = bundle!!.video.thumbnail,
+                        contentDescription = bundle.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (controller.audioOnly) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x88000000))
+                        )
+                        Surface(
+                            color = Color(0xCC000000),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(tr("player.audio_only"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Release 2x boost cleanly when all pointers lift
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (ev.changes.all { !it.pressed } && controller.isBoost2x) {
+                                        controller.endBoost2x()
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(isFullscreen, screenLocked) {
+                            if (isFullscreen && !screenLocked) {
+                                awaitEachGesture {
+                                    var zoomAccum = 1f
+                                    do {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            val z = ev.calculateZoom()
+                                            zoomAccum *= z
+                                            if (zoomAccum > 1.08f && !controller.zoomToFill) {
+                                                controller.updateZoomToFill(true)
+                                                zoomNotice = tr("mobile.zoom_fill")
+                                            } else if (zoomAccum < 0.92f && controller.zoomToFill) {
+                                                controller.updateZoomToFill(false)
+                                                zoomNotice = tr("mobile.zoom_fit")
+                                            }
+                                            ev.changes.forEach { it.consume() }
+                                        }
+                                    } while (ev.changes.any { it.pressed })
+                                }
+                            }
+                        }
+                        .pointerInput(isFullscreen, screenLocked) {
+                            if (screenLocked) return@pointerInput
+                            var accumY = 0f
+                            var startX = 0f
+                            var dragMode = 0 // 0=portrait-swipe, 1=brightness, 2=volume
+                            var volAccum = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { startOffset ->
+                                    accumY = 0f
+                                    startX = startOffset.x
+                                    volAccum = 0f
+                                    dragMode = if (isFullscreen) {
+                                        if (startX < size.width * 0.5f) 1 else 2
+                                    } else {
+                                        0
+                                    }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (!isFullscreen) {
+                                        accumY += dragAmount
+                                        return@detectVerticalDragGestures
+                                    }
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val deltaFrac = -dragAmount / h
+                                    if (dragMode == 1 && activity != null) {
+                                        val lp = activity.window.attributes
+                                        val cur = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
+                                        val next = (cur + deltaFrac * 1.4f).coerceIn(0.05f, 1.0f)
+                                        lp.screenBrightness = next
+                                        activity.window.attributes = lp
+                                        hudLabel = "${tr("mobile.brightness")} ${(next * 100).roundToInt()}%"
+                                    } else if (dragMode == 2 && audioManager != null) {
+                                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                        volAccum += deltaFrac * maxVol * 1.5f
+                                        if (kotlin.math.abs(volAccum) >= 1f) {
+                                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            val step = volAccum.toInt()
+                                            volAccum -= step
+                                            val nextVol = (curVol + step).coerceIn(0, maxVol)
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                            hudLabel = "${tr("mobile.volume")} ${((nextVol.toFloat() / maxVol) * 100f).roundToInt()}%"
+                                        } else {
+                                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            hudLabel = "${tr("mobile.volume")} ${((curVol.toFloat() / maxVol) * 100f).roundToInt()}%"
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    hudLabel = null
+                                    if (!isFullscreen) {
+                                        if (accumY > swipeThresholdPx) {
+                                            onBack()
+                                        } else if (accumY < -swipeThresholdPx) {
+                                            onSetFullscreen(true)
+                                        }
+                                    }
+                                    accumY = 0f
+                                },
+                                onDragCancel = {
+                                    hudLabel = null
+                                    accumY = 0f
+                                }
+                            )
+                        }
+                        .pointerInput(screenLocked) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (screenLocked) {
+                                        unlockHintVisible = !unlockHintVisible
+                                    } else {
+                                        controlsVisible = !controlsVisible
+                                    }
+                                },
+                                onDoubleTap = { offset ->
+                                    if (screenLocked) return@detectTapGestures
+                                    val width = size.width.toFloat().coerceAtLeast(1f)
+                                    if (offset.x < width * 0.45f) {
+                                        controller.seekByMs(-10_000L)
+                                        seekFlashDirection = -1
+                                        seekFlashText = "-10s"
+                                    } else {
+                                        controller.seekByMs(10_000L)
+                                        seekFlashDirection = 1
+                                        seekFlashText = "+10s"
+                                    }
+                                },
+                                onLongPress = {
+                                    if (!screenLocked && !controller.loading && controller.error == null) {
+                                        controller.startBoost2x()
+                                    }
+                                }
+                            )
+                        }
+                )
+
+                if (screenLocked && unlockHintVisible) {
+                    Surface(
+                        color = Color(0xCC000000),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 24.dp)
+                            .clickable {
+                                screenLocked = false
+                                unlockHintVisible = false
+                                controlsVisible = true
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Default.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("mobile.tap_to_unlock"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (controller.isBoost2x) {
+                    Surface(
+                        color = Color(0xCC000000),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("2x", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                hudLabel?.let { hud ->
+                    Surface(
+                        color = Color(0xCC000000),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                if (hud.startsWith(tr("mobile.brightness"))) Icons.Default.BrightnessHigh else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(hud, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                zoomNotice?.let { zn ->
+                    Surface(
+                        color = Color(0xCC000000),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 44.dp)
+                    ) {
+                        Text(
+                            zn,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                if (showStatsOverlay) {
+                    StatsForNerdsOverlay(
+                        stats = controller.snapshotStats(),
+                        tr = tr,
+                        modifier = Modifier.align(Alignment.TopStart).padding(top = 42.dp, start = 4.dp),
+                        onClose = { showStatsOverlay = false }
+                    )
+                }
+
+                val jumpTarget = if (!screenLocked) controller.jumpAheadTargetSecs() else null
+                if (jumpTarget != null && controller.error == null && !controller.loading) {
+                    Surface(
+                        color = Color(0xDD141418),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = if (controlsVisible) 66.dp else 18.dp)
+                            .clickable { controller.seekToMs((jumpTarget * 1000.0).toLong()) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(tr("mobile.jump_ahead"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                seekFlashText?.let { txt ->
+                    Surface(
+                        color = Color(0xAA000000),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(if (seekFlashDirection < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                            .padding(horizontal = 32.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                        ) {
+                            Icon(
+                                if (seekFlashDirection < 0) Icons.Default.Replay10 else Icons.Default.Forward10,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(txt, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (controller.loading || controller.isBuffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = YouTubeColors.Red
+                    )
+                }
+
+                // Always-visible razor-thin 2dp progress hairline at bottom when controls are hidden (portrait)
+                if (!controlsVisible && !isFullscreen && controller.error == null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(Color(0x44FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(playedFraction)
+                                .height(2.dp)
+                                .background(YouTubeColors.Red)
+                        )
+                    }
+                }
+
+                // Official YouTube overlay with smooth fade
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = (controlsVisible && !screenLocked) || controller.error != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0x99000000), Color(0x33000000), Color(0xAA000000))
+                                )
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = {
+                                if (isFullscreen) onSetFullscreen(false) else onBack()
+                            }) {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize", tint = Color.White)
+                            }
+                            if (isFullscreen && bundle != null) {
+                                Text(
+                                    text = bundle.title,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (bundle != null && bundle.captions.isNotEmpty()) {
+                                IconButton(onClick = { showCaptionsDialog = true }) {
+                                    Icon(
+                                        Icons.Default.ClosedCaption,
+                                        contentDescription = tr("player.captions"),
+                                        tint = if (controller.activeCaptionLang != null) YouTubeColors.Red else Color.White
+                                    )
+                                }
+                            }
+                            if (onOpenCast != null) {
+                                IconButton(onClick = onOpenCast) {
+                                    Icon(
+                                        if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                                        contentDescription = tr("mobile.cast_remote"),
+                                        tint = if (isCastConnected) YouTubeColors.Red else Color.White
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { controller.toggleRepeat() }) {
+                                Icon(
+                                    Icons.Default.RepeatOne,
+                                    contentDescription = "Loop",
+                                    tint = if (controller.repeatOne) YouTubeColors.Red else Color.White
+                                )
+                            }
+                            IconButton(onClick = { showSettingsSheet = true }) {
+                                Icon(Icons.Default.Settings, contentDescription = tr("nav.settings"), tint = Color.White)
+                            }
+                        }
+
+                        if (controller.error == null && !controller.loading) {
+                            val hasNextTrack = controller.queueIndex in 0 until controller.queue.lastIndex ||
+                                !bundle?.related.isNullOrEmpty()
+                            Row(
+                                modifier = Modifier.align(Alignment.Center),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(28.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { controller.playPrevious() },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(30.dp))
+                                }
+                                Surface(
+                                    color = Color(0x77000000),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(56.dp).clickable { controller.togglePlayPause() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { controller.playNext() },
+                                    enabled = hasNextTrack,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        contentDescription = "Next",
+                                        tint = if (hasNextTrack) Color.White else Color(0x66FFFFFF),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom controls + authentic YouTube thin scrubber
+                        var dragFrac by remember(totalMs) { mutableFloatStateOf(-1f) }
+                        val shownFrac = if (dragFrac >= 0f) dragFrac else playedFraction
+                        val shownPosMs = (shownFrac * totalMs).toLong()
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(
+                                    start = if (isFullscreen) 16.dp else 10.dp,
+                                    end = if (isFullscreen) 16.dp else 10.dp,
+                                    bottom = if (isFullscreen) 10.dp else 2.dp
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (bundle?.isLive == true) {
+                                    Surface(
+                                        color = YouTubeColors.LiveRed,
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier
+                                            .padding(start = 2.dp)
+                                            .clickable { controller.seekToLive() }
+                                    ) {
+                                        Text(
+                                            "● ${tr("mobile.live").uppercase()}",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "${fmtSecs(shownPosMs / 1000L)} / ${fmtSecs(totalMs / 1000L)}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(start = 2.dp)
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (!isFullscreen) {
+                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onSetFullscreen(!isFullscreen) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                        contentDescription = "Fullscreen",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            YouTubeSeekBar(
+                                playedFraction = shownFrac,
+                                bufferedFraction = bufferedFraction,
+                                durationSecs = totalMs / 1000.0,
+                                segments = bundle?.sponsorSegments.orEmpty(),
+                                onScrubStart = { isScrubbing = true },
+                                onScrubChange = { frac -> dragFrac = frac },
+                                onScrubEnd = { frac ->
+                                    isScrubbing = false
+                                    dragFrac = -1f
+                                    controller.seekToMs((frac * totalMs).toLong())
+                                }
+                            )
+                        }
+                    }
+                }
+
+                controller.lastSkippedNotice?.let { skippedCat ->
+                    Surface(
+                        color = Color(0xDD141418),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 48.dp, end = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Skipped $skippedCat", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Unskip",
+                                color = YouTubeColors.Red,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { controller.unskipLastSegment() }
+                            )
+                        }
+                    }
+                }
+
+                controller.error?.let { err ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xD9000000))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(err, color = Color.White, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { controller.retryCurrent() },
+                                colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("common.retry"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isFullscreen) {
+                return@Column
+            }
+
+            if (controller.ambientMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            }
+
+            if (bundle == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (controller.loading) CircularProgressIndicator(color = YouTubeColors.Red)
+                }
+                return@Column
+            }
+
+            val activeDownload = downloadManager.findActiveForVideo(bundle.video.id)
+            val completedDownload = downloadManager.findCompletedForVideo(bundle.video.id)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                contentPadding = PaddingValues(bottom = 28.dp)
+            ) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showDescriptionSheet = true }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = bundle.title,
+                            fontSize = 18.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val meta = listOfNotNull(
+                            bundle.viewsText.takeIf { it.isNotBlank() },
+                            bundle.dateText.takeIf { it.isNotBlank() },
+                            if (bundle.dearrowApplied) "DeArrow" else null,
+                            if (controller.isOfflineMode) tr("mobile.offline_ready") else null,
+                            tr("common.more")
+                        ).joinToString(" • ")
+                        Text(
+                            text = meta,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = bundle.channelId.isNotBlank()) {
+                                if (bundle.channelId.isNotBlank()) {
+                                    onOpenChannel(bundle.channelId)
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChannelAvatar(
+                            name = bundle.channelName,
+                            avatarUrl = bundle.channelAvatar,
+                            size = 38.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = bundle.channelName,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            bundle.subscribersText?.let {
+                                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (!controller.isOfflineMode && bundle.channelId.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.toggleSubscribe(bundle.channelId, bundle.channelName, bundle.channelAvatar)
+                                            .onSuccess {
+                                                subscribed = it.subscribed
+                                                onSubscriptionChanged()
+                                            }
+                                    }
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                colors = if (subscribed) {
+                                    ButtonDefaults.filledTonalButtonColors()
+                                } else {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.onBackground,
+                                        contentColor = MaterialTheme.colorScheme.background
+                                    )
+                                }
+                            ) {
+                                Text(tr(if (subscribed) "chan.subscribed" else "chan.subscribe"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        item {
+                            val likes = bundle.likesCount?.let { formatCompactCount(it) }
+                                ?: bundle.likesText?.takeIf { it.isNotBlank() }
+                                ?: "Like"
+                            val liked = bundle.userRating == 1
+                            val disliked = bundle.userRating == -1
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { controller.updateUserRating(if (liked) 0 else 1) }
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ThumbUp,
+                                            contentDescription = "Like",
+                                            tint = if (liked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            likes,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (liked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
+                                    Text("  |  ", color = MaterialTheme.colorScheme.outline)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { controller.updateUserRating(if (disliked) 0 else -1) }
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ThumbDown,
+                                            contentDescription = "Dislike",
+                                            tint = if (disliked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        bundle.dislikes?.let { d ->
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                formatCompactCount(d),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (disliked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!bundle.liveChatToken.isNullOrBlank()) {
+                            item {
+                                ActionPill(
+                                    icon = Icons.AutoMirrored.Filled.Comment,
+                                    label = tr("mobile.live_chat"),
+                                    onClick = { showLiveChatSheet = true }
+                                )
+                            }
+                        }
+                        if (controller.queue.isNotEmpty()) {
+                            item {
+                                ActionPill(
+                                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                    label = "${tr("mobile.queue")} (${controller.queue.size})",
+                                    onClick = { showQueueSheet = true }
+                                )
+                            }
+                        }
+                        if (bundle.captions.isNotEmpty()) {
+                            item {
+                                ActionPill(
+                                    icon = Icons.Default.Subtitles,
+                                    label = tr("mobile.transcript"),
+                                    onClick = { showTranscriptSheet = true }
+                                )
+                            }
+                        }
+                        item {
+                            ActionPill(
+                                icon = Icons.Default.Share,
+                                label = tr("watch.share"),
+                                onClick = { shareVideoLink(context, bundle.video.id, bundle.title) }
+                            )
+                        }
+                        if (!controller.isOfflineMode) {
+                            item {
+                                val dlLabel = when {
+                                    activeDownload != null -> "${(activeDownload.progress * 100).toInt()}%"
+                                    completedDownload != null -> tr("mobile.downloaded")
+                                    else -> tr("cards.download")
+                                }
+                                val dlIcon = if (completedDownload != null) Icons.Default.DownloadDone else Icons.Default.Download
+                                ActionPill(
+                                    icon = dlIcon,
+                                    label = dlLabel,
+                                    highlighted = completedDownload != null || activeDownload != null,
+                                    onClick = {
+                                        if (activeDownload == null) {
+                                            onDownloadVideo(bundle.video)
+                                        }
+                                    }
+                                )
+                            }
+                            item {
+                                ActionPill(
+                                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                    label = tr("watch.save"),
+                                    onClick = { onSavePlaylistVideo(bundle.video) }
+                                )
+                            }
+                        }
+                        item {
+                            ActionPill(
+                                icon = Icons.Default.Headphones,
+                                label = tr("player.audio_only"),
+                                highlighted = controller.audioOnly,
+                                onClick = { controller.toggleAudioOnly() }
+                            )
+                        }
+                        item {
+                            ActionPill(
+                                icon = Icons.Default.BookmarkAdd,
+                                label = tr("watch.notes"),
+                                onClick = { showNoteDialog = true }
+                            )
+                        }
+                    }
+                }
+
+                if (!bundle.commentsToken.isNullOrBlank()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { openComments() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Comment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = tr("shorts.comments"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                bundle.commentCountText?.takeIf { it.isNotBlank() }?.let { cnt ->
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(cnt, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(tr("mobile.tap_to_view"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                if (bundle.chapters.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            tr("watch.chapters"),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            items(bundle.chapters.take(20)) { ch ->
+                                OutlinedButton(
+                                    onClick = { controller.seekToMs((ch.startSecs * 1000.0).toLong()) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("${fmtSecs(ch.startSecs.toLong())} • ${ch.title}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (notes.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${tr("watch.notes")} (${notes.size})",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                    }
+                    items(notes, key = { it.id }) { n ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clickable { controller.seekToMs((n.timestampSecs * 1000.0).toLong()) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    fmtSecs(n.timestampSecs.toLong()),
+                                    color = YouTubeColors.Red,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(n.note, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.deleteNote(n.id)
+                                        WeTubeRepository.getNotes(bundle.video.id).onSuccess { notes = it }
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (bundle.related.isNotEmpty()) {
+                    item {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                    items(bundle.related, key = { it.id }) { rel ->
+                        YouTubeVideoCard(
+                            video = rel,
+                            tr = tr,
+                            isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
+                            onClick = { onPlayVideo(rel) },
+                            onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                { onOpenChannel(cid) }
+                            },
+                            onDownloadClick = { onDownloadVideo(rel) },
+                            onSavePlaylistClick = { onSavePlaylistVideo(rel) },
+                            onShareClick = { shareVideoLink(context, rel.id, rel.title) },
+                            onCastToDesktop = onCastToDesktop,
+                            onQueueOnDesktop = onQueueOnDesktop
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSettingsSheet && bundle != null) {
+        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                val qualitySummary = when {
+                    controller.audioOnly -> tr("player.audio_only")
+                    controller.currentQuality == 0 && controller.activeVideoHeight > 0 ->
+                        "${tr("player.quality_auto")} (${controller.activeVideoHeight}p)"
+                    controller.currentQuality == 0 -> tr("player.quality_auto")
+                    else -> "${controller.currentQuality}p"
+                }
+                SettingSheetItem(Icons.Default.Tune, tr("player.quality"), qualitySummary) {
+                    showSettingsSheet = false
+                    showQualityDialog = true
+                }
+                SettingSheetItem(Icons.Default.Speed, tr("player.speed"), "${controller.speed}x") {
+                    showSettingsSheet = false
+                    showSpeedDialog = true
+                }
+                if (bundle.captions.isNotEmpty()) {
+                    SettingSheetItem(
+                        Icons.Default.ClosedCaption,
+                        tr("player.captions"),
+                        controller.activeCaptionLang ?: tr("common.off")
+                    ) {
+                        showSettingsSheet = false
+                        showCaptionsDialog = true
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Text(tr("player.audio_only"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = controller.audioOnly, onCheckedChange = { controller.toggleAudioOnly() })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Text(tr("mobile.autoplay_next"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = controller.autoplayNext, onCheckedChange = { controller.toggleAutoplay() })
+                }
+                SettingSheetItem(
+                    Icons.AutoMirrored.Filled.QueueMusic,
+                    tr("mobile.queue"),
+                    "${controller.queue.size}"
+                ) {
+                    showSettingsSheet = false
+                    showQueueSheet = true
+                }
+                SettingSheetItem(
+                    Icons.Default.NightsStay,
+                    tr("mobile.sleep_timer"),
+                    controller.sleepTimerLabel ?: tr("common.off")
+                ) {
+                    showSettingsSheet = false
+                    showSleepSheet = true
+                }
+                SettingSheetItem(
+                    Icons.Default.GraphicEq,
+                    tr("mobile.audio_fx"),
+                    controller.audioPreset.replaceFirstChar { it.uppercaseChar() }
+                ) {
+                    showSettingsSheet = false
+                    showAudioFxSheet = true
+                }
+                if (bundle.captions.isNotEmpty()) {
+                    SettingSheetItem(
+                        Icons.Default.Subtitles,
+                        tr("mobile.transcript"),
+                        "${bundle.captions.size}"
+                    ) {
+                        showSettingsSheet = false
+                        showTranscriptSheet = true
+                    }
+                }
+                SettingSheetItem(
+                    Icons.Default.Lock,
+                    tr("mobile.lock_screen"),
+                    if (screenLocked) "ON" else tr("common.off")
+                ) {
+                    showSettingsSheet = false
+                    screenLocked = true
+                    unlockHintVisible = true
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Text(tr("mobile.ambient_mode"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = controller.ambientMode,
+                        onCheckedChange = { on ->
+                            onPatchSettings { put("ambient_mode", on) }
+                        }
+                    )
+                }
+                SettingSheetItem(
+                    Icons.Default.Info,
+                    tr("mobile.stats_for_nerds"),
+                    if (showStatsOverlay) "ON" else tr("common.off")
+                ) {
+                    showSettingsSheet = false
+                    showStatsOverlay = !showStatsOverlay
+                }
+            }
+        }
+    }
+
+    if (showDescriptionSheet && bundle != null) {
+        ModalBottomSheet(onDismissRequest = { showDescriptionSheet = false }) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Text(bundle.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${bundle.channelName} • ${bundle.viewsText} • ${bundle.dateText}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
+                }
+                if (bundle.chapters.isNotEmpty()) {
+                    item {
+                        Text(tr("watch.chapters"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            bundle.chapters.forEach { ch ->
+                                OutlinedButton(onClick = {
+                                    showDescriptionSheet = false
+                                    controller.seekToMs((ch.startSecs * 1000.0).toLong())
+                                }) {
+                                    Text("${fmtSecs(ch.startSecs.toLong())} ${ch.title}")
+                                }
+                            }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
+                    }
+                }
+                item {
+                    Text(
+                        bundle.description.ifBlank { "-" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCommentsSheet) {
+        ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(tr("shorts.comments"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    bundle?.commentCountText?.takeIf { it.isNotBlank() }?.let { cnt ->
+                        Spacer(Modifier.width(8.dp))
+                        Text(cnt, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val topTok = commentsSortTopToken ?: bundle?.commentsSortTop
+                    val newTok = commentsSortNewToken ?: bundle?.commentsSortNew
+                    if (!topTok.isNullOrBlank()) {
+                        FilterChip(
+                            selected = !commentsSortIsNewest,
+                            onClick = {
+                                if (commentsSortIsNewest) {
+                                    commentsSortIsNewest = false
+                                    loadCommentsToken(topTok)
+                                }
+                            },
+                            label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeColors.Red,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (!newTok.isNullOrBlank()) {
+                        FilterChip(
+                            selected = commentsSortIsNewest,
+                            onClick = {
+                                if (!commentsSortIsNewest) {
+                                    commentsSortIsNewest = true
+                                    loadCommentsToken(newTok)
+                                }
+                            },
+                            label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeColors.Red,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+                HorizontalDivider()
+                if (commentsLoading && comments.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = YouTubeColors.Red)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(420.dp),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(comments) { c ->
+                            Column {
+                                Row(verticalAlignment = Alignment.Top) {
+                                    ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 30.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "${c.author} • ${c.published}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(c.text, fontSize = 13.sp, lineHeight = 18.sp)
+                                        if (c.likes.isNotBlank() || c.replyCount.isNotBlank() || !c.repliesToken.isNullOrBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                if (c.likes.isNotBlank()) {
+                                                    Text(
+                                                        "👍 ${c.likes}",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                val repTok = c.repliesToken
+                                                if (!repTok.isNullOrBlank()) {
+                                                    val repLabel = if (c.replyCount.isNotBlank()) {
+                                                        "${c.replyCount} ${tr("mobile.replies")}"
+                                                    } else {
+                                                        tr("mobile.replies")
+                                                    }
+                                                    Text(
+                                                        text = if (loadingRepliesId == c.id) "..." else repLabel,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = YouTubeColors.Red,
+                                                        modifier = Modifier.clickable {
+                                                            if (repliesByComment.containsKey(c.id)) {
+                                                                repliesByComment = repliesByComment - c.id
+                                                            } else if (loadingRepliesId == null) {
+                                                                loadingRepliesId = c.id
+                                                                scope.launch {
+                                                                    WeTubeRepository.getComments(repTok).onSuccess { rp ->
+                                                                        repliesByComment = repliesByComment + (c.id to rp.comments)
+                                                                    }
+                                                                    loadingRepliesId = null
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                } else if (c.replyCount.isNotBlank()) {
+                                                    Text(
+                                                        c.replyCount,
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                repliesByComment[c.id]?.let { reps ->
+                                    Column(
+                                        modifier = Modifier.padding(start = 40.dp, top = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        reps.forEach { r ->
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                ChannelAvatar(name = r.author, avatarUrl = r.authorAvatar, size = 22.dp)
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "${r.author} • ${r.published}",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = if (r.isCreator) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                    Text(r.text, fontSize = 12.sp, lineHeight = 16.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val nextTok = commentsCont
+                        if (!nextTok.isNullOrBlank()) {
+                            item {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    OutlinedButton(onClick = {
+                                        if (!commentsLoading) {
+                                            commentsLoading = true
+                                            scope.launch {
+                                                WeTubeRepository.getComments(nextTok).onSuccess { p ->
+                                                    comments = comments + p.comments
+                                                    commentsCont = p.continuation
+                                                }
+                                                commentsLoading = false
+                                            }
+                                        }
+                                    }) {
+                                        Text(tr("common.load_more"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQualityDialog && bundle != null) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            title = { Text(tr("player.quality")) },
+            text = {
+                Column {
+                    val isAuto = controller.currentQuality == 0
+                    val autoTitle = buildString {
+                        if (isAuto) append("✓ ")
+                        append(tr("player.quality_auto"))
+                        if (isAuto && controller.activeVideoHeight > 0) {
+                            append(" (${controller.activeVideoHeight}p)")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showQualityDialog = false
+                            controller.switchQuality(0)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                autoTitle,
+                                fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isAuto) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                tr("player.quality_auto_desc"),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    bundle.qualities.forEach { q ->
+                        val active = controller.currentQuality == q
+                        val label = when {
+                            q >= 2160 -> "${q}p 4K"
+                            q >= 720 -> "${q}p HD"
+                            else -> "${q}p"
+                        }
+                        TextButton(
+                            onClick = {
+                                showQualityDialog = false
+                                controller.switchQuality(q)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (active) "✓ $label" else label,
+                                modifier = Modifier.fillMaxWidth(),
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                color = if (active) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showQualityDialog = false }) { Text(tr("common.ok")) } }
+        )
+    }
+
+    if (showSpeedDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpeedDialog = false },
+            title = { Text(tr("player.speed")) },
+            text = {
+                Column {
+                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { sp ->
+                        TextButton(onClick = {
+                            showSpeedDialog = false
+                            controller.setPlaybackSpeed(sp)
+                        }) {
+                            Text(if (sp == controller.speed) "✓ ${sp}x" else "${sp}x")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSpeedDialog = false }) { Text(tr("common.ok")) } }
+        )
+    }
+
+    if (showCaptionsDialog && bundle != null) {
+        AlertDialog(
+            onDismissRequest = { showCaptionsDialog = false },
+            title = { Text(tr("player.captions")) },
+            text = {
+                LazyColumn {
+                    item {
+                        TextButton(onClick = {
+                            showCaptionsDialog = false
+                            controller.selectCaption(null)
+                        }) {
+                            Text(if (controller.activeCaptionLang == null) "✓ ${tr("common.off")}" else tr("common.off"))
+                        }
+                    }
+                    items(bundle.captions) { cap ->
+                        TextButton(onClick = {
+                            showCaptionsDialog = false
+                            controller.selectCaption(cap)
+                        }) {
+                            val active = controller.activeCaptionLang == cap.lang
+                            Text(if (active) "✓ ${cap.name}" else cap.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCaptionsDialog = false }) { Text(tr("common.ok")) } }
+        )
+    }
+
+    if (showNoteDialog && bundle != null) {
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text("${tr("watch.notes")} @ ${fmtSecs(controller.positionMs / 1000L)}") },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    placeholder = { Text(tr("watch.notes")) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val text = noteDraft
+                    noteDraft = ""
+                    showNoteDialog = false
+                    scope.launch {
+                        WeTubeRepository.addNote(bundle.video, controller.positionMs / 1000.0, text)
+                        WeTubeRepository.getNotes(bundle.video.id).onSuccess { notes = it }
+                    }
+                }) { Text(tr("watch.add")) }
+            },
+            dismissButton = { TextButton(onClick = { showNoteDialog = false }) { Text(tr("common.cancel")) } }
+        )
+    }
+
+    if (showQueueSheet) {
+        QueueBottomSheet(controller = controller, tr = tr, onDismiss = { showQueueSheet = false })
+    }
+
+    if (showSleepSheet) {
+        SleepTimerSheet(controller = controller, tr = tr, onDismiss = { showSleepSheet = false })
+    }
+
+    if (showAudioFxSheet) {
+        AudioFxSheet(
+            controller = controller,
+            tr = tr,
+            onPersistAudio = { preset, stable ->
+                onPatchSettings {
+                    put("audio_preset", preset)
+                    put("stable_volume", stable)
+                }
+            },
+            onDismiss = { showAudioFxSheet = false }
+        )
+    }
+
+    if (showTranscriptSheet && bundle != null) {
+        TranscriptSheet(
+            captions = bundle.captions,
+            currentPosSecs = controller.positionMs / 1000.0,
+            tr = tr,
+            onSeek = { secs -> controller.seekToMs((secs * 1000.0).toLong()) },
+            onDismiss = { showTranscriptSheet = false }
+        )
+    }
+
+    if (showLiveChatSheet && !bundle?.liveChatToken.isNullOrBlank()) {
+        LiveChatSheet(
+            liveChatToken = bundle!!.liveChatToken!!,
+            tr = tr,
+            onDismiss = { showLiveChatSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun YouTubeSeekBar(
+    playedFraction: Float,
+    bufferedFraction: Float,
+    durationSecs: Double,
+    segments: List<SponsorSegmentDto>,
+    onScrubStart: () -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit
+) {
+    var widthPx by remember { mutableIntStateOf(1) }
+    var dragging by remember { mutableStateOf(false) }
+    var activeFrac by remember { mutableFloatStateOf(playedFraction) }
+    if (!dragging) activeFrac = playedFraction
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                    onScrubEnd(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        onScrubStart()
+                        val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                        activeFrac = frac
+                        onScrubChange(frac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                        activeFrac = frac
+                        onScrubChange(frac)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onScrubEnd(activeFrac)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onScrubEnd(activeFrac)
+                    }
+                )
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (dragging && durationSecs > 0.0) {
+            val bubbleX = (activeFrac * widthPx).roundToInt().coerceIn(28, (widthPx - 28).coerceAtLeast(28))
+            Surface(
+                color = Color(0xEE111111),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(bubbleX - 24, -44) }
+            ) {
+                Text(
+                    text = fmtSecs((activeFrac * durationSecs).toLong()),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+            val cy = size.height / 2f
+            val trackH = 3.dp.toPx()
+            val topY = cy - trackH / 2f
+
+            // Unplayed background track
+            drawRect(
+                color = Color(0x55FFFFFF),
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, trackH)
+            )
+            // Buffered portion
+            val bufW = size.width * bufferedFraction.coerceIn(0f, 1f)
+            if (bufW > 0f) {
+                drawRect(
+                    color = Color(0x99FFFFFF),
+                    topLeft = Offset(0f, topY),
+                    size = Size(bufW, trackH)
+                )
+            }
+            // Played red track
+            val playW = size.width * activeFrac.coerceIn(0f, 1f)
+            if (playW > 0f) {
+                drawRect(
+                    color = YouTubeColors.Red,
+                    topLeft = Offset(0f, topY),
+                    size = Size(playW, trackH)
+                )
+            }
+            // SponsorBlock segment markers
+            if (durationSecs > 0.0) {
+                for (seg in segments) {
+                    val x1 = ((seg.startSecs / durationSecs).toFloat().coerceIn(0f, 1f)) * size.width
+                    val x2 = ((seg.endSecs / durationSecs).toFloat().coerceIn(0f, 1f)) * size.width
+                    drawRect(
+                        color = sponsorColor(seg.category),
+                        topLeft = Offset(x1, topY),
+                        size = Size((x2 - x1).coerceAtLeast(3f), trackH)
+                    )
+                }
+            }
+            // Crisp YouTube red scrubber dot
+            val thumbRadius = if (dragging) 8.dp.toPx() else 6.dp.toPx()
+            drawCircle(
+                color = YouTubeColors.Red,
+                radius = thumbRadius,
+                center = Offset(playW.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius)), cy)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (highlighted) YouTubeColors.Red.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (highlighted) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingSheetItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(title, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
