@@ -1,0 +1,435 @@
+package com.wfsproject.wetubestream.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wfsproject.wetubestream.core.ProfileDto
+import com.wfsproject.wetubestream.core.SubscriptionItem
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
+import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
+import com.wfsproject.wetubestream.ui.components.YouTubeVideoSkeletonCard
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubscriptionsScreen(
+    subs: List<SubscriptionItem>,
+    feed: List<VideoItem>,
+    loadedOnce: Boolean,
+    onUpdateSubsCache: (List<SubscriptionItem>, List<VideoItem>) -> Unit,
+    downloadManager: DownloadManager,
+    tr: (String) -> String,
+    onPlayVideo: (VideoItem) -> Unit,
+    onOpenChannel: (String) -> Unit,
+    onDownloadVideo: (VideoItem) -> Unit,
+    onSavePlaylistVideo: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
+    onPlayNext: (VideoItem) -> Unit = {},
+    onAddToQueue: (VideoItem) -> Unit = {},
+    onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
+    onCastToDesktop: ((VideoItem) -> Unit)? = null,
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+) {
+    val scope = rememberCoroutineScope()
+    var selectedChannelId by remember { mutableStateOf<String?>(null) }
+    var typeFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Videos, 2=Shorts, 3=Live
+    var unwatchedOnly by remember { mutableStateOf(false) }
+    var durationFilter by remember { mutableIntStateOf(0) } // 0=All, 1=<5m, 2=5-20m, 3=>20m
+    var feedQuery by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+    var watchedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var profiles by remember { mutableStateOf<List<ProfileDto>>(emptyList()) }
+    var selectedProfileId by remember { mutableStateOf<Long?>(null) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
+    var newGroupChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loading by remember { mutableStateOf(!loadedOnce) }
+    var refreshing by remember { mutableStateOf(false) }
+
+    fun loadProfilesAndHistory() {
+        scope.launch {
+            WeTubeRepository.getProfiles().onSuccess { profiles = it }
+            WeTubeRepository.getHistory("", 250).onSuccess { entries ->
+                watchedIds = entries.map { it.video.id }.toHashSet()
+            }
+        }
+    }
+
+    fun load(refresh: Boolean) {
+        scope.launch {
+            if (refresh) refreshing = true else if (!loadedOnce) loading = true
+            var latestSubs = subs
+            var latestFeed = feed
+            WeTubeRepository.getSubscriptions().onSuccess { latestSubs = it }
+            WeTubeRepository.getSubscriptionsFeed(refresh).onSuccess { latestFeed = it }
+            onUpdateSubsCache(latestSubs, latestFeed)
+            loading = false
+            refreshing = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!loadedOnce) load(false)
+        loadProfilesAndHistory()
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (subs.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(end = 8.dp)
+                ) {
+                    items(subs, key = { it.channelId }) { sub ->
+                        val active = selectedChannelId == sub.channelId
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .clickable {
+                                    selectedChannelId = if (active) null else sub.channelId
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .then(
+                                        if (active) Modifier.border(2.5.dp, YouTubeColors.Red, CircleShape).padding(3.dp)
+                                        else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ChannelAvatar(
+                                    name = sub.name,
+                                    avatarUrl = sub.avatar,
+                                    size = if (active) 48.dp else 54.dp
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = sub.name,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (selectedChannelId != null) {
+                        TextButton(onClick = { selectedChannelId = null }) {
+                            Text(tr("subs.all"), fontSize = 12.sp)
+                        }
+                    } else {
+                        IconButton(onClick = { load(true) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("nav.subscriptions"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { load(true) }) {
+                    Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val filters = listOf(0 to tr("subs.all"), 1 to tr("mobile.videos"), 2 to tr("nav.shorts"), 3 to tr("mobile.live"))
+                items(filters, key = { "t_${it.first}" }) { (idx, label) ->
+                    YouTubeCategoryChip(
+                        label = label,
+                        selected = typeFilter == idx,
+                        onClick = { typeFilter = idx }
+                    )
+                }
+                item {
+                    YouTubeCategoryChip(
+                        label = tr("mobile.unwatched"),
+                        selected = unwatchedOnly,
+                        onClick = { unwatchedOnly = !unwatchedOnly }
+                    )
+                }
+                val durFilters = listOf(1 to "<5m", 2 to "5–20m", 3 to ">20m")
+                items(durFilters, key = { "d_${it.first}" }) { (dIdx, dLabel) ->
+                    YouTubeCategoryChip(
+                        label = dLabel,
+                        selected = durationFilter == dIdx,
+                        onClick = { durationFilter = if (durationFilter == dIdx) 0 else dIdx }
+                    )
+                }
+            }
+            IconButton(
+                onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) feedQuery = ""
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                    contentDescription = tr("topbar.search_placeholder"),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (searchOpen) {
+            OutlinedTextField(
+                value = feedQuery,
+                onValueChange = { feedQuery = it },
+                placeholder = { Text(tr("topbar.search_placeholder")) },
+                singleLine = true,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(profiles, key = { "prof_${it.id}" }) { prof ->
+                YouTubeCategoryChip(
+                    label = prof.name,
+                    selected = selectedProfileId == prof.id,
+                    onClick = {
+                        selectedProfileId = if (selectedProfileId == prof.id) null else prof.id
+                    }
+                )
+            }
+            if (subs.isNotEmpty()) {
+                item {
+                    IconButton(
+                        onClick = {
+                            newGroupName = ""
+                            newGroupChannels = emptySet()
+                            showCreateGroupDialog = true
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = tr("mobile.channel_groups"), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+        val selectedGroupChannels = remember(profiles, selectedProfileId) {
+            profiles.firstOrNull { it.id == selectedProfileId }?.channels?.toHashSet()
+        }
+
+        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels) {
+            val q = feedQuery.trim()
+            feed.filter { v ->
+                val chMatch = selectedChannelId == null || v.channelId == selectedChannelId
+                val grpMatch = selectedGroupChannels == null || (v.channelId != null && selectedGroupChannels.contains(v.channelId))
+                val typeMatch = when (typeFilter) {
+                    1 -> !v.isShort && !v.isLive
+                    2 -> v.isShort
+                    3 -> v.isLive
+                    else -> true
+                }
+                val watchMatch = !unwatchedOnly || !watchedIds.contains(v.id)
+                val durSecs = v.durationSecs ?: -1L
+                val durMatch = when (durationFilter) {
+                    1 -> durSecs in 1L..299L
+                    2 -> durSecs in 300L..1200L
+                    3 -> durSecs > 1200L
+                    else -> true
+                }
+                val qMatch = q.isEmpty() ||
+                    v.title.contains(q, ignoreCase = true) ||
+                    v.channelName.contains(q, ignoreCase = true)
+                chMatch && grpMatch && typeMatch && watchMatch && durMatch && qMatch
+            }
+        }
+
+        when {
+            loading -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+            ) {
+                items(3) { YouTubeVideoSkeletonCard() }
+            }
+            visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    if (subs.isEmpty()) tr("mobile.no_subs_hint") else tr("mobile.no_uploads_hint"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { load(true) },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+                ) {
+                    items(visible, key = { it.id }) { v ->
+                        YouTubeVideoCard(
+                            video = v,
+                            tr = tr,
+                            isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                            onClick = { onPlayVideo(v) },
+                            onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                { onOpenChannel(cid) }
+                            },
+                            onDownloadClick = { onDownloadVideo(v) },
+                            onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                            onShareClick = { onShareVideo(v) },
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onBlockChannel = onBlockChannel,
+                            onCastToDesktop = onCastToDesktop,
+                            onQueueOnDesktop = onQueueOnDesktop
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateGroupDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateGroupDialog = false },
+            title = { Text(tr("mobile.channel_groups")) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = newGroupName,
+                        onValueChange = { newGroupName = it },
+                        placeholder = { Text(tr("mobile.channel_groups")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.fillMaxWidth().height(200.dp)) {
+                        items(subs, key = { "g_${it.channelId}" }) { sub ->
+                            val checked = newGroupChannels.contains(sub.channelId)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        newGroupChannels = if (checked) {
+                                            newGroupChannels - sub.channelId
+                                        } else {
+                                            newGroupChannels + sub.channelId
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { c ->
+                                        newGroupChannels = if (c) newGroupChannels + sub.channelId else newGroupChannels - sub.channelId
+                                    }
+                                )
+                                Text(sub.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val nm = newGroupName.trim()
+                    val selected = newGroupChannels.toList()
+                    showCreateGroupDialog = false
+                    if (nm.isNotEmpty()) {
+                        scope.launch {
+                            WeTubeRepository.createProfile(nm, 0xFF0033).onSuccess { created ->
+                                selected.forEach { cid ->
+                                    WeTubeRepository.setProfileChannel(created.id, cid, true)
+                                }
+                                WeTubeRepository.getProfiles().onSuccess { profiles = it }
+                                selectedProfileId = created.id
+                            }
+                        }
+                    }
+                }) { Text(tr("watch.add")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) { Text(tr("common.cancel")) }
+            }
+        )
+    }
+}

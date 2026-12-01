@@ -1,0 +1,442 @@
+package com.wfsproject.wetubestream.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.ChannelPayload
+import com.wfsproject.wetubestream.core.PlaylistItem
+import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
+import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
+import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.launch
+
+@Composable
+fun ChannelScreen(
+    channelId: String,
+    downloadManager: DownloadManager,
+    tr: (String) -> String,
+    onBack: () -> Unit,
+    onPlayVideo: (VideoItem) -> Unit,
+    onDownloadVideo: (VideoItem) -> Unit,
+    onSavePlaylistVideo: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
+    onSubscriptionChanged: () -> Unit,
+    onOpenPlaylist: (String) -> Unit = {},
+    onPlayNext: (VideoItem) -> Unit = {},
+    onAddToQueue: (VideoItem) -> Unit = {},
+    onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
+    onCastToDesktop: ((VideoItem) -> Unit)? = null,
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+) {
+    val scope = rememberCoroutineScope()
+    var payload by remember(channelId) { mutableStateOf<ChannelPayload?>(null) }
+    var videos by remember(channelId) { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var playlists by remember(channelId) { mutableStateOf<List<PlaylistItem>>(emptyList()) }
+    var continuation by remember(channelId) { mutableStateOf<String?>(null) }
+    var subscribed by remember(channelId) { mutableStateOf(false) }
+    var selectedTabIdx by remember(channelId) { mutableIntStateOf(0) }
+    var searchOpen by remember(channelId) { mutableStateOf(false) }
+    var searchQuery by remember(channelId) { mutableStateOf("") }
+    var inSearchResults by remember(channelId) { mutableStateOf(false) }
+    var loading by remember(channelId) { mutableStateOf(true) }
+    var tabLoading by remember(channelId) { mutableStateOf(false) }
+    var loadingMore by remember(channelId) { mutableStateOf(false) }
+    var error by remember(channelId) { mutableStateOf<String?>(null) }
+
+    fun load() {
+        scope.launch {
+            loading = true
+            error = null
+            inSearchResults = false
+            WeTubeRepository.getChannelTab(channelId, "").fold(
+                onSuccess = { cp ->
+                    payload = cp
+                    videos = cp.videos
+                    playlists = cp.playlists
+                    continuation = cp.continuation
+                    subscribed = cp.isSubscribed
+                    val selIdx = cp.tabs.indexOfFirst { it.selected }
+                    selectedTabIdx = if (selIdx >= 0) selIdx else 0
+                    loading = false
+                },
+                onFailure = { e ->
+                    error = e.message ?: "Failed to load channel"
+                    loading = false
+                }
+            )
+        }
+    }
+
+    fun loadTab(idx: Int, tabParams: String?) {
+        selectedTabIdx = idx
+        inSearchResults = false
+        scope.launch {
+            tabLoading = true
+            WeTubeRepository.getChannelTab(channelId, tabParams ?: "").onSuccess { cp ->
+                if (cp.info.name.isNotBlank()) {
+                    payload = cp.copy(tabs = cp.tabs.ifEmpty { payload?.tabs.orEmpty() })
+                }
+                videos = cp.videos
+                playlists = cp.playlists
+                continuation = cp.continuation
+            }
+            tabLoading = false
+        }
+    }
+
+    fun runChannelSearch() {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            tabLoading = true
+            inSearchResults = true
+            WeTubeRepository.searchChannel(channelId, q).onSuccess { res ->
+                videos = res.videos
+                playlists = res.playlists
+                continuation = res.continuation
+            }
+            tabLoading = false
+        }
+    }
+
+    fun loadMore() {
+        val tok = continuation ?: return
+        if (loadingMore) return
+        scope.launch {
+            loadingMore = true
+            WeTubeRepository.getHomeFeed(0, tok).onSuccess { next ->
+                val existing = videos.map { it.id }.toHashSet()
+                videos = videos + next.videos.filter { it.id !in existing }
+                val existingPl = playlists.map { it.id }.toHashSet()
+                playlists = playlists + next.playlists.filter { it.id !in existingPl }
+                continuation = next.continuation
+            }
+            loadingMore = false
+        }
+    }
+
+    LaunchedEffect(channelId) { load() }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = payload?.info?.name ?: tr("nav.channel"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen && inSearchResults) {
+                        searchQuery = ""
+                        val curTab = payload?.tabs?.getOrNull(selectedTabIdx)
+                        loadTab(selectedTabIdx, curTab?.params)
+                    }
+                }) {
+                    Icon(
+                        if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = tr("mobile.search_channel")
+                    )
+                }
+            }
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(tr("mobile.search_channel")) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { runChannelSearch() }),
+                    trailingIcon = {
+                        IconButton(onClick = { runChannelSearch() }) {
+                            Icon(Icons.Default.Search, contentDescription = null)
+                        }
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = YouTubeColors.Red)
+                }
+                error != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error!!, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { load() }) { Text(tr("common.retry")) }
+                    }
+                }
+                else -> {
+                    val cp = payload!!
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 32.dp)
+                    ) {
+                        item {
+                            if (!cp.banner.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = cp.banner,
+                                    contentDescription = cp.info.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(108.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            }
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ChannelAvatar(
+                                        name = cp.info.name,
+                                        avatarUrl = cp.info.avatar,
+                                        size = 68.dp
+                                    )
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cp.info.name,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        val meta = listOfNotNull(
+                                            cp.info.handle?.takeIf { it.isNotBlank() },
+                                            cp.info.subscribersText?.takeIf { it.isNotBlank() },
+                                            cp.info.videoCountText?.takeIf { it.isNotBlank() }
+                                        ).joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = meta,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                cp.info.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = desc,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            WeTubeRepository.toggleSubscribe(
+                                                cp.info.id.ifBlank { channelId },
+                                                cp.info.name,
+                                                cp.info.avatar
+                                            ).onSuccess {
+                                                subscribed = it.subscribed
+                                                onSubscriptionChanged()
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = if (subscribed) {
+                                        ButtonDefaults.filledTonalButtonColors()
+                                    } else {
+                                        ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.onBackground,
+                                            contentColor = MaterialTheme.colorScheme.background
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = tr(if (subscribed) "chan.subscribed" else "chan.subscribe"),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            if (cp.tabs.isNotEmpty() && !inSearchResults) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    itemsIndexed(cp.tabs) { idx, tab ->
+                                        YouTubeCategoryChip(
+                                            label = tab.title,
+                                            selected = idx == selectedTabIdx,
+                                            onClick = { loadTab(idx, tab.params) }
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                        if (tabLoading) {
+                            item {
+                                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = YouTubeColors.Red)
+                                }
+                            }
+                        } else {
+                            items(playlists, key = { "pl_${it.id}" }) { pl ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .clickable { onOpenPlaylist(pl.id) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(120.dp)
+                                                .aspectRatio(16f / 9f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surface),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!pl.thumbnail.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = pl.thumbnail,
+                                                    contentDescription = pl.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = YouTubeColors.Red)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pl.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            pl.videoCountText?.takeIf { it.isNotBlank() }?.let { cnt ->
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(cnt, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            items(videos, key = { it.id }) { v ->
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                        }
+                        if (continuation != null) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (loadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(26.dp), color = YouTubeColors.Red)
+                                    } else {
+                                        OutlinedButton(onClick = { loadMore() }) {
+                                            Text(tr("common.load_more"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
