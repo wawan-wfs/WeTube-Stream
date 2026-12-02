@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WeTube Stream
+GenericName=YouTube client
+Comment=WeTube Stream by WFS Project. Watch YouTube without ads, sponsor reads or a browser
+Exec=wetube-stream %u
+Icon=wetube-stream
+Terminal=false
+Categories=AudioVideo;Video;Player;Network;
+Keywords=youtube;video;player;
+MimeType=x-scheme-handler/wetube-stream;
+StartupWMClass=wetube-stream
