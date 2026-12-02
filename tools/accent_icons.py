@@ -4,7 +4,7 @@
 
 Writes assets/accent/<rrggbb>.ico (Windows: window, taskbar, shortcuts) and
 assets/accent/<rrggbb>.png (Linux menu icon). The gradient
-math matches `accent_stops` in src/ui/mod.rs, so the in-app logo looks the same.
+math matches `accent_stops` in src/ui/app_icon.rs, so the in-app logo looks the same.
 """
 import colorsys
 import os
@@ -68,26 +68,25 @@ def logo(accent):
     ImageDraw.Draw(gmask).rounded_rectangle([2 * k, 2 * k, 62 * k, 62 * k], radius=17 * k, fill=255)
     out.alpha_composite(Image.composite(gloss, Image.new("RGBA", (S, S), (0, 0, 0, 0)), gmask))
     d = ImageDraw.Draw(out)
-    w = int(3.6 * k)
-    for (x1, x2, y, op) in [(11, 21, 24, 0.65), (8, 22, 32, 0.9), (11, 21, 40, 0.65)]:
-        layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        ld.line([(x1 * k, y * k), (x2 * k, y * k)], fill=(255, 255, 255, int(255 * op)), width=w)
-        r = w / 2
-        for cx in (x1 * k, x2 * k):
-            ld.ellipse([cx - r, y * k - r, cx + r, y * k + r], fill=(255, 255, 255, int(255 * op)))
-        out.alpha_composite(layer)
-    tri = [(29 * k, 19.5 * k), (48.5 * k, 32 * k), (29 * k, 44.5 * k)]
+    points = [(11 * k, 23 * k), (16 * k, 41 * k), (22 * k, 29 * k), (28 * k, 41 * k), (33 * k, 23 * k)]
+    d.line(points, fill="white", width=int(4.5 * k), joint="curve")
+    for x, y in points:
+        r = 2.25 * k
+        d.ellipse([x - r, y - r, x + r, y + r], fill="white")
+    tri = [(41 * k, 23 * k), (52 * k, 32 * k), (41 * k, 41 * k)]
     d.polygon(tri, fill=(255, 255, 255, 255))
-    d.line(tri + [tri[0]], fill=(255, 255, 255, 255), width=int(5 * k), joint="curve")
+    d.line(tri + [tri[0]], fill=(255, 255, 255, 255), width=int(3 * k), joint="curve")
     for (x, y) in tri:
-        r = 2.5 * k
+        r = 1.5 * k
         d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 255))
     return out
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    brand = logo(BRAND).resize((256, 256), Image.LANCZOS)
+    brand.save(os.path.join(OUT, "..", "logo.png"))
+    brand.save(os.path.join(OUT, "..", "wetube-stream.ico"), sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
     for a in ACCENTS:
         img = logo(a)
         name = f"{a:06x}"

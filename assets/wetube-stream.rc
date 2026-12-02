@@ -1,0 +1,34 @@
+1 ICON "wetube-stream.ico"
+// the icon in each accent colour (src/ui/app_icon.rs ACCENTS order)
+101 ICON "accent/ff0033.ico"
+102 ICON "accent/f0307e.ico"
+103 ICON "accent/ab47bc.ico"
+104 ICON "accent/3ea6ff.ico"
+105 ICON "accent/00bfa5.ico"
+106 ICON "accent/2ba640.ico"
+107 ICON "accent/ffa000.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,7,2,0
+PRODUCTVERSION 0,7,2,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "WFS Project\0"
+            VALUE "FileDescription", "WeTube Stream by WFS Project\0"
+            VALUE "FileVersion", "0.7.2-alpha\0"
+            VALUE "InternalName", "wetube-stream\0"
+            VALUE "OriginalFilename", "wetube-stream.exe\0"
+            VALUE "ProductName", "WeTube Stream\0"
+            VALUE "ProductVersion", "0.7.2-alpha\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
