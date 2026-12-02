@@ -1,32 +1,34 @@
-; Stream Tube installer (Inno Setup 6)
-; Build:  ISCC.exe /DAppVersion=0.7.2-alpha installer\streamtube.iss
-; Needs a release build in target\release and libmpv-2.dll in third_party\mpv.
+; WeTube Stream installer (Inno Setup 6)
+; Build:  ISCC.exe /DAppVersion=0.7.2-alpha installer\wetube-stream.iss
+; Needs a release build, third_party\mpv\libmpv-2.dll, and
+; third_party\vulkan\vulkan-1.dll + LICENSE.txt (see README).
 
 #ifndef AppVersion
   #define AppVersion "0.7.2-alpha"
 #endif
-#define AppName "Stream Tube"
-#define AppExe "streamtube.exe"
+#define AppName "WeTube Stream"
+#define AppExe "wetube-stream.exe"
 #define Root ".."
 
 [Setup]
-AppId={{6F1D7C1E-5B7A-4C1D-9A55-2E7A0C3B9F41}
+AppId={{E0EC8E07-B3BA-49AB-9E57-C615E4C58978}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=Avaneesh Inamdar
-AppPublisherURL=https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop
-AppSupportURL=https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/issues
-AppUpdatesURL=https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases
-; per-user install: no admin prompt, and the in-app updater can replace files
+AppPublisher=WFS Project
+AppPublisherURL=https://github.com/wawan-wfs/WeTube-Stream
+AppSupportURL=https://github.com/wawan-wfs/WeTube-Stream/issues
+AppUpdatesURL=https://github.com/wawan-wfs/WeTube-Stream/releases
+AppComments=WeTube Stream by WFS Project
+; per-user install: no admin prompt
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#Root}\dist
-OutputBaseFilename=StreamTube-{#AppVersion}-setup
-SetupIconFile={#Root}\assets\streamtube.ico
+OutputBaseFilename=WeTubeStream-{#AppVersion}-windows-x64-setup
+SetupIconFile={#Root}\assets\wetube-stream.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 LicenseFile={#Root}\LICENSE
@@ -59,15 +61,15 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; streamtube:// links (used by the browser userscript) open the app
-Root: HKCU; Subkey: "Software\Classes\streamtube"; ValueType: string; ValueName: ""; ValueData: "URL:Stream Tube"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\streamtube"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\streamtube\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
-Root: HKCU; Subkey: "Software\Classes\streamtube\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+; wetube-stream:// links (used by the browser userscript) open the app
+Root: HKCU; Subkey: "Software\Classes\wetube-stream"; ValueType: string; ValueName: ""; ValueData: "URL:WeTube Stream"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\wetube-stream"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\wetube-stream\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKCU; Subkey: "Software\Classes\wetube-stream\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 
 [Run]
-; also runs after a silent in-app update, so the app comes back by itself
+; offer to launch after installation
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{app}\vulkan"
