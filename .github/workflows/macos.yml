@@ -1,0 +1,54 @@
+name: macOS build
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "packaging/macos/**", ".github/workflows/macos.yml"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package DMG installers and portable archives"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test host target (arm64)
+        run: |
+          cargo test -p wetube-core --release --locked
+          cargo test -p wetube-stream --release --locked
+
+      - name: Package macOS arm64 & x86_64 (DMG + Portable ZIP)
+        if: inputs.package || github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'push'
+        run: |
+          mkdir -p dist
+          bash packaging/macos/build-app.sh aarch64-apple-darwin dist
+          bash packaging/macos/build-app.sh x86_64-apple-darwin dist
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-packages
+          path: |
+            dist/*-macos-*.dmg
+            dist/*-macos-*-portable.zip
+          if-no-files-found: error

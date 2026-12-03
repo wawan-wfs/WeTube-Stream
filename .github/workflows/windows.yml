@@ -3,7 +3,7 @@ name: Windows build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
+    paths: ["src/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -46,7 +46,9 @@ jobs:
         run: cargo build --release --locked
 
       - name: Test
-        run: cargo test --release --locked
+        run: |
+          cargo test -p wetube-core --release --locked
+          cargo test -p wetube-stream --release --locked
 
       - name: Get libmpv
         if: inputs.package
@@ -98,13 +100,13 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress | Out-Null
           }
-          & $iscc /Q "/DAppVersion=$version" installer\streamtube.iss
+          & $iscc /Q "/DAppVersion=$version" installer\wetube-stream.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
           # zip: the app and libmpv, to run without installing
-          $name = "StreamTube-$version-windows-x64"
+          $name = "WeTubeStream-$version-windows-x64-portable"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
-          Copy-Item target/release/streamtube.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
+          Copy-Item target/release/wetube-stream.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
           New-Item -ItemType Directory -Force "dist/$name/vulkan" | Out-Null
           Copy-Item third_party/vulkan/vulkan-1.dll, third_party/vulkan/LICENSE.txt "dist/$name/vulkan/"
           Copy-Item LICENSE "dist/$name/LICENSE.txt"

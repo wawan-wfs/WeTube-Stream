@@ -43,6 +43,11 @@ jobs:
             echo "::error::tag $TAG does not match the version in Cargo.toml ($version)"
             exit 1
           fi
+          android_ver=$(grep -m1 'versionName' mobile/android/app/build.gradle.kts | cut -d'"' -f2)
+          if [ "$android_ver" != "$version" ]; then
+            echo "::error::mobile/android/app/build.gradle.kts versionName ($android_ver) != $version"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -56,8 +61,18 @@ jobs:
     with:
       package: true
 
+  macos:
+    needs: check
+    uses: ./.github/workflows/macos.yml
+    with:
+      package: true
+
+  android:
+    needs: check
+    uses: ./.github/workflows/android.yml
+
   publish:
-    needs: [check, linux, windows]
+    needs: [check, linux, windows, macos, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write       # create the draft release and upload its files
@@ -99,7 +114,7 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
           else
             gh release create "$TAG" dist/* --draft --verify-tag "${pre[@]}" \
-              --title "Stream Tube $VERSION" --generate-notes
+              --title "WeTube Stream $VERSION" --generate-notes
           fi
 
           {
