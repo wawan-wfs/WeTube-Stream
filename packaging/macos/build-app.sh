@@ -25,9 +25,9 @@ else
     target_sub="release"
 fi
 
-metadata=$(cargo metadata --format-version 1 --no-deps --locked)
-version=$(printf '%s' "$metadata" | plutil -extract packages.0.version raw -o - -)
-target_dir=$(printf '%s' "$metadata" | plutil -extract target_directory raw -o - -)
+version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+test -n "$version"
+target_dir=$(cargo metadata --format-version 1 --no-deps --locked | plutil -extract target_directory raw -o - -)
 binary="$target_dir/$target_sub/wetube-stream"
 test -x "$binary"
 
@@ -112,7 +112,16 @@ dmg_src="$stage/dmg-root"
 mkdir -p "$dmg_src"
 cp -R "$app" "$dmg_src/WeTube Stream.app"
 ln -s /Applications "$dmg_src/Applications"
-hdiutil create -volname "WeTube Stream $version" -srcfolder "$dmg_src" -ov -format UDZO "$dmg_out" >/dev/null
+for attempt in 1 2 3; do
+    if hdiutil create -volname "WeTube Stream $version" -srcfolder "$dmg_src" -ov -format UDZO "$dmg_out" >/dev/null; then
+        break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+        echo "hdiutil create failed after 3 attempts" >&2
+        exit 1
+    fi
+    sleep 2
+done
 
 rm -rf "$stage"
 printf 'PORTABLE_ZIP=%s\nDMG=%s\n' "$portable_zip" "$dmg_out"

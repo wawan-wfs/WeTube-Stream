@@ -19,7 +19,7 @@ jobs:
     # the oldest supported Ubuntu keeps the binary compatible with older glibc
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: System libraries
         run: |
