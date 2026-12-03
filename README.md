@@ -1,309 +1,230 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Stream Tube" width="120">
+  <img src="assets/logo.png" alt="WeTube Stream" width="112">
 </p>
 
-<h1 align="center">Stream Tube</h1>
-
+<h1 align="center">WeTube Stream</h1>
+<p align="center"><strong>by WFS Project</strong></p>
 <p align="center">
-  A native YouTube client for Windows and Linux, written in Rust.<br>
-  No browser, no ads, no tracking. SponsorBlock, DeArrow and Return YouTube Dislike built in.
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows and Linux">
-  <img src="https://img.shields.io/github/v/release/Avaneesh-Inamdar/Stream-Tube-Desktop?include_prereleases&sort=semver&label=release" alt="Latest release">
-  <a href="https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases"><img src="https://img.shields.io/github/downloads/Avaneesh-Inamdar/Stream-Tube-Desktop/total?label=downloads&color=FF0033&cacheSeconds=3600" alt="Total downloads"></a>
-  <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Rust">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  A fast, privacy-focused native YouTube client for <strong>Windows, macOS, Linux, and Android</strong> — powered by a shared Rust core (<code>wetube-core</code>), GPUI + libmpv on Desktop, and Jetpack Compose + Media3 ExoPlayer on Mobile.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/home.png" alt="Home feed" width="900">
+  <a href="https://github.com/wawan-wfs/WeTube-Stream/releases">
+    <img src="https://img.shields.io/badge/Version-0.7.2--alpha-ff0033?style=for-the-badge" alt="Version 0.7.2-alpha">
+  </a>
+  <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-24292e?style=for-the-badge" alt="Desktop Platforms">
+  <img src="https://img.shields.io/badge/Mobile-Android%20(ARM64%20%7C%20ARMv7%20%7C%20x86__64%20%7C%20Universal)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android Platforms">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License">
+  </a>
 </p>
 
-## Why
+---
 
-I wanted YouTube on my desktop without keeping a browser tab open, and without the
-ads, autoplaying junk and sponsor reads. The existing options were either Electron
-apps that eat a gigabyte of RAM or web frontends that break every other week.
-Stream Tube is a single native app: the UI is drawn on the GPU with
-[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), and video
-goes through libmpv, so it starts fast and scrolls smoothly even with big feeds.
+**WeTube Stream** is a fork of [Stream Tube by Avaneesh Inamdar](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop), expanded by **WFS Project** with a complete native **Android app**, a serverless **LAN Cast / Remote control** between Mobile and Desktop, an offline **Local Music Gallery**, full **Dark & Light themes** across both platforms, and an **in-app GitHub Releases auto-updater** with SHA-256 verification.
 
-## What it does
+## Visual Showcase
 
-**No ads, anywhere**
-- No pre-roll, mid-roll or overlay ads: the app plays the video stream directly, so YouTube's ads are never loaded
-- No promoted videos, banners or sponsored cards in Home, search or Shorts
-- Sponsor reads inside videos are skipped too, with SponsorBlock (below)
-- Nothing to install or keep updated: it isn't an ad blocker that YouTube can break, ads simply aren't part of how the app plays video
-
-**Watching**
-- Home, Shorts, Subscriptions, Explore categories, channels (including their courses and shows), playlists and search, with search suggestions and your recent searches
-- A personal Home without an account: "For you" recommends videos related to what you've watched and searched in the app, mixed with new uploads from your subscriptions. Signed in, Home is your own YouTube Home feed
-- A *Recently uploaded* chip on Home, like youtube.com's: videos from your Home feed and subscriptions uploaded in the last two weeks, newest first
-- Tabs: Ctrl+click anything (or *Open in new tab* in a video's menu) to open it in the background, and switch with Ctrl+Tab, Ctrl+1…9 or a click. Ctrl+T opens a new tab, Ctrl+W or a middle click closes one
-- Videos made for kids (YouTube Kids) play and download like any other video
-- Old video annotations are back: notes, speech bubbles and clickable links from YouTube's annotation archive, drawn over the video where they used to be (turn them off in *Settings → Player* or from the player's gear menu)
-- Arabic, Hebrew and other right-to-left text is shown in the right order
-- Shorts follow your account's recommendations when you're signed in, or start from the Shorts you watched last
-- libmpv player with hardware decoding, codec preference (AV1, VP9 or H.264), 360p up to 4K, enhanced bitrate, speed control (remembered per channel if you want), captions you can style (font, colour, opacity, background and edge, with a live preview), chapters and seek-bar preview thumbnails
-- A chapters panel beside the player, like youtube.com: click the chapter name in the player bar (or *View all* under the description) to list every chapter with its thumbnail, follow the one playing, and jump to any of them
-- Timestamps in descriptions and comments seek the video and bring the player back into view
-- Resumes where you left off, remembers your last quality, autoplays the next video or loops, and plays whole playlists as a queue
-- A miniplayer while you browse that you can drag anywhere and resize (it remembers where you put it), a picture-in-picture window, theater mode and fullscreen
-- Keeps playing when minimized, or pauses and resumes when you come back
-- Live streams with live chat (Top chat or every message), and chatting when signed in
-- Shorts in a vertical player that moves to the next one by itself, or open them in the regular player. Shorts comments open their replies as threads too
-- Hold Space or press and hold on the video to play at 2x
-- Hover previews: rest the pointer on a thumbnail and it plays inside it, muted, with a seek bar to skip around
-- Most replayed graph with "jump ahead", ambient glow around the player (on or off from the player's gear menu), force original audio instead of auto-dubbing
-- A screenshot button in the player bar
-- Comments sorted by Top, Timed or Newest. *Timed* works like youtube.com: comments that mention a moment of the video appear as playback reaches it
-- Comments show animated GIFs, stickers and channel emojis, and replies are drawn as threads, with answers to a reply nested under it. Long comments and channel descriptions are shortened with *Read more* / *Show more*
-- Keyboard shortcuts for everything you'd expect (play/pause, seek, volume, captions, fullscreen, theater, picture-in-picture, next/previous, and Ctrl+←/→ for the previous/next chapter)
-- "Open in external player" with no setup: it uses VLC or mpv if one is installed, otherwise your default video player, and continues from where you were
-- Right-click the video for loop, copy link (optionally at the current time), screenshot and **Stats for nerds**: resolution, codecs, dropped frames, hardware decoding, bitrate, buffer health and connection speed, updated live (also *Shift+I*)
-
-**Saves data**
-- Audio only mode fetches just the audio stream, so podcasts, music and talks use a fraction of the data
-- Pick a lower default quality, and turn off hover previews or seek-bar thumbnails if you're on a metered connection
-
-**Premium features, free**
-- No ads, background play, picture-in-picture, downloads, jump ahead and enhanced bitrate all work without YouTube Premium and without signing in
-
-**Less noise**
-- SponsorBlock with per-category behaviour: skip automatically, ask, only mark it on the seek bar, or ignore
-- Use your own SponsorBlock private ID and see your contribution stats (segments, skips by others, time saved)
-- DeArrow titles and thumbnails, so you see what a video is actually about
-- Return YouTube Dislike counts
-- Hide Shorts, live streams, premieres, watched videos, comments, related videos, description, chapters, channel avatars, view counts and Explore
-- Block channels or keywords from every feed
-
-**Your data stays yours**
-- Subscriptions can live locally. The feed is built by fetching each channel directly, no account needed
-- Or sign in with your Google account to get your own Home feed, subscriptions, playlists, likes and subscribe button
-- Watch history and search history from your other devices sync in, with resume positions, and single entries can be removed
-- Connect your YouTube history (*Settings → General*) and it works the other way too: videos you watch in Stream Tube show up in your YouTube history, and your phone or TV resumes them where you stopped. You sign in once in a browser window with a fresh profile (Chrome, Edge, Brave or Chromium) that closes and is deleted afterwards, or load a `cookies.txt` file instead
-- History, watch later, favourites and playlists are stored in a local SQLite database, and you can pause or clear history at any time
-- Import from YouTube Takeout, NewPipe, FreeTube or OPML. Export to NewPipe JSON, YouTube CSV, OPML or a full backup
-
-**Downloads**
-- Download video or audio in any quality through yt-dlp, with SponsorBlock chapters, from a download manager with progress
-- Without yt-dlp it falls back to the built-in downloader (360p/720p or audio)
-- yt-dlp and FFmpeg can be fetched from inside the app, on Windows and Linux (*Settings → Downloads*), with a progress bar, so nothing has to be installed by hand
-
-**Open from the browser**
-- The [Stream Tube userscript](userscript/stream-tube.user.js) adds an *Open in Stream Tube* button to youtube.com (or press Alt+S). The video continues in the app from where you were. Install it with Tampermonkey or Violentmonkey; it can also send every video to the app by itself
-- `streamtube://open?url=<YouTube link>` links open the app, which is set up when you install it (or the first time the portable build runs)
-
-**Network**
-- A proxy setting (HTTP or SOCKS) that covers browsing, playback, thumbnails, downloads and sign-in
-- On Linux, a choice of Wayland or X11, with an automatic switch to X11 if a Wayland window never shows up (ChromeOS)
-- IPv4-only mode, and a choice of playback client (visionOS, Android VR or yt-dlp) if videos ever stop loading
-
-**Looks the way you like**
-- Dark, light or follow Windows
-- Seven accent colours used across the app, and the app icon changes colour to match, on the taskbar and on your desktop shortcuts too
-- Interface scaling, density, thumbnail corner style, grid columns, start page, language and region
-- Smooth page, dialog and menu transitions, and mouse-wheel scrolling that glides instead of jumping
-- Scrollbars you can drag (shown on hover, or always), and pages scroll from the keyboard too: Page Up/Down, Home/End, the arrow keys and Space
-
-**Keeps itself up to date**
-- Checks for new releases at startup and installs them in one click, and can update yt-dlp for you. Every download is checked against its SHA-256 before it is used
-
-## Performance
-
-Stream Tube versus youtube.com in Microsoft Edge (clean profile, no extensions) on
-the same Windows 11 PC, playing the same video. Numbers are the working set of
-every process involved, after browsing a few pages.
-
-| | youtube.com in Edge | Stream Tube 0.4.0-alpha |
-|---|---|---|
-| Processes | 11–12 | 1 |
-| RAM, idle on Home | 1,073 MB | **~405 MB** |
-| RAM, playing a video | 1,203 MB | **~565 MB** |
-
-Stream Tube uses less than half the RAM of the browser, and it stays flat as you
-browse: thumbnails are kept at the size they're drawn and the ones you've scrolled
-past are freed. While playing, part of the memory is a read-ahead buffer that keeps
-seeking instant. Turn on *Settings → Player → Hardware decoding* to decode video on
-the GPU like the browser does. Results depend on the video, resolution and hardware.
-
-## Screenshots
+### Desktop — Dark Mode vs Light Mode
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/live.png" alt="Live stream with live chat"></td>
-    <td><img src="docs/screenshots/search.png" alt="Search results"></td>
+    <th width="50%">Dark Mode (Home Feed)</th>
+    <th width="50%">Light Mode (Home Feed)</th>
   </tr>
   <tr>
-    <td align="center">Live streams with chat</td>
-    <td align="center">Search</td>
+    <td><img src="docs/screenshots/desktop-home-dark.png" alt="WeTube Stream Desktop Home Dark Mode"></td>
+    <td><img src="docs/screenshots/desktop-home-light.png" alt="WeTube Stream Desktop Home Light Mode"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/settings.png" alt="General settings"></td>
-    <td><img src="docs/screenshots/sponsorblock.png" alt="SponsorBlock settings"></td>
+    <th>Watch Player &amp; Studio Controls</th>
+    <th>Settings, Appearance &amp; Mini-Player</th>
   </tr>
   <tr>
-    <td align="center">Settings</td>
-    <td align="center">SponsorBlock and DeArrow</td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/stats.png" alt="Stats for nerds" width="60%"><br>Stats for nerds</td>
+    <td><img src="docs/screenshots/desktop-watch-dark.png" alt="WeTube Stream Desktop Watch Player"></td>
+    <td><img src="docs/screenshots/desktop-settings-dark.png" alt="WeTube Stream Desktop Settings"></td>
   </tr>
 </table>
 
-## Install
+### Android Mobile — Dark Mode, Light Mode & Signature Features
 
-Get the latest build from the [Releases page](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/releases).
-This is an early alpha, so expect rough edges.
+<table>
+  <tr>
+    <th width="33%">Home — Dark Mode</th>
+    <th width="33%">Home — Light Mode</th>
+    <th width="33%">Watch Player</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/mobile-home-dark.png" alt="Mobile Home Dark Mode" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-light.png" alt="Mobile Home Light Mode" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-watch-dark.png" alt="Mobile Watch Player" width="240"></td>
+  </tr>
+  <tr>
+    <th>Vertical Shorts Feed</th>
+    <th>Local Music Gallery</th>
+    <th>Serverless LAN Cast &amp; Remote</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/mobile-shorts-dark.png" alt="Mobile Shorts" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-music-gallery.png" alt="Mobile Music Gallery" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-remote-cast.png" alt="Mobile Remote Desktop Cast" width="240"></td>
+  </tr>
+</table>
 
-**Windows 10/11 (64-bit)**: run `StreamTube-<version>-setup.exe`. It installs for
-your user only, so no administrator prompt, and the app updates itself when a new
-release comes out (*Settings → About*).
-To run it without installing, unzip `StreamTube-<version>-windows-x64.zip` and run
-`streamtube.exe`. It doesn't need the Visual C++ runtime.
-Older PCs whose graphics driver has no Vulkan support (for example Intel HD 4000)
-work too: the app carries its own Vulkan loader for libmpv and uses it only when
-Windows doesn't have one.
+<p align="center">
+  <img src="docs/screenshots/mobile-settings-dark.png" alt="Mobile Settings & In-App Auto-Updater" width="260"><br>
+  <sub>Android Settings: Privacy defaults, ABI detection &amp; built-in GitHub Releases Auto-Updater</sub>
+</p>
 
-**Debian, Ubuntu, Mint**: install the `.deb`. This also installs libmpv:
+---
 
-```sh
-sudo apt install ./streamtube_0.7.2-alpha_amd64.deb
-```
+## Features Overview
 
-**Fedora, openSUSE**: install the `.rpm`:
+### Shared Core & Community Integrations (`wetube-core`)
+- **Direct YouTube Browsing & Feeds:** Home categories, Explore tabs, Shorts feed, Search with live suggestions & filters (duration, upload date, sort order), Channel pages & playlists, Live streams with Jump-to-Live and Live Chat.
+- **Community Enhancements:** Built-in **SponsorBlock** auto-skip/notifications, **DeArrow** crowdsourced titles & thumbnails, **Return YouTube Dislike (RYD)** counts, and **Annotations Restored** archive support.
+- **10 Interface Languages (Instant Hot-Reload):** English, Bahasa Indonesia, Japanese, Korean, Chinese (Simplified), Spanish, Portuguese, German, French, and Arabic.
+- **Appearance & Accessibility:** Instant **Dark**, **Light**, and **Follow system** modes, **OLED pure black**, **High contrast**, **Reduce motion**, and 7 customizable accent colors.
+- **Privacy-First Defaults:** Both Mobile and Desktop keep **Resume playback** and **Restore previous session tabs** **OFF by default** so opening the app starts cleanly from Home. Includes **Incognito mode**, channel/keyword filters, IPv4-only toggle, HTTP/SOCKS proxy support, local-only watch history (optional Google sign-in), and backup import/export (Takeout, NewPipe, FreeTube, OPML, JSON).
 
-```sh
-sudo dnf install ./streamtube-0.7.2-alpha.x86_64.rpm
-```
+### Desktop Features (Windows, macOS & Linux)
+- **libmpv Engine & Studio Controls:** Hardware decoding, up to 4K + codec selection (`vp9`/`av1`/`h264`), Dual CC subtitles & `.srt`/`.vtt`/`.ass` import, clickable transcript search & export (`.txt`/`.srt`/`.md`), timestamp notes & seekbar bookmarks, chapters + 1-click Chapter Loop, A–B Loop & 1-click video/audio/GIF clip export (`yt-dlp` + `FFmpeg`), Stable Volume, EQ presets, Podcast Compressor, Silence Skipper, Audio Sync ±50ms, Volume Boost up to 150%, Rotate/Mirror/Pan/Zoom/Sharpen Filters, and HDR Tone Mapping.
+- **Desktop Multitasking:** Multi-tab browsing with Pinned tabs & `Ctrl+Shift+T` reopen, Command Palette (`Ctrl+Shift+P`), Keyboard Shortcuts overlay (`?`), resizable floating Picture-in-Picture (`Shift+O`), Focus/Zen mode (`Z`), Theater mode, Windows system tray & global hardware media keys, taskbar download progress, and OBS `now_playing.json` output.
+- **Browser Handoff:** Included [Tampermonkey/Violentmonkey userscript](userscript/wetube-stream.user.js) (`wetube-stream://open|queue|pip|audio|search|clip`).
+- **Autoplay & Cast Target:** Receives remote playback, queue actions, search queries, and transport commands from WeTube Stream Mobile, with unfocused/minimized autoplay continuity and ping-pong loop prevention.
 
-**Any Linux (x86_64), nothing to install**: download the AppImage, make it executable
-and run it. libmpv is inside, so video plays without installing anything else:
+### Android Mobile Features (Kotlin + Jetpack Compose + Media3)
+- **Native Jetpack Compose UI:** Edge-to-edge Dark/Light/OLED/High-Contrast UI with 5-tab navigation (`Home`, `Shorts`, `Subscriptions`, `Downloads`, `You`).
+- **Media3 ExoPlayer + Gestures:** Auto-PiP on Android 12+, background audio & MediaSession lock-screen notification controls, 2x long-press boost, double-tap seek, swipe-to-seek/brightness/volume in fullscreen, zoom-to-fill, Screen Lock, Sleep Timer, Playback Queue, Equalizer + Loudness Enhancer, Interactive Transcript & Chapters, and Live Chat.
+- **Offline Video & Audio Downloads:** Multi-quality MP4/HLS/Audio-only downloader with Wi-Fi-only switch, Smart Downloads, `.nomedia` privacy guard, storage breakdown, and offline playback directly in the app.
+- **Local Music Gallery:** Accessible from **Downloads → Music Gallery** — scans all local audio tracks across the phone (plus downloaded WeTube audio), supports **Grid (Thumbnail)** & **List** views, category tabs (`Songs`, `Albums`, `Artists`, `Folders`, `Downloads`), Shuffle, Repeat, Queue drawer, and persistent mini-player.
+- **Serverless WeTube Cast & Remote Control:** Automatically discovers WeTube Desktop on the same Wi-Fi/LAN via UDP (`38421`) or manual `IP:Port` without any external server, pairs via a 6-digit PIN, and controls Play/Pause, Seek, Volume, Speed, Loop, Audio-Only, Fullscreen, Queue, Search on Desktop, and 1-tap **Cast phone video** (`Keep position`).
 
-```sh
-chmod +x StreamTube-0.7.2-alpha-x86_64.AppImage
-./StreamTube-0.7.2-alpha-x86_64.AppImage
-```
+---
 
-**Other Linux (x86_64), installed for your user**: unpack `StreamTube-<version>-linux-x86_64.tar.gz` and run
-`./install.sh`. It puts the app in `~/.local/bin` and adds a menu entry.
-Video plays through libmpv, so install it if you don't have it:
+## Downloads & Release Guide
 
-```sh
-sudo apt install libmpv2      # Debian 12+, Ubuntu 24.04+ (Ubuntu 22.04: libmpv1)
-sudo dnf install mpv-libs     # Fedora
-sudo pacman -S mpv            # Arch
-```
+Prebuilt packages for every platform are published on [**GitHub Releases**](https://github.com/wawan-wfs/WeTube-Stream/releases) and verified with `SHA256SUMS.txt` and build provenance attestations.
 
-**macOS (Apple Silicon), unofficial.** Releases may include a
-`StreamTube-<version>-macos-arm64-UNOFFICIAL.zip`. It is built from the
-[`community/macos-apple-silicon`](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/tree/community/macos-apple-silicon)
-branch, contributed by [William Wessex](https://github.com/wwessex). I don't have a
-Mac, so keeping that branch up to date and packaging it is done with the help of AI.
-It is **not tested on a real Mac by the maintainer** and isn't supported: use it at
-your own risk.
-It needs `brew install mpv`, and since it isn't notarised, macOS will warn before
-opening it.
+| Platform | Edition | Asset Pattern | Notes |
+| --- | --- | --- | --- |
+| **Windows (x64)** | **Installer** | `WeTubeStream-<ver>-windows-x64-setup.exe` | Per-user Inno Setup installer; bundles `libmpv-2.dll`, Vulkan loader fallback & `wetube-stream://` handler. |
+| **Windows (x64)** | **Portable** | `WeTubeStream-<ver>-windows-x64-portable.zip` | Extract anywhere and run `wetube-stream.exe` with no installation. Supports in-app self-update! |
+| **macOS (Apple Silicon)** | **Installer** | `WeTubeStream-<ver>-macos-arm64.dmg` | Drag `WeTube Stream.app` to `/Applications` (install `mpv` via `brew install mpv` for playback). |
+| **macOS (Apple Silicon)** | **Portable** | `WeTubeStream-<ver>-macos-arm64-portable.zip` | Standalone `.app` bundle ready to run. |
+| **macOS (Intel)** | **Installer / Portable** | `WeTubeStream-<ver>-macos-x86_64.dmg` / `-portable.zip` | Native `x86_64` builds for Intel Macs (`brew install mpv` for `libmpv`). |
+| **Linux (x86_64)** | **AppImage (Portable)** | `WeTubeStream-<ver>-linux-x86_64.AppImage` | Single executable bundling `libmpv` — runs on any modern distro without installing dependencies. |
+| **Linux (x86_64)** | **Portable Tarball** | `WeTubeStream-<ver>-linux-x86_64-portable.tar.gz` | Standalone binary + `.desktop` helper script (`install.sh`). |
+| **Linux (Debian / Ubuntu)** | **DEB Package** | `wetube-stream_<ver>_amd64.deb` | System integration via `apt install ./wetube-stream_*.deb`. |
+| **Linux (Fedora / RHEL)** | **RPM Package** | `wetube-stream-<ver>.x86_64.rpm` | System integration via `dnf install ./wetube-stream-*.rpm`. |
 
-Downloads above 360p need yt-dlp and FFmpeg. The app offers to fetch both the first
-time you need them, on Windows and Linux, or get them any time from *Settings → Downloads*.
-You can also install them with your package manager instead.
+### Choosing the Right Android APK
 
-### Verifying a download
+Android builds ship per-architecture split APKs (smallest download size) plus a **Universal APK** for convenience:
 
-Every file on a release is built by the public [Release workflow](.github/workflows/release.yml)
-on GitHub's runners. Each release lists the files' SHA-256 checksums in `SHA256SUMS.txt`,
-and each file has a signed build provenance attestation that ties it to the workflow
-run that built it. With the [GitHub CLI](https://cli.github.com):
+| APK File | Device Architecture | Who should pick this? |
+| --- | --- | --- |
+| **`WeTubeStream-<ver>-android-universal.apk`** | `arm64-v8a` + `armeabi-v7a` + `x86_64` | **Not sure what CPU/kernel your phone uses? Pick this!** Works on virtually every Android 8.0+ phone, tablet, or emulator. |
+| `WeTubeStream-<ver>-android-arm64-v8a.apk` | 64-bit ARM (`aarch64`) | Almost all modern Android smartphones & tablets (2018+). Smaller download size. |
+| `WeTubeStream-<ver>-android-armeabi-v7a.apk` | 32-bit ARM (`armv7`) | Older 32-bit Android phones or 32-bit Android Go devices. |
+| `WeTubeStream-<ver>-android-x86_64.apk` | 64-bit x86 (`x86_64`) | Android emulators (MuMu, Android Studio AVD, WSA) and x86 Chromebooks/tablets. |
 
-```sh
-gh attestation verify StreamTube-0.7.2-alpha-setup.exe --repo Avaneesh-Inamdar/Stream-Tube-Desktop
-```
+> [!TIP]
+> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.7.2-alpha (arm64-v8a)`).
 
-Releases are immutable once published, so their files can't be swapped afterwards.
-The in-app updater also checks the installer's SHA-256 before running it.
+---
 
-## Building
+## Automatic Updates & Version Checks
 
-You need:
+Both **Desktop** and **Android** connect directly to `wawan-wfs/WeTube-Stream` on GitHub Releases:
 
-- **Rust 1.85 or newer** (the crate uses the 2024 edition). Get it from [rustup.rs](https://rustup.rs).
-- **libmpv** — download a `mpv-dev-x86_64` archive from
-  [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases)
-  and put `libmpv-2.dll` in `third_party/mpv/`. It isn't in the repo because it's over 100 MB.
-- **yt-dlp** (optional, recommended) — on your `PATH`, or point to it in
-  *Settings → Backend & network*. It's used for downloads and as a fallback when
-  the built-in extractor can't get a stream.
+- **Status Badge:** Open **Settings → About** (Desktop or Mobile) to see whether you are running the **latest version** or an **outdated build** with the newest release tag.
+- **Automatic Startup Check:** Enabled by default (`Check for updates automatically` / `Cek pembaruan otomatis` — can be toggled off anytime in Settings) and supports skipping a specific release tag.
+- **Easy / Automatic Upgrade with SHA-256 Verification:**
+  - **Windows Setup:** Downloads the installer, verifies its GitHub SHA-256 digest, installs silently, and restarts WeTube Stream automatically.
+  - **Windows Portable:** Downloads the portable ZIP, verifies SHA-256, atomically swaps files in the portable folder, and relaunches automatically.
+  - **Linux AppImage:** Replaces `$APPIMAGE` atomically after SHA-256 verification and relaunches (or opens verified `.tar.gz`/packages).
+  - **macOS:** Downloads and verifies SHA-256 checksum before opening the `.dmg` / `.zip`.
+  - **Android:** Detects `Build.SUPPORTED_ABIS` automatically to download the exact split APK (or `universal.apk` fallback), verifies its SHA-256 digest, and launches Android's system package installer directly.
 
-Then:
+---
+
+## Build From Source
+
+Requires the current **stable Rust toolchain** (`rustup.rs`, Rust edition `2024`) with `--locked` builds.
+
+### Windows (x64)
+Install Visual Studio Build Tools (**Desktop development with C++** + Windows SDK), place `libmpv-2.dll` (from [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) in `third_party\mpv\` or alongside the `.exe`, then run:
 
 ```powershell
-git clone https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop.git
-cd Stream-Tube-Desktop
-cargo build --release
+cargo build --release --locked
+.\target\release\wetube-stream.exe
 ```
 
-The executable ends up at `target\release\streamtube.exe`. To run it somewhere
-else, copy `libmpv-2.dll` next to it.
+### Linux (x86_64)
+Install dependencies (Debian/Ubuntu example from [.github/workflows/linux.yml](.github/workflows/linux.yml)) and `libmpv`:
 
-To build the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
+```sh
+sudo apt install build-essential pkg-config cmake clang libmpv2 \
+  libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev
+cargo build --release --locked
+./target/release/wetube-stream
+```
+
+### macOS (Apple Silicon & Intel)
+Install Xcode Command Line Tools and `mpv` (`brew install mpv`), then build `.app` + `.dmg` + `-portable.zip`:
+
+```sh
+bash packaging/macos/build-app.sh
+```
+
+### Android (Kotlin + Jetpack Compose + Media3 + Rust NDK)
+Prerequisites: JDK 17 (`JAVA_HOME`), Android SDK 35 + Build-Tools 35.0.0 (`ANDROID_HOME`), Android NDK 27 (`ANDROID_NDK_HOME`), and Rust targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`):
 
 ```powershell
-ISCC.exe /DAppVersion=0.7.2-alpha installer\streamtube.iss
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+powershell -NoProfile -ExecutionPolicy Bypass -File mobile\android\build-apk.ps1
 ```
 
-It lands in `dist\`. On Linux, install the packages listed in
-[`.github/workflows/linux.yml`](.github/workflows/linux.yml) and run `cargo build --release`.
+Outputs split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and `universal` APKs under `mobile\android\app\build\outputs\apk\`.
 
-## Where things are stored
+---
 
-History and subscriptions go in `%APPDATA%\StreamTube\streamtube.db` on
-Windows and `~/.local/share/StreamTube/streamtube.db` on Linux. Settings (content
-filters, SponsorBlock choices and everything else) are kept in `settings.json` in the
-same folder, so they survive updates and signing out. If the database is ever
-damaged, it is rebuilt from what can still be read at the next start, and the
-damaged file is kept beside it. Set `STREAMTUBE_DATA_DIR` to keep everything
-somewhere else (for example a portable copy).
-If you used the app back when it was called Ferrotube, your old data is moved
-over automatically on first launch.
+## Data & Compatibility
 
-## Project layout
+Profiles store `settings.json` and `streamtube.db` in:
 
+| Platform | Default Data Directory |
+| --- | --- |
+| **Windows** | `%APPDATA%\WeTubeStream\` |
+| **macOS** | `~/Library/Application Support/WeTubeStream/` |
+| **Linux** | `${XDG_DATA_HOME:-~/.local/share}/WeTubeStream/` |
+| **Android** | App-private `filesDir` |
+
+- `WETUBE_STREAM_DATA_DIR` overrides the Desktop profile directory for isolated development or portable testing.
+- `yt-dlp` and `FFmpeg` are optional external tools for clip exports and downloads (Desktop can download them from **Settings → Downloads**).
+
+---
+
+## Project Architecture
+
+```text
+crates/wetube-core/         Shared Rust engine (InnerTube API, stream resolver, proxy, SQLite store, 10-language i18n)
+crates/wetube-android-ffi/  JNI bridge compiling to libwetube_android_ffi.so (arm64-v8a, armeabi-v7a, x86_64)
+mobile/android/             Native Android app (Kotlin, Jetpack Compose, Media3 ExoPlayer, PiP, Cast client, AppUpdater)
+src/                        Desktop GPUI application shell, Watch/Settings/Library pages, libmpv player, LAN Remote server, Updater
+installer/                  Windows Inno Setup script (wetube-stream.iss)
+packaging/                  Linux (.desktop, metainfo, install scripts) & macOS (.app / .dmg builder)
+scripts/                    Local release verification helper (verify-release.ps1)
+.github/workflows/          CI & tagged Release workflows for Windows, macOS, Linux & Android
 ```
-src/
-  api/       Innertube client, stream extraction, sign-in, SponsorBlock/DeArrow/RYD
-  player/    libmpv binding, playback controller, player UI, local stream proxy
-  ui/        app shell, pages (home, watch, shorts, settings, ...), cards, PiP window
-  feed.rs    local subscription feed
-  import.rs  Takeout / NewPipe / FreeTube / OPML import
-  store.rs   SQLite storage
-```
 
-## Known issues
+## Credits & License
 
-- YouTube sometimes answers with "Sign in to confirm you're not a bot". When that
-  happens, signing in inside the app or updating yt-dlp usually fixes it.
-- Windows is the main platform. The Linux build is new and less tested; macOS isn't built yet.
+**WeTube Stream by WFS Project**, forked from **Stream Tube by Avaneesh Inamdar**.
+Original attribution and dual copyright notices are preserved in [LICENSE](LICENSE).
 
-## Contributing
+Built with [GPUI](https://www.gpui.rs), [mpv](https://mpv.io), [Media3](https://developer.android.com/media/media3), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [SponsorBlock](https://sponsor.ajay.app), [DeArrow](https://dearrow.ajay.app), [Return YouTube Dislike](https://returnyoutubedislike.com), and the annotation archive saved by [Archive Team](https://wiki.archiveteam.org/index.php/YouTube/Annotations).
 
-Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build,
-what makes a PR easy to merge, and what won't be accepted.
-
-## Credits
-
-Stream Tube leans on a lot of other people's work:
-[mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp),
-[SponsorBlock](https://sponsor.ajay.app), [DeArrow](https://dearrow.ajay.app),
-[Return YouTube Dislike](https://returnyoutubedislike.com),
-[GPUI](https://www.gpui.rs), [FFmpeg](https://ffmpeg.org) and the annotation archive saved by
-[Archive Team](https://wiki.archiveteam.org/index.php/YouTube/Annotations).
-
-It's an independent project and isn't affiliated with or endorsed by YouTube or Google.
-
-## License
-
-[MIT](LICENSE)
+Licensed under the [MIT License](LICENSE). See [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) for third-party component notices. Independent project; not affiliated with or endorsed by YouTube or Google.

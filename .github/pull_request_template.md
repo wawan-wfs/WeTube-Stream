@@ -1,19 +1,24 @@
-## What this changes
+## Problem and change
 
-<!-- What does this PR do, and why? Link the issue if there is one (e.g. "For #12"). -->
+<!-- What failed or needed improvement? Describe resulting behavior. Link an existing issue if relevant. -->
 
-## How I tested it
+## Validation
 
-<!-- What you ran and tried in the app. Include the OS. -->
+<!-- List commands and app flows actually checked, OS, and any checks not run. -->
+
+- [ ] `cargo check --locked`
+- [ ] `cargo test --locked` (or explain why not run)
+- [ ] Ran affected app flow; include libmpv/backend details for playback changes
+- [ ] Release build/package checked when relevant
 
 ## Screenshots
 
-<!-- For anything visible. Delete this section if there's nothing to show. -->
+<!-- For visible changes: current branding, dark/light themes and small desktop window. Remove when not applicable. -->
 
-## Checklist
+## Review notes
 
-- [ ] One focused change
-- [ ] `cargo build --release` and `cargo test --release` pass
-- [ ] Tried the change in the running app
-- [ ] No new dependencies, or the PR explains why they're needed
-- [ ] Nothing sends data anywhere new
+- [ ] Focused diff; new dependencies explained
+- [ ] Existing copyright and third-party notices preserved
+- [ ] Profile/backup/link compatibility considered
+- [ ] No credentials, cookies or private profile data included
+- [ ] Network destinations and application updater behavior unchanged, or changes explained
