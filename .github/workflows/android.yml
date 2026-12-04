@@ -25,11 +25,8 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           log-accepted-android-sdk-licenses: false
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;27.2.12479018
+          # setup-android splits this input on spaces, not newlines.
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
 
       - name: Verify Android SDK 35 & NDK 27 paths
         run: |
