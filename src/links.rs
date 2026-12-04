@@ -152,6 +152,10 @@ pub fn register_scheme() {
 
 /// Whether a process with this id is running.
 fn process_alive(pid: u32) -> bool {
+    // PID zero is not an individual process on Unix (it denotes a process group).
+    if pid == 0 {
+        return false;
+    }
     #[cfg(windows)]
     {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -174,9 +178,28 @@ fn process_alive(pid: u32) -> bool {
             !ok || code == STILL_ACTIVE
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        std::path::Path::new(&format!("/proc/{pid}")).exists() || !std::path::Path::new("/proc/self").exists()
+        use std::ffi::c_int;
+        // POSIX kill accepts a signed pid_t. Reject out-of-range IDs rather than
+        // wrapping into negative process-group selectors.
+        let Ok(pid) = c_int::try_from(pid) else {
+            return false;
+        };
+        unsafe extern "C" {
+            fn kill(pid: c_int, sig: c_int) -> c_int;
+        }
+        // SAFETY: a positive PID and signal zero perform an existence/permission
+        // check without delivering a signal. EPERM also means the process exists.
+        if unsafe { kill(pid, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        // No supported process API: let the connection attempt determine liveness.
+        true
     }
 }
 
@@ -212,7 +235,21 @@ mod tests {
     #[test]
     fn alive() {
         assert!(super::process_alive(std::process::id()));
+        assert!(!super::process_alive(0));
         assert!(!super::process_alive(u32::MAX - 1));
+        assert!(!super::process_alive(u32::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaped_process_is_not_alive() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn test child");
+        let pid = child.id();
+        assert!(child.wait().expect("reap test child").success());
+        assert!(!super::process_alive(pid));
     }
 
     #[test]
