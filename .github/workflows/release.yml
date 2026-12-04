@@ -5,7 +5,7 @@ name: Release
 # for each file. Publishing the draft is left to a maintainer; once published,
 # immutable releases keep the files from being changed.
 #
-# Start it by pushing a version tag (git tag v0.7.2-alpha && git push origin v0.7.2-alpha)
+# Start it by pushing a version tag (git tag v0.7.3-alpha && git push origin v0.7.3-alpha)
 # or from the Actions tab, choosing the tag under "Use workflow from".
 
 on:
@@ -48,6 +48,25 @@ jobs:
             echo "::error::mobile/android/app/build.gradle.kts versionName ($android_ver) != $version"
             exit 1
           fi
+          # Ensure every workspace member and its locked package version agree.
+          VERSION="$version" python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          manifests = [Path("Cargo.toml"), Path("crates/wetube-core/Cargo.toml"),
+                       Path("crates/wetube-android-ffi/Cargo.toml")]
+          packages = {}
+          for path in manifests:
+              package = tomllib.loads(path.read_text())["package"]
+              assert package["version"] == version, f"Version mismatch: {path}"
+              packages[package["name"]] = version
+          lock = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          for name, expected in packages.items():
+              matches = [p["version"] for p in lock if p["name"] == name and "source" not in p]
+              assert matches == [expected], f"Lockfile mismatch for {name}: {matches}"
+          PY
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 

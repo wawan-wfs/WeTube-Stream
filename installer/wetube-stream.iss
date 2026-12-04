@@ -1,10 +1,10 @@
 ; WeTube Stream installer (Inno Setup 6)
-; Build:  ISCC.exe /DAppVersion=0.7.2-alpha installer\wetube-stream.iss
+; Build:  ISCC.exe /DAppVersion=0.7.3-alpha installer\wetube-stream.iss
 ; Needs a release build, third_party\mpv\libmpv-2.dll, and
 ; third_party\vulkan\vulkan-1.dll + LICENSE.txt (see README).
 
 #ifndef AppVersion
-  #define AppVersion "0.7.2-alpha"
+  #define AppVersion "0.7.3-alpha"
 #endif
 #define AppName "WeTube Stream"
 #define AppExe "wetube-stream.exe"
