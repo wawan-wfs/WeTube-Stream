@@ -26,7 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          # macos-15 ARM64 jobs were cancelled before runner setup three times.
+          # Use the supported standard macOS 26 Apple Silicon image instead.
+          - os: macos-26
             target: aarch64-apple-darwin
             arch: arm64
           - os: macos-15-intel
@@ -34,6 +36,16 @@ jobs:
             arch: x86_64
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Verify native runner architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          sw_vers
+          xcodebuild -version
+          actual=$(uname -m)
+          echo "Host architecture: $actual (expected $EXPECTED_ARCH)"
+          test "$actual" = "$EXPECTED_ARCH"
+
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
