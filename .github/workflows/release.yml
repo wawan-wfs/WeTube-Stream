@@ -79,16 +79,71 @@ jobs:
       id-token: write       # sign the attestations (Sigstore)
       attestations: write   # store them on GitHub
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
+          path: staging
+          merge-multiple: false
+
+      - name: Verify and collect exactly 14 standalone release packages
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path
+
+          v = os.environ["VERSION"]
+          root = Path("staging")
+          expected = {
+              "windows-x64": {
+                  f"WeTubeStream-{v}-windows-x64-setup.exe",
+                  f"WeTubeStream-{v}-windows-x64-portable.zip",
+              },
+              "linux-x86_64": {
+                  f"WeTubeStream-{v}-linux-x86_64-portable.tar.gz",
+                  f"WeTubeStream-{v}-linux-x86_64.AppImage",
+                  f"wetube-stream_{v}_amd64.deb",
+                  f"wetube-stream-{v}.x86_64.rpm",
+              },
+              "macos-arm64": {
+                  f"WeTubeStream-{v}-macos-arm64.dmg",
+                  f"WeTubeStream-{v}-macos-arm64-portable.zip",
+              },
+              "macos-x86_64": {
+                  f"WeTubeStream-{v}-macos-x86_64.dmg",
+                  f"WeTubeStream-{v}-macos-x86_64-portable.zip",
+              },
+              "android-apks": {
+                  f"WeTubeStream-{v}-android-{abi}.apk"
+                  for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")
+              },
+          }
+          assert set(p.name for p in root.iterdir()) == set(expected), "Unexpected or missing artifact groups"
+          dist = Path("dist")
+          dist.mkdir()
+          for group, names in expected.items():
+              files = list((root / group).iterdir())
+              assert {p.name for p in files} == names, f"Unexpected or missing packages in {group}"
+              for p in files:
+                  assert p.is_file() and not p.is_symlink() and p.stat().st_size > 0, f"Invalid package: {p}"
+                  out = dist / p.name
+                  assert not out.exists(), f"Duplicate package: {p.name}"
+                  shutil.copy2(p, out)
+          assert len(list(dist.iterdir())) == 14, "Expected exactly 14 packages"
+          PY
 
       - name: Checksums
         working-directory: dist
         run: |
           ls -l
           sha256sum -- * > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 14
+          sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Attest build provenance
@@ -105,17 +160,32 @@ jobs:
         run: |
           pre=()
           case "$VERSION" in *-*) pre=(--prerelease) ;; esac
+          notes_file=".github/release-notes/$TAG.md"
+          notes=(--generate-notes)
+          if [ -f "$notes_file" ]; then
+            notes=(--notes-file "$notes_file")
+          fi
           if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$state" != "true" ]; then
               echo "::error::release $TAG is already published; its files can't be replaced"
               exit 1
             fi
-            # a draft written by hand keeps its notes and gets the files
+            # Existing drafts only; never replace a published release.
             gh release upload "$TAG" dist/* --clobber
+            if [ -f "$notes_file" ]; then
+              gh release edit "$TAG" --notes-file "$notes_file"
+            fi
           else
             gh release create "$TAG" dist/* --draft --verify-tag "${pre[@]}" \
-              --title "WeTube Stream $VERSION" --generate-notes
+              --title "WeTube Stream $VERSION" "${notes[@]}"
           fi
+
+          # Confirm draft state and each individual asset name after upload.
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > actual-assets.txt
+          (cd dist && printf '%s\n' *) | LC_ALL=C sort > expected-assets.txt
+          diff -u expected-assets.txt actual-assets.txt
+          test "$(wc -l < actual-assets.txt)" -eq 15
 
           {
             echo "### Draft release $TAG is ready"
