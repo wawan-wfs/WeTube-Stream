@@ -30,6 +30,9 @@ test -n "$version"
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked | plutil -extract target_directory raw -o - -)
 binary="$target_dir/$target_sub/wetube-stream"
 test -x "$binary"
+actual_archs=$(lipo -archs "$binary")
+echo "Built binary architectures: $actual_archs (expected $ARCH_LABEL)" >&2
+test "$actual_archs" = "$ARCH_LABEL"
 
 minimum_system=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" { print $2 }')
 minimum_system="${minimum_system:-13.0}"

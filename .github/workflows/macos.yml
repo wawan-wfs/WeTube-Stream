@@ -26,25 +26,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-15 and macos-26 ARM64 jobs were repeatedly cancelled.
-          # Xcode 27 is a standard Apple Silicon hosted runner (free for public repos).
-          - os: xcode-27
-            target: aarch64-apple-darwin
-            arch: arm64
           - os: macos-15-intel
             target: x86_64-apple-darwin
             arch: x86_64
+            run_tests: true
+          # Cross-compile arm64 on macos-15-intel because hosted ARM64 pools
+          # (macos-15, macos-26, xcode-27) repeatedly hit 15m acquisition timeouts.
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+            arch: arm64
+            run_tests: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Verify native runner architecture
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
+      - name: Show macOS runner environment
         run: |
           sw_vers
           xcodebuild -version
-          actual=$(uname -m)
-          echo "Host architecture: $actual (expected $EXPECTED_ARCH)"
-          test "$actual" = "$EXPECTED_ARCH"
+          echo "Host architecture: $(uname -m) | Target: ${{ matrix.target }}"
 
       - uses: actions/checkout@v5
 
@@ -55,6 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test host target (${{ matrix.arch }})
+        if: matrix.run_tests
         run: |
           cargo test -p wetube-core --release --locked
           cargo test -p wetube-stream --release --locked
@@ -66,7 +65,7 @@ jobs:
           bash packaging/macos/build-app.sh ${{ matrix.target }} dist
           ls -lh dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: macos-${{ matrix.arch }}
           path: |

@@ -156,7 +156,7 @@ jobs:
           test -x /usr/bin/wetube-stream
           ls /usr/share/applications/wetube-stream.desktop
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux-x86_64
           path: |
