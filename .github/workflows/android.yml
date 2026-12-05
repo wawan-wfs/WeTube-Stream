@@ -21,6 +21,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
+            mobile/android/build.gradle.kts
+            mobile/android/settings.gradle.kts
+            mobile/android/app/build.gradle.kts
 
       - uses: android-actions/setup-android@v4
         with:
@@ -77,11 +83,36 @@ jobs:
           cp target/armv7-linux-androideabi/release/libwetube_android_ffi.so mobile/android/app/src/main/jniLibs/armeabi-v7a/
           cp target/x86_64-linux-android/release/libwetube_android_ffi.so mobile/android/app/src/main/jniLibs/x86_64/
 
-      - name: Gradle Lint & Build APKs (split + universal)
+      - name: Gradle Lint (debug)
         working-directory: mobile/android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
         run: |
           chmod +x gradlew
-          ./gradlew lintDebug assembleRelease --no-daemon
+          for attempt in 1 2; do
+            if ./gradlew lintDebug --no-daemon --stacktrace; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+
+      - name: Build release APKs (split + universal)
+        working-directory: mobile/android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+        run: |
+          for attempt in 1 2; do
+            if ./gradlew assembleRelease --no-daemon --stacktrace; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
 
       - name: Collect APKs
         run: |
