@@ -7,40 +7,73 @@ use std::time::Duration;
 pub const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
+fn build_agent() -> ureq::Agent {
+    let mut b = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .ip_family(crate::store::ip_family())
+        .user_agent(BROWSER_UA);
+    if let Some(p) = crate::store::proxy_setting() {
+        if let Ok(proxy) = ureq::Proxy::new(&p) {
+            b = b.proxy(Some(proxy));
+        }
+    }
+    b.build().into()
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let mut b = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .ip_family(crate::store::ip_family())
-            .user_agent(BROWSER_UA);
-        if let Some(p) = crate::store::proxy_setting() {
-            if let Ok(proxy) = ureq::Proxy::new(&p) {
-                b = b.proxy(Some(proxy));
-            }
-        }
-        b.build().into()
-    })
+    AGENT.get_or_init(build_agent)
+}
+
+fn is_transient_transport_err(err: &ureq::Error) -> bool {
+    matches!(
+        err,
+        ureq::Error::Io(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+    )
 }
 
 pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
-    let mut req = agent().get(url);
-    for (k, v) in headers {
-        req = req.header(*k, *v);
+    let mut last_err = None;
+    for attempt in 0..3 {
+        let client = if attempt == 0 {
+            None
+        } else {
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+            Some(build_agent())
+        };
+        let active_agent = client.as_ref().unwrap_or_else(|| agent());
+        let mut req = active_agent.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        match req.call() {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let mut buf = Vec::new();
+                resp.body_mut()
+                    .with_config()
+                    .limit(64 * 1024 * 1024)
+                    .reader()
+                    .read_to_end(&mut buf)?;
+                if status >= 400 {
+                    return Err(anyhow!("HTTP {status} for {url}"));
+                }
+                return Ok(buf);
+            }
+            Err(e) if is_transient_transport_err(&e) && attempt < 2 => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("GET {url}"))),
+        }
     }
-    let mut resp = req.call().with_context(|| format!("GET {url}"))?;
-    let status = resp.status().as_u16();
-    let mut buf = Vec::new();
-    resp.body_mut()
-        .with_config()
-        .limit(64 * 1024 * 1024)
-        .reader()
-        .read_to_end(&mut buf)?;
-    if status >= 400 {
-        return Err(anyhow!("HTTP {status} for {url}"));
-    }
-    Ok(buf)
+    Err(anyhow!(
+        "GET {url}: {}",
+        last_err.map(|e| e.to_string()).unwrap_or_else(|| "network error".into())
+    ))
 }
 
 pub fn get_text(url: &str) -> Result<String> {
@@ -61,23 +94,43 @@ pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
 }
 
 pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
-    let mut req = agent().post(url).header("Content-Type", "application/json");
-    for (k, v) in headers {
-        req = req.header(*k, *v);
+    let payload = serde_json::to_vec(body)?;
+    let mut last_err = None;
+    for attempt in 0..3 {
+        let client = if attempt == 0 {
+            None
+        } else {
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+            Some(build_agent())
+        };
+        let active_agent = client.as_ref().unwrap_or_else(|| agent());
+        let mut req = active_agent.post(url).header("Content-Type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        match req.send(&payload) {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let text = resp
+                    .body_mut()
+                    .with_config()
+                    .limit(64 * 1024 * 1024)
+                    .read_to_string()?;
+                if status >= 400 {
+                    return Err(anyhow!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+                }
+                return serde_json::from_str(&text).context("invalid json");
+            }
+            Err(e) if is_transient_transport_err(&e) && attempt < 2 => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("POST {url}"))),
+        }
     }
-    let mut resp = req
-        .send(serde_json::to_vec(body)?)
-        .with_context(|| format!("POST {url}"))?;
-    let status = resp.status().as_u16();
-    let text = resp
-        .body_mut()
-        .with_config()
-        .limit(64 * 1024 * 1024)
-        .read_to_string()?;
-    if status >= 400 {
-        return Err(anyhow!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
-    }
-    serde_json::from_str(&text).context("invalid json")
+    Err(anyhow!(
+        "POST {url}: {}",
+        last_err.map(|e| e.to_string()).unwrap_or_else(|| "network error".into())
+    ))
 }
 
 /// POST returning the status code and JSON body even for error statuses.

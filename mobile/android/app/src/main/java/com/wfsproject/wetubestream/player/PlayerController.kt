@@ -3,6 +3,7 @@ package com.wfsproject.wetubestream.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -162,6 +163,22 @@ class PlayerController(context: Context) {
         private set
     var jumpAheadEnabled: Boolean by mutableStateOf(true)
         private set
+    var abLoopStartSecs: Double? by mutableStateOf(null)
+        private set
+    var abLoopEndSecs: Double? by mutableStateOf(null)
+        private set
+    var abLoopLabel: String? by mutableStateOf(null)
+        private set
+    val abLoopSummary: String?
+        get() {
+            val a = abLoopStartSecs ?: return null
+            val b = abLoopEndSecs
+            return when {
+                b == null -> "A ${fmtAbTime(a)}…"
+                !abLoopLabel.isNullOrBlank() -> "↻ $abLoopLabel"
+                else -> "A ${fmtAbTime(a)} → B ${fmtAbTime(b)}"
+            }
+        }
 
     // Local Music Gallery mode
     var isLocalMusicMode: Boolean by mutableStateOf(false)
@@ -178,6 +195,10 @@ class PlayerController(context: Context) {
         get() = if (isLocalMusicMode) musicQueue.getOrNull(musicQueueIndex) else null
 
     private val audioFx = AudioFxController()
+    private val audioFxPrefs by lazy {
+        appContext.getSharedPreferences("wetube_audio_fx", Context.MODE_PRIVATE)
+    }
+    private var prefetchedNextId: String? = null
     private var sleepTimerJob: Job? = null
 
     private var lastSkippedBackToSecs: Double by mutableDoubleStateOf(0.0)
@@ -293,6 +314,11 @@ class PlayerController(context: Context) {
     }
 
     init {
+        audioPreset = audioFxPrefs.getString("audio_preset", "flat") ?: "flat"
+        audioBoostMb = audioFxPrefs.getInt("audio_boost_mb", 0).coerceIn(0, 1000)
+        stableVolume = audioFxPrefs.getBoolean("stable_volume", false)
+        audioFx.apply(audioPreset, audioBoostMb, stableVolume)
+
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
         future.addListener({
@@ -344,6 +370,8 @@ class PlayerController(context: Context) {
         isLocalMusicMode = false
         isOfflineMode = false
         lastOfflineItem = null
+        prefetchedNextId = null
+        clearAbLoop()
         lastRequestedVideoId = videoId
         val gen = ++loadGeneration
         loadJob?.cancel()
@@ -358,30 +386,52 @@ class PlayerController(context: Context) {
             lastSkippedNotice = null
             skippedUuids.clear()
             audioOnly = resolvedAudioOnly
-            WeTubeRepository.getWatchBundle(videoId, quality, resolvedAudioOnly).fold(
-                onSuccess = { bundle ->
-                    if (gen != loadGeneration || lastRequestedVideoId != videoId || isLocalMusicMode) return@fold
-                    activeBundle = bundle
-                    currentQuality = bundle.selectedQuality
-                    durationMs = bundle.durationSecs * 1000L
-                    loading = false
-                    ensureListenerAttached()
-                    val exo = exoPlayer
-                    if (exo != null) {
-                        playerReady = true
-                        attachMedia(exo, bundle, bundle.resumeSecs)
-                    } else {
-                        pendingBundle = bundle
-                        pendingResumeSecs = bundle.resumeSecs
-                    }
-                },
-                onFailure = { e ->
-                    if (gen != loadGeneration || lastRequestedVideoId != videoId) return@fold
-                    loading = false
-                    isBuffering = false
-                    error = e.message ?: "Playback error"
+
+            val wakeLock = runCatching {
+                val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WeTubeStream:ResolveStreams")?.apply {
+                    setReferenceCounted(false)
+                    acquire(20_000L)
                 }
-            )
+            }.getOrNull()
+
+            try {
+                var result: Result<WatchBundle>? = null
+                val delays = longArrayOf(1200L, 2500L)
+                for (attempt in 0..2) {
+                    val res = WeTubeRepository.getWatchBundle(videoId, quality, resolvedAudioOnly)
+                    result = res
+                    if (res.isSuccess || attempt == 2) break
+                    if (gen != loadGeneration || lastRequestedVideoId != videoId || isLocalMusicMode) return@launch
+                    delay(delays[attempt])
+                }
+                result?.fold(
+                    onSuccess = { bundle ->
+                        if (gen != loadGeneration || lastRequestedVideoId != videoId || isLocalMusicMode) return@fold
+                        activeBundle = bundle
+                        currentQuality = bundle.selectedQuality
+                        durationMs = bundle.durationSecs * 1000L
+                        loading = false
+                        ensureListenerAttached()
+                        val exo = exoPlayer
+                        if (exo != null) {
+                            playerReady = true
+                            attachMedia(exo, bundle, bundle.resumeSecs)
+                        } else {
+                            pendingBundle = bundle
+                            pendingResumeSecs = bundle.resumeSecs
+                        }
+                    },
+                    onFailure = { e ->
+                        if (gen != loadGeneration || lastRequestedVideoId != videoId) return@fold
+                        loading = false
+                        isBuffering = false
+                        error = e.message ?: "Playback error"
+                    }
+                )
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            }
         }
     }
 
@@ -414,6 +464,7 @@ class PlayerController(context: Context) {
         isLocalMusicMode = false
         isOfflineMode = true
         hasRenderedFirstFrame = false
+        clearAbLoop()
         loading = false
         error = null
         retryAttempt = 0
@@ -778,11 +829,21 @@ class PlayerController(context: Context) {
         zoomToFill = fill
     }
 
+    private fun persistLocalAudioFx(preset: String, boostMb: Int, stable: Boolean) {
+        audioFxPrefs.edit()
+            .putString("audio_preset", preset)
+            .putInt("audio_boost_mb", boostMb.coerceIn(0, 1000))
+            .putBoolean("stable_volume", stable)
+            .apply()
+    }
+
     fun syncSettings(settings: AppSettings) {
         audioPreset = settings.audioPreset
+        audioBoostMb = settings.audioBoostMb.coerceIn(0, 1000)
         stableVolume = settings.stableVolume
         ambientMode = settings.ambientMode
         jumpAheadEnabled = settings.jumpAhead
+        persistLocalAudioFx(audioPreset, audioBoostMb, stableVolume)
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
     }
 
@@ -790,6 +851,7 @@ class PlayerController(context: Context) {
         audioPreset = preset
         audioBoostMb = boostMb.coerceIn(0, 1000)
         stableVolume = stable
+        persistLocalAudioFx(audioPreset, audioBoostMb, stableVolume)
         exoPlayer?.audioSessionId?.let { audioFx.attach(it) }
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
     }
@@ -943,11 +1005,60 @@ class PlayerController(context: Context) {
         lastSkippedNotice = null
     }
 
+    private fun fmtAbTime(secs: Double): String {
+        val s = secs.toLong().coerceAtLeast(0L)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+    }
+
+    fun cycleAbLoop() {
+        val now = (positionMs / 1000.0).coerceAtLeast(0.0)
+        val a = abLoopStartSecs
+        val b = abLoopEndSecs
+        when {
+            a == null -> {
+                abLoopStartSecs = now
+                abLoopEndSecs = null
+                abLoopLabel = null
+            }
+            b == null -> {
+                val lo = minOf(a, now)
+                val hi = maxOf(a, now)
+                if (hi - lo < 0.5) {
+                    clearAbLoop()
+                } else {
+                    abLoopStartSecs = lo
+                    abLoopEndSecs = hi
+                    abLoopLabel = null
+                }
+            }
+            else -> clearAbLoop()
+        }
+    }
+
+    fun setAbLoopRange(startSecs: Double, endSecs: Double, label: String? = null) {
+        val lo = startSecs.coerceAtLeast(0.0)
+        if (endSecs <= lo + 0.4) return
+        abLoopStartSecs = lo
+        abLoopEndSecs = endSecs
+        abLoopLabel = label?.trim()?.takeIf { it.isNotEmpty() }
+        seekToMs((lo * 1000.0).toLong())
+    }
+
+    fun clearAbLoop() {
+        abLoopStartSecs = null
+        abLoopEndSecs = null
+        abLoopLabel = null
+    }
+
     fun dismissSkipNotice() {
         lastSkippedNotice = null
     }
 
     fun stopAndClear() {
+        clearAbLoop()
         val b = activeBundle
         val pos = positionMs / 1000.0
         val dur = (durationMs / 1000.0).coerceAtLeast(b?.durationSecs?.toDouble() ?: 0.0)
@@ -1142,10 +1253,31 @@ class PlayerController(context: Context) {
                 isPlaying = exo.isPlaying
                 isBuffering = exo.playbackState == Player.STATE_BUFFERING
 
+                val abA = abLoopStartSecs
+                val abB = abLoopEndSecs
+                if (exo.isPlaying && abA != null && abB != null && positionMs >= (abB * 1000.0).toLong()) {
+                    exo.seekTo((abA * 1000.0).toLong())
+                }
+
                 val bundle = activeBundle
                 if (bundle != null && exo.isPlaying && !isOfflineMode) {
                     val posSecs = positionMs / 1000.0
                     checkSponsorBlock(exo, bundle.sponsorSegments, posSecs)
+                    if (!isLocalMusicMode && !repeatOne && !sleepEndOfVideo && durationMs > 30_000L) {
+                        val remainingMs = durationMs - positionMs
+                        if (remainingMs in 1_000L..30_000L) {
+                            val nextId = queue.getOrNull(queueIndex + 1)?.id
+                                ?: if (autoplayNext) bundle.related.firstOrNull()?.id else null
+                            if (!nextId.isNullOrBlank() && nextId != bundle.video.id && nextId != prefetchedNextId) {
+                                prefetchedNextId = nextId
+                                val q = currentQuality
+                                val ao = audioOnly
+                                scope.launch {
+                                    runCatching { WeTubeRepository.getWatchBundleForDownload(nextId, q, ao) }
+                                }
+                            }
+                        }
+                    }
                     tick++
                     if (tick % 14 == 0) {
                         val durSecs = (durationMs / 1000.0).coerceAtLeast(bundle.durationSecs.toDouble())
