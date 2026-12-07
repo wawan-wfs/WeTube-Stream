@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
@@ -415,18 +417,20 @@ fun WatchScreen(
                                 .fillMaxSize()
                                 .background(Color(0x88000000))
                         )
-                        Surface(
-                            color = Color(0xCC000000),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        if (!controlsVisible) {
+                            Surface(
+                                color = Color(0xCC000000),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
                             ) {
-                                Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(tr("player.audio_only"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(tr("player.audio_only"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -649,6 +653,26 @@ fun WatchScreen(
                         modifier = Modifier.align(Alignment.TopStart).padding(top = 42.dp, start = 4.dp),
                         onClose = { showStatsOverlay = false }
                     )
+                }
+
+                controller.abLoopSummary?.takeIf { !screenLocked }?.let { summary ->
+                    Surface(
+                        color = Color(0xDD141418),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = if (showStatsOverlay) 128.dp else 48.dp, start = 12.dp)
+                            .clickable { controller.clearAbLoop() }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(Icons.Default.Repeat, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("$summary ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
 
                 val jumpTarget = if (!screenLocked) controller.jumpAheadTargetSecs() else null
@@ -879,6 +903,23 @@ fun WatchScreen(
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
+                                if (isFullscreen) {
+                                    IconButton(
+                                        onClick = {
+                                            screenLocked = true
+                                            unlockHintVisible = true
+                                            controlsVisible = false
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Lock,
+                                            contentDescription = tr("mobile.lock_screen"),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
                                 if (!isFullscreen) {
                                     IconButton(onClick = onEnterPip, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1278,13 +1319,31 @@ fun WatchScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
                         ) {
-                            items(bundle.chapters.take(20)) { ch ->
-                                OutlinedButton(
-                                    onClick = { controller.seekToMs((ch.startSecs * 1000.0).toLong()) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            itemsIndexed(bundle.chapters.take(20)) { idx, ch ->
+                                val nextEnd = bundle.chapters.getOrNull(idx + 1)?.startSecs
+                                    ?: bundle.durationSecs.toDouble().coerceAtLeast(ch.startSecs + 5.0)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Text("${fmtSecs(ch.startSecs.toLong())} • ${ch.title}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    OutlinedButton(
+                                        onClick = { controller.seekToMs((ch.startSecs * 1000.0).toLong()) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("${fmtSecs(ch.startSecs.toLong())} • ${ch.title}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(
+                                        onClick = { controller.setAbLoopRange(ch.startSecs, nextEnd, ch.title) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Repeat,
+                                            contentDescription = "Loop chapter",
+                                            tint = if (controller.abLoopLabel == ch.title) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1414,6 +1473,14 @@ fun WatchScreen(
                     showQueueSheet = true
                 }
                 SettingSheetItem(
+                    Icons.Default.Repeat,
+                    tr("player.ab_loop"),
+                    controller.abLoopSummary ?: tr("common.off")
+                ) {
+                    showSettingsSheet = false
+                    controller.cycleAbLoop()
+                }
+                SettingSheetItem(
                     Icons.Default.NightsStay,
                     tr("mobile.sleep_timer"),
                     controller.sleepTimerLabel ?: tr("common.off")
@@ -1421,10 +1488,16 @@ fun WatchScreen(
                     showSettingsSheet = false
                     showSleepSheet = true
                 }
+                val fxSummary = buildString {
+                    append(controller.audioPreset.replaceFirstChar { it.uppercaseChar() })
+                    if (controller.audioBoostMb > 0) {
+                        append(" · +${controller.audioBoostMb / 100} dB")
+                    }
+                }
                 SettingSheetItem(
                     Icons.Default.GraphicEq,
                     tr("mobile.audio_fx"),
-                    controller.audioPreset.replaceFirstChar { it.uppercaseChar() }
+                    fxSummary
                 ) {
                     showSettingsSheet = false
                     showAudioFxSheet = true
@@ -1844,9 +1917,10 @@ fun WatchScreen(
         AudioFxSheet(
             controller = controller,
             tr = tr,
-            onPersistAudio = { preset, stable ->
+            onPersistAudio = { preset, boostMb, stable ->
                 onPatchSettings {
                     put("audio_preset", preset)
+                    put("audio_boost_mb", boostMb)
                     put("stable_volume", stable)
                 }
             },
