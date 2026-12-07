@@ -28,10 +28,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -398,11 +400,21 @@ fun SearchScreen(
                 }
             } else if (loading) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = YouTubeColors.Red)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             } else if (error != null) {
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error!!, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { if (submitted.isNotBlank()) submit(submitted) }) {
+                            Text(tr("common.retry"))
+                        }
+                    }
+                }
+            } else if (channels.isEmpty() && playlists.isEmpty() && results.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 LazyColumn(
@@ -466,7 +478,7 @@ fun SearchScreen(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
-                                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = YouTubeColors.Red)
+                                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -509,7 +521,7 @@ fun SearchScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (loadingMore) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = YouTubeColors.Red)
+                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                 } else {
                                     OutlinedButton(onClick = { loadMore() }) {
                                         Text(tr("common.load_more"))
@@ -528,6 +540,8 @@ fun SearchScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -545,37 +559,37 @@ fun SearchScreen(
                         filterDuration = 0
                         filterKind = 0
                     }) {
-                        Text(tr("common.clear"), color = YouTubeColors.Red)
+                        Text(tr("common.clear"), color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 HorizontalDivider()
 
                 SearchFilterGroup(
-                    title = "Sort by",
+                    title = tr("mobile.sort_by"),
                     options = listOf(
                         0 to tr("mobile.sort_relevance"),
                         1 to tr("mobile.sort_date"),
                         2 to tr("mobile.sort_views"),
-                        3 to "Rating"
+                        3 to tr("mobile.sort_rating")
                     ),
                     selected = filterSort,
                     onSelect = { filterSort = it }
                 )
                 SearchFilterGroup(
-                    title = "Upload date",
+                    title = tr("mobile.upload_date"),
                     options = listOf(
                         0 to tr("mobile.filter_all"),
-                        1 to "Last hour",
+                        1 to tr("mobile.filter_hour"),
                         2 to tr("mobile.filter_today"),
                         3 to tr("mobile.filter_week"),
                         4 to tr("mobile.filter_month"),
-                        5 to "Year"
+                        5 to tr("mobile.filter_year")
                     ),
                     selected = filterDate,
                     onSelect = { filterDate = it }
                 )
                 SearchFilterGroup(
-                    title = "Duration",
+                    title = tr("mobile.duration"),
                     options = listOf(
                         0 to tr("mobile.filter_all"),
                         1 to tr("mobile.filter_short"),
@@ -586,7 +600,7 @@ fun SearchScreen(
                     onSelect = { filterDuration = it }
                 )
                 SearchFilterGroup(
-                    title = "Type",
+                    title = tr("mobile.type"),
                     options = listOf(
                         0 to tr("mobile.filter_all"),
                         1 to tr("mobile.videos"),
@@ -601,7 +615,10 @@ fun SearchScreen(
                         showFilterSheet = false
                         if (submitted.isNotBlank()) submit(submitted)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(tr("common.ok"))
@@ -628,8 +645,8 @@ private fun SearchFilterGroup(
                     onClick = { onSelect(idx) },
                     label = { Text(label, fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = YouTubeColors.Red,
-                        selectedLabelColor = Color.White
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     )
                 )
             }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -356,7 +357,7 @@ fun ShortsScreen(
                             ShortActionButton(
                                 icon = Icons.Default.ThumbUp,
                                 label = likesLabel,
-                                tint = if (curRating == 1) YouTubeColors.Red else Color.White,
+                                tint = if (curRating == 1) MaterialTheme.colorScheme.primary else Color.White,
                                 onClick = {
                                     val next = if (curRating == 1) 0 else 1
                                     ratingByVideo[shortItem.id] = next
@@ -370,7 +371,7 @@ fun ShortsScreen(
                             ShortActionButton(
                                 icon = Icons.Default.ThumbDown,
                                 label = "Dislike",
-                                tint = if (curRating == -1) YouTubeColors.Red else Color.White,
+                                tint = if (curRating == -1) MaterialTheme.colorScheme.primary else Color.White,
                                 onClick = {
                                     val next = if (curRating == -1) 0 else -1
                                     ratingByVideo[shortItem.id] = next
@@ -464,14 +465,14 @@ fun ShortsScreen(
                                         modifier = Modifier
                                             .fillMaxWidth(frac)
                                             .height(2.5.dp)
-                                            .background(YouTubeColors.Red)
+                                            .background(MaterialTheme.colorScheme.primary)
                                     )
                                 }
                             }
                         }
 
                         Surface(
-                            color = YouTubeColors.Red,
+                            color = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(6.dp),
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -480,7 +481,7 @@ fun ShortsScreen(
                         ) {
                             Text(
                                 text = tr("nav.shorts"),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -494,7 +495,7 @@ fun ShortsScreen(
 
     if (showCommentsSheet) {
         ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 Text(
                     "${tr("shorts.comments")} • $commentsVideoTitle",
                     style = MaterialTheme.typography.titleMedium,
@@ -505,7 +506,7 @@ fun ShortsScreen(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 if (commentsLoading && comments.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = YouTubeColors.Red)
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 } else {
                     LazyColumn(

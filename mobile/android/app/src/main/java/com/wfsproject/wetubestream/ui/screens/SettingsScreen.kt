@@ -453,7 +453,7 @@ fun SettingsScreen(
                                         }
                                     }
                                 }) {
-                                    Text(tr("common.delete"), color = YouTubeColors.Red)
+                                    Text(tr("common.delete"), color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -546,7 +546,7 @@ fun SettingsScreen(
                     }
                     statusMessage?.let { msg ->
                         Spacer(Modifier.height(6.dp))
-                        Text(msg, fontSize = 12.sp, color = YouTubeColors.Red, fontWeight = FontWeight.Medium)
+                        Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                     }
                 }
 

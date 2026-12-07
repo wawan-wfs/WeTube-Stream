@@ -128,6 +128,7 @@ fun LibraryScreen(
     var showRenamePlaylist by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
     var showDeletePlaylistConfirm by remember { mutableStateOf(false) }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
 
     fun refreshAll() {
         scope.launch {
@@ -313,7 +314,10 @@ fun LibraryScreen(
                                 WeTubeRepository.getPlaylists().onSuccess { playlists = it }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
                     ) { Text(tr("common.delete")) }
                 },
                 dismissButton = { TextButton(onClick = { showDeletePlaylistConfirm = false }) { Text(tr("common.cancel")) } }
@@ -338,16 +342,36 @@ fun LibraryScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = {
-                    scope.launch {
-                        WeTubeRepository.clearHistory()
-                        history = emptyList()
-                    }
-                }) {
+                TextButton(onClick = { showClearHistoryConfirm = true }) {
                     Text(tr("common.clear"), color = MaterialTheme.colorScheme.error)
                 }
             }
             HorizontalDivider()
+            if (showClearHistoryConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showClearHistoryConfirm = false },
+                    title = { Text(tr("common.clear")) },
+                    text = { Text(tr("mobile.clear_history_confirm")) },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showClearHistoryConfirm = false
+                                scope.launch {
+                                    WeTubeRepository.clearHistory()
+                                    history = emptyList()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        ) { Text(tr("common.delete")) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearHistoryConfirm = false }) { Text(tr("common.cancel")) }
+                    }
+                )
+            }
             LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
                 items(history, key = { it.video.id }) { entry ->
                     val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat() else null
@@ -449,7 +473,7 @@ fun LibraryScreen(
                         }
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.WatchLater, contentDescription = null, tint = YouTubeColors.Red)
+                        Icon(Icons.Default.WatchLater, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(tr("nav.watch_later"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -476,7 +500,7 @@ fun LibraryScreen(
                         }
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = YouTubeColors.Red)
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(tr("nav.favorites"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -566,7 +590,7 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth(frac)
                                                 .height(3.dp)
-                                                .background(YouTubeColors.Red)
+                                                .background(MaterialTheme.colorScheme.primary)
                                         )
                                     }
                                 }
@@ -734,7 +758,7 @@ fun LibraryScreen(
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(n.videoTitle, style = MaterialTheme.typography.labelMedium, color = YouTubeColors.Red, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(n.videoTitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(n.note, style = MaterialTheme.typography.bodyMedium)
                         }
                         IconButton(onClick = {

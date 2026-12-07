@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -40,8 +42,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -120,12 +124,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,6 +213,8 @@ fun WatchScreen(
     val activity = context as? Activity
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val cfg = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val bundle = controller.activeBundle
     var subscribed by remember(bundle?.channelId) { mutableStateOf(bundle?.isSubscribed ?: false) }
@@ -392,10 +401,17 @@ fun WatchScreen(
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            val playerFrameWrapper = if (isFullscreen) {
-                Modifier.fillMaxSize().background(Color.Black)
-            } else {
-                Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().aspectRatio(16f / 9f)
+            val playerFrameWrapper = when {
+                isFullscreen -> Modifier.fillMaxSize().background(Color.Black)
+                cfg.screenWidthDp > cfg.screenHeightDp -> {
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .statusBarsPadding()
+                        .heightIn(max = (cfg.screenHeightDp * 0.45f).dp)
+                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                }
+                else -> Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().aspectRatio(16f / 9f)
             }
 
             Box(modifier = playerFrameWrapper) {
@@ -574,6 +590,7 @@ fun WatchScreen(
                                 },
                                 onDoubleTap = { offset ->
                                     if (screenLocked) return@detectTapGestures
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val width = size.width.toFloat().coerceAtLeast(1f)
                                     if (offset.x < width * 0.45f) {
                                         controller.seekByMs(-10_000L)
@@ -587,6 +604,7 @@ fun WatchScreen(
                                 },
                                 onLongPress = {
                                     if (!screenLocked && !controller.loading && controller.error == null) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         controller.startBoost2x()
                                     }
                                 }
@@ -695,7 +713,7 @@ fun WatchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Icon(Icons.Default.Repeat, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("$summary ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -749,7 +767,7 @@ fun WatchScreen(
                         ) {
                             Text(tr("mobile.jump_ahead"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Default.FastForward, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -780,7 +798,7 @@ fun WatchScreen(
                 if (controller.loading || controller.isBuffering) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
-                        color = YouTubeColors.Red
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -797,7 +815,7 @@ fun WatchScreen(
                             modifier = Modifier
                                 .fillMaxWidth(playedFraction)
                                 .height(2.dp)
-                                .background(YouTubeColors.Red)
+                                .background(MaterialTheme.colorScheme.primary)
                         )
                     }
                 }
@@ -817,6 +835,7 @@ fun WatchScreen(
                                     colors = listOf(Color(0x99000000), Color(0x33000000), Color(0xAA000000))
                                 )
                             )
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier)
                     ) {
                         Row(
                             modifier = Modifier
@@ -828,7 +847,7 @@ fun WatchScreen(
                             IconButton(onClick = {
                                 if (isFullscreen) onSetFullscreen(false) else onBack()
                             }) {
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize", tint = Color.White)
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = tr("mobile.minimize"), tint = Color.White)
                             }
                             if (isFullscreen && bundle != null) {
                                 Text(
@@ -848,7 +867,7 @@ fun WatchScreen(
                                     Icon(
                                         Icons.Default.ClosedCaption,
                                         contentDescription = tr("player.captions"),
-                                        tint = if (controller.activeCaptionLang != null) YouTubeColors.Red else Color.White
+                                        tint = if (controller.activeCaptionLang != null) MaterialTheme.colorScheme.primary else Color.White
                                     )
                                 }
                             }
@@ -857,15 +876,15 @@ fun WatchScreen(
                                     Icon(
                                         if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                                         contentDescription = tr("mobile.cast_remote"),
-                                        tint = if (isCastConnected) YouTubeColors.Red else Color.White
+                                        tint = if (isCastConnected) MaterialTheme.colorScheme.primary else Color.White
                                     )
                                 }
                             }
                             IconButton(onClick = { controller.toggleRepeat() }) {
                                 Icon(
                                     Icons.Default.RepeatOne,
-                                    contentDescription = "Loop",
-                                    tint = if (controller.repeatOne) YouTubeColors.Red else Color.White
+                                    contentDescription = tr("player.ab_loop"),
+                                    tint = if (controller.repeatOne) MaterialTheme.colorScheme.primary else Color.White
                                 )
                             }
                             IconButton(onClick = { showSettingsSheet = true }) {
@@ -883,9 +902,9 @@ fun WatchScreen(
                             ) {
                                 IconButton(
                                     onClick = { controller.playPrevious() },
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(30.dp))
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), tint = Color.White, modifier = Modifier.size(30.dp))
                                 }
                                 Surface(
                                     color = Color(0x77000000),
@@ -895,7 +914,7 @@ fun WatchScreen(
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = "Play/Pause",
+                                            contentDescription = tr("mobile.play_pause"),
                                             tint = Color.White,
                                             modifier = Modifier.size(36.dp)
                                         )
@@ -904,11 +923,11 @@ fun WatchScreen(
                                 IconButton(
                                     onClick = { controller.playNext() },
                                     enabled = hasNextTrack,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.SkipNext,
-                                        contentDescription = "Next",
+                                        contentDescription = tr("mobile.next"),
                                         tint = if (hasNextTrack) Color.White else Color(0x66FFFFFF),
                                         modifier = Modifier.size(30.dp)
                                     )
@@ -964,11 +983,12 @@ fun WatchScreen(
                                 if (isFullscreen) {
                                     IconButton(
                                         onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             screenLocked = true
                                             unlockHintVisible = true
                                             controlsVisible = false
                                         },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
                                             Icons.Default.Lock,
@@ -1029,7 +1049,7 @@ fun WatchScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "Unskip",
-                                color = YouTubeColors.Red,
+                                color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { controller.unskipLastSegment() }
@@ -1051,7 +1071,10 @@ fun WatchScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = { controller.retryCurrent() },
-                                colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -1084,7 +1107,7 @@ fun WatchScreen(
 
             if (bundle == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (controller.loading) CircularProgressIndicator(color = YouTubeColors.Red)
+                    if (controller.loading) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 return@Column
             }
@@ -1214,7 +1237,7 @@ fun WatchScreen(
                                         Icon(
                                             Icons.Default.ThumbUp,
                                             contentDescription = "Like",
-                                            tint = if (liked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                                            tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(17.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
@@ -1222,7 +1245,7 @@ fun WatchScreen(
                                             likes,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = if (liked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                            color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                                         )
                                     }
                                     Text("  |  ", color = MaterialTheme.colorScheme.outline)
@@ -1236,7 +1259,7 @@ fun WatchScreen(
                                         Icon(
                                             Icons.Default.ThumbDown,
                                             contentDescription = "Dislike",
-                                            tint = if (disliked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                                            tint = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(17.dp)
                                         )
                                         bundle.dislikes?.let { d ->
@@ -1245,7 +1268,7 @@ fun WatchScreen(
                                                 formatCompactCount(d),
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium,
-                                                color = if (disliked) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                                color = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                                             )
                                         }
                                     }
@@ -1393,12 +1416,12 @@ fun WatchScreen(
                                     }
                                     IconButton(
                                         onClick = { controller.setAbLoopRange(ch.startSecs, nextEnd, ch.title) },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
                                             Icons.Default.Repeat,
                                             contentDescription = "Loop chapter",
-                                            tint = if (controller.abLoopLabel == ch.title) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (controller.abLoopLabel == ch.title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -1433,7 +1456,7 @@ fun WatchScreen(
                             ) {
                                 Text(
                                     fmtSecs(n.timestampSecs.toLong()),
-                                    color = YouTubeColors.Red,
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -1478,7 +1501,13 @@ fun WatchScreen(
 
     if (showSettingsSheet && bundle != null) {
         ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp)
+            ) {
                 val qualitySummary = when {
                     controller.audioOnly -> tr("player.audio_only")
                     controller.currentQuality == 0 && controller.activeVideoHeight > 0 ->
@@ -1676,8 +1705,8 @@ fun WatchScreen(
                             },
                             label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YouTubeColors.Red,
-                                selectedLabelColor = Color.White
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )
                         Spacer(Modifier.width(6.dp))
@@ -1693,8 +1722,8 @@ fun WatchScreen(
                             },
                             label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YouTubeColors.Red,
-                                selectedLabelColor = Color.White
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )
                     }
@@ -1702,7 +1731,7 @@ fun WatchScreen(
                 HorizontalDivider()
                 if (commentsLoading && comments.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = YouTubeColors.Red)
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 } else {
                     LazyColumn(
@@ -1748,7 +1777,7 @@ fun WatchScreen(
                                                         text = if (loadingRepliesId == c.id) "..." else repLabel,
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = YouTubeColors.Red,
+                                                        color = MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.clickable {
                                                             if (repliesByComment.containsKey(c.id)) {
                                                                 repliesByComment = repliesByComment - c.id
@@ -1830,7 +1859,7 @@ fun WatchScreen(
             onDismissRequest = { showQualityDialog = false },
             title = { Text(tr("player.quality")) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     val isAuto = controller.currentQuality == 0
                     val autoTitle = buildString {
                         if (isAuto) append("✓ ")
@@ -1850,7 +1879,7 @@ fun WatchScreen(
                             Text(
                                 autoTitle,
                                 fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isAuto) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                                color = if (isAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 tr("player.quality_auto_desc"),
@@ -1877,7 +1906,7 @@ fun WatchScreen(
                                 text = if (active) "✓ $label" else label,
                                 modifier = Modifier.fillMaxWidth(),
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                color = if (active) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -1892,7 +1921,7 @@ fun WatchScreen(
             onDismissRequest = { showSpeedDialog = false },
             title = { Text(tr("player.speed")) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { sp ->
                         TextButton(onClick = {
                             showSpeedDialog = false
@@ -2080,6 +2109,7 @@ private fun YouTubeSeekBar(
             }
         }
 
+        val accentColor = MaterialTheme.colorScheme.primary
         Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
             val cy = size.height / 2f
             val trackH = 3.dp.toPx()
@@ -2100,11 +2130,11 @@ private fun YouTubeSeekBar(
                     size = Size(bufW, trackH)
                 )
             }
-            // Played red track
+            // Played accent track
             val playW = size.width * activeFrac.coerceIn(0f, 1f)
             if (playW > 0f) {
                 drawRect(
-                    color = YouTubeColors.Red,
+                    color = accentColor,
                     topLeft = Offset(0f, topY),
                     size = Size(playW, trackH)
                 )
@@ -2121,10 +2151,10 @@ private fun YouTubeSeekBar(
                     )
                 }
             }
-            // Crisp YouTube red scrubber dot
+            // Crisp scrubber dot
             val thumbRadius = if (dragging) 8.dp.toPx() else 6.dp.toPx()
             drawCircle(
-                color = YouTubeColors.Red,
+                color = accentColor,
                 radius = thumbRadius,
                 center = Offset(playW.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius)), cy)
             )
@@ -2140,7 +2170,7 @@ private fun ActionPill(
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (highlighted) YouTubeColors.Red.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
@@ -2153,7 +2183,7 @@ private fun ActionPill(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (highlighted) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground,
+                tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.size(17.dp)
             )
             Spacer(Modifier.width(6.dp))
@@ -2161,7 +2191,7 @@ private fun ActionPill(
                 text = label,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (highlighted) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
             )
         }
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -150,7 +154,7 @@ fun SubscriptionsScreen(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .then(
-                                        if (active) Modifier.border(2.5.dp, YouTubeColors.Red, CircleShape).padding(3.dp)
+                                        if (active) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(3.dp)
                                         else Modifier
                                     ),
                                 contentAlignment = Alignment.Center
@@ -239,7 +243,7 @@ fun SubscriptionsScreen(
                     searchOpen = !searchOpen
                     if (!searchOpen) feedQuery = ""
                 },
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     if (searchOpen) Icons.Default.Close else Icons.Default.Search,
@@ -282,7 +286,7 @@ fun SubscriptionsScreen(
                             newGroupChannels = emptySet()
                             showCreateGroupDialog = true
                         },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = tr("mobile.channel_groups"), modifier = Modifier.size(18.dp))
                     }
@@ -339,28 +343,65 @@ fun SubscriptionsScreen(
                 onRefresh = { load(true) },
                 modifier = Modifier.fillMaxSize()
             ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
-                ) {
-                    items(visible, key = { it.id }) { v ->
-                        YouTubeVideoCard(
-                            video = v,
-                            tr = tr,
-                            isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                            onClick = { onPlayVideo(v) },
-                            onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                { onOpenChannel(cid) }
-                            },
-                            onDownloadClick = { onDownloadVideo(v) },
-                            onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                            onShareClick = { onShareVideo(v) },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onBlockChannel = onBlockChannel,
-                            onCastToDesktop = onCastToDesktop,
-                            onQueueOnDesktop = onQueueOnDesktop
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val cols = when {
+                        maxWidth >= 840.dp -> 3
+                        maxWidth >= 600.dp -> 2
+                        else -> 1
+                    }
+                    if (cols == 1) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+                        ) {
+                            items(visible, key = { it.id }) { v ->
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(cols),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(visible, key = { it.id }) { v ->
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -251,15 +251,15 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = { loadCore() },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = YouTubeColors.Red,
-                                        contentColor = Color.White
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
                                     )
                                 ) {
                                     Text("Retry")
                                 }
                             } else {
                                 CircularProgressIndicator(
-                                    color = YouTubeColors.Red,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(28.dp),
                                     strokeWidth = 2.5.dp
                                 )

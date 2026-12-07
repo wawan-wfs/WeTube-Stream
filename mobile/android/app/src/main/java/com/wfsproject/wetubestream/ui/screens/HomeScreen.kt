@@ -2,6 +2,7 @@ package com.wfsproject.wetubestream.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -142,7 +147,7 @@ fun HomeScreen(
             }
             IconButton(
                 onClick = { load(selectedTab, forceRefresh = true) },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     Icons.Default.Refresh,
@@ -175,41 +180,94 @@ fun HomeScreen(
                 onRefresh = { load(selectedTab, forceRefresh = true) },
                 modifier = Modifier.fillMaxSize()
             ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
-                ) {
-                    items(videos, key = { it.id }) { v ->
-                        YouTubeVideoCard(
-                            video = v,
-                            tr = tr,
-                            isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                            onClick = { onPlayVideo(v) },
-                            onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                { onOpenChannel(cid) }
-                            },
-                            onDownloadClick = { onDownloadVideo(v) },
-                            onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                            onShareClick = { onShareVideo(v) },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onBlockChannel = onBlockChannel,
-                            onCastToDesktop = onCastToDesktop,
-                            onQueueOnDesktop = onQueueOnDesktop
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val cols = when {
+                        maxWidth >= 840.dp -> 3
+                        maxWidth >= 600.dp -> 2
+                        else -> 1
                     }
-                    if (continuation != null) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (loadingMore) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = YouTubeColors.Red)
-                                } else {
-                                    OutlinedButton(onClick = { loadMore() }) {
-                                        Text(tr("common.load_more"))
+                    if (cols == 1) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+                        ) {
+                            items(videos, key = { it.id }) { v ->
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                            if (continuation != null) {
+                                item {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            OutlinedButton(onClick = { loadMore() }) {
+                                                Text(tr("common.load_more"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(cols),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(videos, key = { it.id }) { v ->
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                            if (continuation != null) {
+                                item(span = { GridItemSpan(cols) }) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            OutlinedButton(onClick = { loadMore() }) {
+                                                Text(tr("common.load_more"))
+                                            }
+                                        }
                                     }
                                 }
                             }

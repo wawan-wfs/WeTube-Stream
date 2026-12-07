@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +25,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -127,7 +131,13 @@ fun QueueBottomSheet(
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -142,7 +152,7 @@ fun QueueBottomSheet(
                 )
                 if (controller.queue.isNotEmpty()) {
                     TextButton(onClick = { controller.clearQueue() }) {
-                        Text(tr("mobile.clear_queue"), color = YouTubeColors.Red)
+                        Text(tr("mobile.clear_queue"), color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -169,7 +179,7 @@ fun QueueBottomSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    if (isCurrent) YouTubeColors.Red.copy(alpha = 0.12f) else Color.Transparent
+                                    if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
                                 )
                                 .clickable {
                                     controller.playQueueAt(idx)
@@ -194,7 +204,7 @@ fun QueueBottomSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     fontSize = 13.sp,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isCurrent) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     item.channelName,
@@ -240,7 +250,13 @@ fun SleepTimerSheet(
 ) {
     val activeLabel = controller.sleepTimerLabel
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -254,7 +270,7 @@ fun SleepTimerSheet(
                     modifier = Modifier.weight(1f)
                 )
                 activeLabel?.let { lbl ->
-                    Text(lbl, color = YouTubeColors.Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(lbl, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
@@ -301,11 +317,11 @@ private fun SleepRow(label: String, selected: Boolean, onClick: () -> Unit) {
             label,
             fontSize = 15.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
         if (selected) {
-            Icon(Icons.Default.Check, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -318,16 +334,18 @@ fun AudioFxSheet(
     onDismiss: () -> Unit
 ) {
     val presets = listOf(
-        "flat" to "Flat",
-        "bass" to "Bass Boost",
-        "voice" to "Voice",
-        "cinema" to "Cinema",
-        "night" to "Night"
+        "flat" to tr("mobile.eq_flat"),
+        "bass" to tr("mobile.eq_bass"),
+        "voice" to tr("mobile.eq_voice"),
+        "cinema" to tr("mobile.eq_cinema"),
+        "night" to tr("mobile.eq_night")
     )
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -349,7 +367,7 @@ fun AudioFxSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(tr("mobile.stable_volume"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "Balances quiet and loud segments",
+                        tr("mobile.stable_volume_desc"),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -368,7 +386,7 @@ fun AudioFxSheet(
                     Text(
                         "+${String.format(java.util.Locale.US, "%.1f", controller.audioBoostMb / 100f)} dB",
                         fontSize = 13.sp,
-                        color = YouTubeColors.Red,
+                        color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -382,8 +400,8 @@ fun AudioFxSheet(
                     },
                     valueRange = 0f..1000f,
                     colors = SliderDefaults.colors(
-                        thumbColor = YouTubeColors.Red,
-                        activeTrackColor = YouTubeColors.Red
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary
                     )
                 )
             }
@@ -402,8 +420,8 @@ fun AudioFxSheet(
                         },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = YouTubeColors.Red,
-                            selectedLabelColor = Color.White
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         )
                     )
                 }
@@ -488,7 +506,7 @@ fun TranscriptSheet(
                     Icon(
                         Icons.Default.Sync,
                         contentDescription = "Auto-scroll",
-                        tint = if (autoFollow) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (autoFollow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (cues.isNotEmpty()) {
@@ -500,7 +518,7 @@ fun TranscriptSheet(
                         Icon(
                             if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                             contentDescription = tr("common.copy"),
-                            tint = if (copied) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(onClick = {
@@ -532,8 +550,8 @@ fun TranscriptSheet(
                             onClick = { exportFormat = fmt },
                             label = { Text(lbl, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YouTubeColors.Red,
-                                selectedLabelColor = Color.White
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )
                     }
@@ -553,8 +571,8 @@ fun TranscriptSheet(
                             onClick = { selectedTrackIdx = idx },
                             label = { Text(chipLabel, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YouTubeColors.Red,
-                                selectedLabelColor = Color.White
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )
                     }
@@ -576,7 +594,7 @@ fun TranscriptSheet(
                     Text(tr("mobile.no_transcript"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 loading -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = YouTubeColors.Red)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 errorMsg != null -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -603,7 +621,7 @@ fun TranscriptSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (isNow) YouTubeColors.Red.copy(alpha = 0.14f) else Color.Transparent
+                                    if (isNow) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
                                 )
                                 .clickable { onSeek(cue.start) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -611,7 +629,7 @@ fun TranscriptSheet(
                         ) {
                             Text(
                                 fmtTimestamp(cue.start),
-                                color = YouTubeColors.Red,
+                                color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.width(56.dp)
@@ -685,7 +703,7 @@ fun LiveChatSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(color = YouTubeColors.Red, shape = RoundedCornerShape(4.dp)) {
+                Surface(color = YouTubeColors.LiveRed, shape = RoundedCornerShape(4.dp)) {
                     Text(
                         tr("mobile.live"),
                         color = Color.White,
@@ -698,7 +716,7 @@ fun LiveChatSheet(
             HorizontalDivider()
             if (messages.isEmpty() && error == null) {
                 Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = YouTubeColors.Red)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             } else if (messages.isEmpty() && error != null) {
                 Column(
@@ -725,7 +743,7 @@ fun LiveChatSheet(
                 ) {
                     itemsIndexed(messages, key = { idx, m -> "lc_${m.id.ifBlank { m.author }}_$idx" }) { _, m ->
                         val bg = if (!m.paid.isNullOrBlank()) {
-                            YouTubeColors.Red.copy(alpha = 0.16f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                         } else {
                             Color.Transparent
                         }
@@ -746,7 +764,7 @@ fun LiveChatSheet(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = when (m.role) {
-                                            "owner" -> YouTubeColors.Red
+                                            "owner" -> MaterialTheme.colorScheme.primary
                                             "moderator" -> Color(0xFF3EA6FF)
                                             "member" -> Color(0xFF2BA640)
                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -754,7 +772,7 @@ fun LiveChatSheet(
                                     )
                                     m.paid?.takeIf { it.isNotBlank() }?.let { amount ->
                                         Spacer(Modifier.width(6.dp))
-                                        Surface(color = YouTubeColors.Red, shape = RoundedCornerShape(4.dp)) {
+                                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
                                             Text(
                                                 amount,
                                                 color = Color.White,

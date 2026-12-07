@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,8 +31,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -404,7 +407,7 @@ fun MusicGalleryScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     scanning && allCombined.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = YouTubeColors.Red)
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                     categoryIdx in 1..3 && selectedGroup == null -> {
                         if (groupItems.isEmpty()) {
@@ -441,7 +444,7 @@ fun MusicGalleryScreen(
                                                 Text(groupName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("${tracks.size} ${tr("mobile.songs")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = YouTubeColors.Red)
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                 }
@@ -450,85 +453,108 @@ fun MusicGalleryScreen(
                     }
                     visibleTracks.isEmpty() -> EmptyMusicPlaceholder(tr("mobile.no_music_found"))
                     isGridView -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            itemsIndexed(visibleTracks, key = { _, t -> "${t.id}_${t.contentUri}" }) { idx, track ->
-                                val isPlayingThis = activeTrack?.contentUri == track.contentUri
-                                Surface(
-                                    color = if (isPlayingThis) {
-                                        YouTubeColors.Red.copy(alpha = 0.14f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { controller.playLocalMusicQueue(visibleTracks, idx, false) }
-                                ) {
-                                    Column {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f)
-                                        ) {
-                                            MusicArtworkBox(
-                                                artUri = track.albumArtUri,
-                                                fallbackIcon = Icons.Default.MusicNote,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                            Surface(
-                                                color = Color(0xAA000000),
-                                                shape = RoundedCornerShape(4.dp),
-                                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val cols = when {
+                                maxWidth >= 840.dp -> 4
+                                maxWidth >= 600.dp -> 3
+                                else -> 2
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(cols),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                itemsIndexed(visibleTracks, key = { _, t -> "${t.id}_${t.contentUri}" }) { idx, track ->
+                                    val isPlayingThis = activeTrack?.contentUri == track.contentUri
+                                    Surface(
+                                        color = if (isPlayingThis) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { controller.playLocalMusicQueue(visibleTracks, idx, false) }
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(1f)
                                             ) {
-                                                Text(
-                                                    LocalMusicLibrary.formatDuration(track.durationMs),
-                                                    color = Color.White,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                MusicArtworkBox(
+                                                    artUri = track.albumArtUri,
+                                                    fallbackIcon = Icons.Default.MusicNote,
+                                                    modifier = Modifier.fillMaxSize()
                                                 )
-                                            }
-                                            if (isPlayingThis) {
                                                 Surface(
-                                                    color = YouTubeColors.Red,
-                                                    shape = CircleShape,
-                                                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(26.dp)
+                                                    color = Color(0xAA000000),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                                                 ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        LocalMusicLibrary.formatDuration(track.durationMs),
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                if (isPlayingThis) {
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        shape = CircleShape,
+                                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(26.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(48.dp)
+                                                        .clickable { actionTrack = track },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Surface(
+                                                        color = Color(0x88000000),
+                                                        shape = CircleShape,
+                                                        modifier = Modifier.size(30.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Default.MoreVert,
+                                                                contentDescription = tr("common.more"),
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
-                                            IconButton(
-                                                onClick = { actionTrack = track },
-                                                modifier = Modifier.align(Alignment.TopEnd).size(32.dp)
-                                            ) {
-                                                Icon(Icons.Default.MoreVert, contentDescription = null, tint = Color.White)
+                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                Text(
+                                                    track.title,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isPlayingThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    track.artist,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
-                                        }
-                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                            Text(
-                                                track.title,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (isPlayingThis) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                track.artist,
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
                                         }
                                     }
                                 }
@@ -545,7 +571,7 @@ fun MusicGalleryScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(if (isPlayingThis) YouTubeColors.Red.copy(alpha = 0.12f) else Color.Transparent)
+                                        .background(if (isPlayingThis) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
                                         .clickable { controller.playLocalMusicQueue(visibleTracks, idx, false) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -561,7 +587,7 @@ fun MusicGalleryScreen(
                                             track.title,
                                             fontSize = 14.sp,
                                             fontWeight = if (isPlayingThis) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isPlayingThis) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isPlayingThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -574,7 +600,7 @@ fun MusicGalleryScreen(
                                         )
                                     }
                                     IconButton(onClick = { actionTrack = track }) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = null)
+                                        Icon(Icons.Default.MoreVert, contentDescription = tr("common.more"))
                                     }
                                 }
                             }
@@ -738,7 +764,12 @@ private fun MusicNowPlayingSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             MusicArtworkBox(
@@ -773,8 +804,8 @@ private fun MusicNowPlayingSheet(
                 },
                 valueRange = 0f..dur.toFloat(),
                 colors = SliderDefaults.colors(
-                    thumbColor = YouTubeColors.Red,
-                    activeTrackColor = YouTubeColors.Red
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary
                 )
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -791,34 +822,34 @@ private fun MusicNowPlayingSheet(
                     Icon(
                         Icons.Default.Shuffle,
                         contentDescription = tr("mobile.shuffle"),
-                        tint = if (controller.musicShuffle) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                        tint = if (controller.musicShuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                 }
                 IconButton(onClick = { controller.playLocalMusicPrevious() }) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), modifier = Modifier.size(32.dp))
                 }
                 Surface(
-                    color = YouTubeColors.Red,
+                    color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
                     modifier = Modifier.size(58.dp).clickable { controller.togglePlayPause() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = Color.White,
+                            contentDescription = tr("mobile.play_pause"),
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(34.dp)
                         )
                     }
                 }
                 IconButton(onClick = { controller.playLocalMusicNext() }) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(32.dp))
                 }
                 IconButton(onClick = { controller.cycleMusicRepeatMode() }) {
                     Icon(
                         if (controller.musicRepeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (controller.musicRepeatMode > 0) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                        contentDescription = tr("player.ab_loop"),
+                        tint = if (controller.musicRepeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -869,7 +900,7 @@ private fun MusicQueueSheet(
                 )
                 if (controller.musicQueue.size > 1) {
                     TextButton(onClick = { controller.clearLocalMusicQueue() }) {
-                        Text(tr("mobile.clear_queue"), color = YouTubeColors.Red)
+                        Text(tr("mobile.clear_queue"), color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -885,7 +916,7 @@ private fun MusicQueueSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isCur) YouTubeColors.Red.copy(alpha = 0.12f) else Color.Transparent)
+                                .background(if (isCur) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
                                 .clickable { controller.playLocalMusicAt(idx) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically

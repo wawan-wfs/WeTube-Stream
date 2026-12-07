@@ -55,6 +55,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,8 +74,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -143,8 +147,17 @@ fun WeTubeApp(
     onShortsActiveChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val tr: (String) -> String = { key -> i18nMap[key] ?: key }
+    val notifyUser: (String) -> Unit = { msg ->
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
 
     // 5 real YouTube bottom tabs: 0=Home, 1=Shorts, 2=Subscriptions, 3=Downloads, 4=You
     var navIndex by remember { mutableIntStateOf(0) }
@@ -279,8 +292,19 @@ fun WeTubeApp(
                     homeVideosByTab[tabKey] = existing.filterNot { it.channelId == cid }
                 }
                 subsFeed = subsFeed.filterNot { it.channelId == cid }
+                notifyUser(tr("mobile.channel_blocked"))
             }
         }
+    }
+
+    val enqueueNextFeedback: (VideoItem) -> Unit = { v ->
+        playerController.enqueueNext(v)
+        notifyUser(tr("mobile.playing_next"))
+    }
+
+    val enqueueLastFeedback: (VideoItem) -> Unit = { v ->
+        playerController.enqueueLast(v)
+        notifyUser(tr("mobile.added_to_queue"))
     }
 
     val triggerSavePlaylist: (VideoItem) -> Unit = { v ->
@@ -422,6 +446,7 @@ fun WeTubeApp(
         )
     } else {
         Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (navIndex != 1) {
@@ -441,19 +466,19 @@ fun WeTubeApp(
                                     Icon(
                                         Icons.Default.VisibilityOff,
                                         contentDescription = tr("topbar.incognito"),
-                                        tint = YouTubeColors.Red
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
                             if (activeDownloadCount > 0) {
                                 Box(modifier = Modifier.clickable { navIndex = 3 }.padding(horizontal = 6.dp)) {
                                     Surface(
-                                        color = YouTubeColors.Red,
+                                        color = MaterialTheme.colorScheme.primary,
                                         shape = CircleShape
                                     ) {
                                         Text(
                                             text = "↓$activeDownloadCount",
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onPrimary,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -467,11 +492,11 @@ fun WeTubeApp(
                                 Icon(
                                     if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                                     contentDescription = tr("mobile.cast_remote"),
-                                    tint = if (remoteController.isConnected) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                                    tint = if (remoteController.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                                 )
                             }
                             IconButton(onClick = { searchOpen = true }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
+                                Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                             }
                             Box {
                                 IconButton(onClick = { langMenuOpen = true }) {
@@ -510,7 +535,7 @@ fun WeTubeApp(
                         val rDev = remoteController.connectedDevice
                         val rState = remoteController.desktopState
                         Surface(
-                            color = YouTubeColors.Red.copy(alpha = 0.14f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { showRemoteControlSheet = true }
@@ -519,7 +544,7 @@ fun WeTubeApp(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Computer, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = rState?.title?.takeIf { it.isNotBlank() }
@@ -646,7 +671,7 @@ fun WeTubeApp(
                                         modifier = Modifier
                                             .fillMaxWidth(frac)
                                             .height(2.dp)
-                                            .background(YouTubeColors.Red)
+                                            .background(MaterialTheme.colorScheme.primary)
                                     )
                                 }
                             }
@@ -725,8 +750,8 @@ fun WeTubeApp(
                         onDownloadVideo = { downloadTargetVideo = it },
                         onSavePlaylistVideo = triggerSavePlaylist,
                         onShareVideo = { shareVideoLink(context, it.id, it.title) },
-                        onPlayNext = { playerController.enqueueNext(it) },
-                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onPlayNext = enqueueNextFeedback,
+                        onAddToQueue = enqueueLastFeedback,
                         onBlockChannel = blockChannel,
                         onCastToDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.castVideo(v) }
@@ -760,8 +785,8 @@ fun WeTubeApp(
                         onDownloadVideo = { downloadTargetVideo = it },
                         onSavePlaylistVideo = triggerSavePlaylist,
                         onShareVideo = { shareVideoLink(context, it.id, it.title) },
-                        onPlayNext = { playerController.enqueueNext(it) },
-                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onPlayNext = enqueueNextFeedback,
+                        onAddToQueue = enqueueLastFeedback,
                         onBlockChannel = blockChannel,
                         onCastToDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.castVideo(v) }
@@ -797,8 +822,8 @@ fun WeTubeApp(
                             onWatchOpenChange(true)
                         },
                         onOpenPlaylist = openPlaylist,
-                        onPlayNext = { playerController.enqueueNext(it) },
-                        onAddToQueue = { playerController.enqueueLast(it) },
+                        onPlayNext = enqueueNextFeedback,
+                        onAddToQueue = enqueueLastFeedback,
                         onBlockChannel = blockChannel,
                         onCastToDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.castVideo(v) }
@@ -831,7 +856,11 @@ fun WeTubeApp(
             onDismiss = { playlistTargetVideo = null },
             onSelectPlaylist = { pl ->
                 playlistTargetVideo = null
-                scope.launch { WeTubeRepository.addToPlaylist(pl.id, vid) }
+                scope.launch {
+                    WeTubeRepository.addToPlaylist(pl.id, vid).onSuccess {
+                        notifyUser(tr("mobile.saved_to_playlist"))
+                    }
+                }
             },
             onCreatePlaylist = { name ->
                 scope.launch {

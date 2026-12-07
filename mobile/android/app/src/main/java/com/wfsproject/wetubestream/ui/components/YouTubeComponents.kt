@@ -2,6 +2,11 @@ package com.wfsproject.wetubestream.ui.components
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,11 +19,15 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -418,7 +427,17 @@ fun ChannelAvatar(
 
 @Composable
 fun YouTubeVideoSkeletonCard(modifier: Modifier = Modifier) {
-    val shimmerColor = MaterialTheme.colorScheme.surfaceVariant
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.38f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeletonAlpha"
+    )
+    val shimmerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -554,7 +573,7 @@ fun YouTubeVideoCard(
                         modifier = Modifier
                             .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
                             .height(3.dp)
-                            .background(YouTubeColors.Red)
+                            .background(MaterialTheme.colorScheme.primary)
                     )
                 }
             }
@@ -605,11 +624,11 @@ fun YouTubeVideoCard(
             ) {
                 IconButton(
                     onClick = { menuOpen = true },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
-                        contentDescription = null,
+                        contentDescription = tr("common.more"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
@@ -620,7 +639,13 @@ fun YouTubeVideoCard(
 
     if (menuOpen) {
         ModalBottomSheet(onDismissRequest = { menuOpen = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp)
+            ) {
                 if (onPlayNext != null) {
                     SheetActionRow(
                         icon = Icons.AutoMirrored.Filled.PlaylistPlay,
@@ -751,6 +776,8 @@ fun DownloadQualitySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -792,7 +819,7 @@ fun DownloadQualitySheet(
                     Icon(
                         imageVector = if (isSelected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
                         contentDescription = null,
-                        tint = if (isSelected) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(12.dp))
@@ -829,7 +856,10 @@ fun DownloadQualitySheet(
                         onDismiss()
                         onStartDownload(selectedQuality, audioOnly)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.weight(1.4f)
                 ) {
@@ -858,6 +888,9 @@ fun SaveToPlaylistSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
         ) {

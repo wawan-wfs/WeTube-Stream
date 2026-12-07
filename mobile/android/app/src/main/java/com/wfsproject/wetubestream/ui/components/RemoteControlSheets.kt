@@ -119,6 +119,8 @@ fun CastConnectSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -127,7 +129,7 @@ fun CastConnectSheet(
                 Icon(
                     if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                     contentDescription = null,
-                    tint = if (remoteController.isConnected) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                    tint = if (remoteController.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
@@ -138,7 +140,7 @@ fun CastConnectSheet(
                 )
                 IconButton(onClick = { remoteController.scanLanDevices() }) {
                     if (remoteController.isScanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = YouTubeColors.Red)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
                     }
@@ -149,13 +151,13 @@ fun CastConnectSheet(
             val connected = remoteController.connectedDevice
             if (connected != null) {
                 Surface(
-                    color = YouTubeColors.Red.copy(alpha = 0.14f),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Computer, contentDescription = null, tint = YouTubeColors.Red)
+                            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${tr("mobile.cast_connected")} ${connected.name}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -168,7 +170,7 @@ fun CastConnectSheet(
                                     onDismiss()
                                     onOpenRemoteControls()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(tr("mobile.cast_remote"), maxLines = 1)
@@ -198,7 +200,7 @@ fun CastConnectSheet(
 
             if (remoteController.isScanning && remoteController.discoveredDevices.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = YouTubeColors.Red)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
                     Text(tr("mobile.cast_scanning"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -229,7 +231,7 @@ fun CastConnectSheet(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Computer, contentDescription = null, tint = YouTubeColors.Red)
+                        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -239,7 +241,7 @@ fun CastConnectSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(tr("mobile.cast_connect"), color = YouTubeColors.Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(tr("mobile.cast_connect"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }

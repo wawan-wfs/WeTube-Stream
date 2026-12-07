@@ -99,6 +99,7 @@ fun ChannelScreen(
     var inSearchResults by remember(channelId) { mutableStateOf(false) }
     var loading by remember(channelId) { mutableStateOf(true) }
     var tabLoading by remember(channelId) { mutableStateOf(false) }
+    var tabError by remember(channelId) { mutableStateOf<String?>(null) }
     var loadingMore by remember(channelId) { mutableStateOf(false) }
     var error by remember(channelId) { mutableStateOf<String?>(null) }
 
@@ -106,6 +107,7 @@ fun ChannelScreen(
         scope.launch {
             loading = true
             error = null
+            tabError = null
             inSearchResults = false
             WeTubeRepository.getChannelTab(channelId, "").fold(
                 onSuccess = { cp ->
@@ -131,14 +133,20 @@ fun ChannelScreen(
         inSearchResults = false
         scope.launch {
             tabLoading = true
-            WeTubeRepository.getChannelTab(channelId, tabParams ?: "").onSuccess { cp ->
-                if (cp.info.name.isNotBlank()) {
-                    payload = cp.copy(tabs = cp.tabs.ifEmpty { payload?.tabs.orEmpty() })
+            tabError = null
+            WeTubeRepository.getChannelTab(channelId, tabParams ?: "").fold(
+                onSuccess = { cp ->
+                    if (cp.info.name.isNotBlank()) {
+                        payload = cp.copy(tabs = cp.tabs.ifEmpty { payload?.tabs.orEmpty() })
+                    }
+                    videos = cp.videos
+                    playlists = cp.playlists
+                    continuation = cp.continuation
+                },
+                onFailure = { e ->
+                    tabError = e.message ?: "Failed to load tab"
                 }
-                videos = cp.videos
-                playlists = cp.playlists
-                continuation = cp.continuation
-            }
+            )
             tabLoading = false
         }
     }
@@ -148,12 +156,18 @@ fun ChannelScreen(
         if (q.isEmpty()) return
         scope.launch {
             tabLoading = true
+            tabError = null
             inSearchResults = true
-            WeTubeRepository.searchChannel(channelId, q).onSuccess { res ->
-                videos = res.videos
-                playlists = res.playlists
-                continuation = res.continuation
-            }
+            WeTubeRepository.searchChannel(channelId, q).fold(
+                onSuccess = { res ->
+                    videos = res.videos
+                    playlists = res.playlists
+                    continuation = res.continuation
+                },
+                onFailure = { e ->
+                    tabError = e.message ?: "Search failed"
+                }
+            )
             tabLoading = false
         }
     }
@@ -238,7 +252,7 @@ fun ChannelScreen(
 
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = YouTubeColors.Red)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 error != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -354,7 +368,35 @@ fun ChannelScreen(
                         if (tabLoading) {
                             item {
                                 Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = YouTubeColors.Red)
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        } else if (tabError != null && playlists.isEmpty() && videos.isEmpty()) {
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(tabError!!, color = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(onClick = {
+                                        if (inSearchResults) runChannelSearch()
+                                        else loadTab(selectedTabIdx, cp.tabs.getOrNull(selectedTabIdx)?.params)
+                                    }) {
+                                        Text(tr("common.retry"))
+                                    }
+                                }
+                            }
+                        } else if (playlists.isEmpty() && videos.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (inSearchResults) tr("mobile.no_results") else tr("mobile.no_uploads_hint"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         } else {
@@ -387,7 +429,7 @@ fun ChannelScreen(
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             } else {
-                                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = YouTubeColors.Red)
+                                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                             }
                                         }
                                         Spacer(Modifier.width(12.dp))
@@ -425,7 +467,7 @@ fun ChannelScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (loadingMore) {
-                                        CircularProgressIndicator(modifier = Modifier.size(26.dp), color = YouTubeColors.Red)
+                                        CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                     } else {
                                         OutlinedButton(onClick = { loadMore() }) {
                                             Text(tr("common.load_more"))

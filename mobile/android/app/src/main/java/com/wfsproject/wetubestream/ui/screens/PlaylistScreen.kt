@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -146,7 +147,7 @@ fun PlaylistScreen(
                     val pl = payload!!
                     val info = pl.info
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                         contentPadding = PaddingValues(bottom = 84.dp)
                     ) {
                         item {
@@ -242,14 +243,14 @@ fun PlaylistScreen(
                                             }
                                         },
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = if (isSaved) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface
+                                            contentColor = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                         ),
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
                                             if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                             contentDescription = null,
-                                            tint = if (isSaved) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
+                                            tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
@@ -266,7 +267,7 @@ fun PlaylistScreen(
                                                     count++
                                                 }
                                             }
-                                            statusNotice = "Queued $count downloads"
+                                            statusNotice = tr("mobile.queued_downloads").replace("{n}", count.toString())
                                         },
                                         enabled = pl.videos.isNotEmpty(),
                                         modifier = Modifier.weight(1f)
@@ -278,7 +279,7 @@ fun PlaylistScreen(
                                 }
                                 statusNotice?.let { msg ->
                                     Spacer(Modifier.height(6.dp))
-                                    Text(msg, fontSize = 12.sp, color = YouTubeColors.Red, fontWeight = FontWeight.Medium)
+                                    Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                                 }
                             }
                             HorizontalDivider()
