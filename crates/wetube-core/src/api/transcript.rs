@@ -1,5 +1,6 @@
-//! WebVTT transcript fetcher and parser for interactive Watch transcripts.
+//! WebVTT / JSON3 / XML transcript fetcher and parser for interactive Watch transcripts.
 use anyhow::Result;
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptCue {
@@ -8,9 +9,61 @@ pub struct TranscriptCue {
     pub text: String,
 }
 
+fn strip_fmt_param(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| !part.is_empty() && !part.starts_with("fmt="))
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    }
+}
+
+fn with_fmt_param(url: &str, fmt: &str) -> String {
+    let stripped = strip_fmt_param(url);
+    if stripped.contains('?') {
+        format!("{stripped}&fmt={fmt}")
+    } else {
+        format!("{stripped}?fmt={fmt}")
+    }
+}
+
 pub fn fetch_vtt(url: &str) -> Result<Vec<TranscriptCue>> {
-    let raw = crate::api::http::get_text(url)?;
-    Ok(parse_vtt(&raw))
+    let base_plain = strip_fmt_param(url);
+    let candidates = [
+        with_fmt_param(url, "vtt"),
+        with_fmt_param(url, "json3"),
+        with_fmt_param(url, "srv3"),
+        base_plain,
+    ];
+    let mut last_err: Option<anyhow::Error> = None;
+    let mut got_ok = false;
+    for candidate in candidates {
+        match crate::api::http::get_text(&candidate) {
+            Ok(raw) => {
+                got_ok = true;
+                let cues = parse_transcript(&raw);
+                if !cues.is_empty() {
+                    return Ok(cues);
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    if got_ok {
+        Ok(Vec::new())
+    } else if let Some(err) = last_err {
+        Err(err)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn parse_vtt_ts(raw: &str) -> Option<f64> {
@@ -30,6 +83,32 @@ fn parse_vtt_ts(raw: &str) -> Option<f64> {
     None
 }
 
+fn decode_numeric_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("&#") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(semi) = after.find(';').filter(|&i| i > 0 && i <= 10) {
+            let code_str = &after[..semi];
+            let cp = if let Some(hex) = code_str.strip_prefix('x').or_else(|| code_str.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                code_str.parse::<u32>().ok()
+            };
+            if let Some(ch) = cp.and_then(char::from_u32) {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push_str("&#");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn strip_vtt_tags_and_entities(s: &str) -> String {
     let mut no_tags = String::with_capacity(s.len());
     let mut in_tag = false;
@@ -41,14 +120,163 @@ fn strip_vtt_tags_and_entities(s: &str) -> String {
             _ => {}
         }
     }
-    let decoded = no_tags
+    let named = no_tags
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ");
+    let decoded = decode_numeric_entities(&named);
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn push_dedup_cue(cues: &mut Vec<TranscriptCue>, last_raw: &mut String, start: f64, end: f64, clean: String) {
+    if clean.is_empty() {
+        return;
+    }
+    if !last_raw.is_empty() {
+        if clean == *last_raw {
+            if let Some(prev) = cues.last_mut() {
+                prev.end = prev.end.max(end);
+            }
+            return;
+        }
+        if let Some(rest) = clean.strip_prefix(last_raw.as_str()) {
+            let rest = rest.trim();
+            *last_raw = clean.clone();
+            if rest.is_empty() {
+                if let Some(prev) = cues.last_mut() {
+                    prev.end = prev.end.max(end);
+                }
+                return;
+            }
+            cues.push(TranscriptCue { start, end, text: rest.to_string() });
+            return;
+        }
+    }
+    *last_raw = clean.clone();
+    cues.push(TranscriptCue { start, end, text: clean });
+}
+
+/// Auto-detects YouTube JSON3, SRV3 XML, legacy XML, or WebVTT transcript formats.
+pub fn parse_transcript(raw: &str) -> Vec<TranscriptCue> {
+    let text = raw.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with('{') {
+        let cues = parse_json3(text);
+        if !cues.is_empty() {
+            return cues;
+        }
+    }
+    if text.contains("<timedtext") || text.contains("<p ") {
+        let cues = parse_srv3_xml(text);
+        if !cues.is_empty() {
+            return cues;
+        }
+    }
+    if text.contains("<transcript") || text.contains("<text ") {
+        let cues = parse_legacy_xml(text);
+        if !cues.is_empty() {
+            return cues;
+        }
+    }
+    parse_vtt(text)
+}
+
+pub fn parse_json3(raw: &str) -> Vec<TranscriptCue> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(events) = v.get("events").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut cues = Vec::new();
+    let mut last_raw = String::new();
+    for ev in events {
+        let Some(start_ms) = ev.get("tStartMs").and_then(Value::as_f64) else {
+            continue;
+        };
+        let dur_ms = ev.get("dDurationMs").and_then(Value::as_f64).unwrap_or(2000.0);
+        let Some(segs) = ev.get("segs").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut joined = String::new();
+        for seg in segs {
+            if let Some(u) = seg.get("utf8").and_then(Value::as_str) {
+                joined.push_str(u);
+            }
+        }
+        let clean = strip_vtt_tags_and_entities(&joined);
+        let start = (start_ms / 1000.0).max(0.0);
+        let end = ((start_ms + dur_ms.max(200.0)) / 1000.0).max(start);
+        push_dedup_cue(&mut cues, &mut last_raw, start, end, clean);
+    }
+    cues
+}
+
+fn xml_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{key}={quote}");
+        if let Some(pos) = attrs.find(&needle) {
+            let val_start = pos + needle.len();
+            if let Some(end) = attrs[val_start..].find(quote) {
+                return Some(&attrs[val_start..val_start + end]);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_srv3_xml(raw: &str) -> Vec<TranscriptCue> {
+    let mut cues = Vec::new();
+    let mut last_raw = String::new();
+    let mut rest = raw;
+    while let Some(pos) = rest.find("<p ") {
+        let after_open = &rest[pos + 3..];
+        let Some(gt) = after_open.find('>') else { break };
+        let attrs = &after_open[..gt];
+        let body_and_tail = &after_open[gt + 1..];
+        let Some(close) = body_and_tail.find("</p>") else { break };
+        let body = &body_and_tail[..close];
+        rest = &body_and_tail[close + 4..];
+
+        let Some(t_ms) = xml_attr(attrs, "t").and_then(|v| v.parse::<f64>().ok()) else {
+            continue;
+        };
+        let d_ms = xml_attr(attrs, "d").and_then(|v| v.parse::<f64>().ok()).unwrap_or(2000.0);
+        let clean = strip_vtt_tags_and_entities(body);
+        let start = (t_ms / 1000.0).max(0.0);
+        let end = ((t_ms + d_ms.max(200.0)) / 1000.0).max(start);
+        push_dedup_cue(&mut cues, &mut last_raw, start, end, clean);
+    }
+    cues
+}
+
+pub fn parse_legacy_xml(raw: &str) -> Vec<TranscriptCue> {
+    let mut cues = Vec::new();
+    let mut last_raw = String::new();
+    let mut rest = raw;
+    while let Some(pos) = rest.find("<text ") {
+        let after_open = &rest[pos + 6..];
+        let Some(gt) = after_open.find('>') else { break };
+        let attrs = &after_open[..gt];
+        let body_and_tail = &after_open[gt + 1..];
+        let Some(close) = body_and_tail.find("</text>") else { break };
+        let body = &body_and_tail[..close];
+        rest = &body_and_tail[close + 7..];
+
+        let Some(start) = xml_attr(attrs, "start").and_then(|v| v.parse::<f64>().ok()) else {
+            continue;
+        };
+        let dur = xml_attr(attrs, "dur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0);
+        // Legacy YouTube timedtext XML occasionally double-escapes entities inside <text>.
+        let clean = strip_vtt_tags_and_entities(&strip_vtt_tags_and_entities(body));
+        let start = start.max(0.0);
+        let end = (start + dur.max(0.2)).max(start);
+        push_dedup_cue(&mut cues, &mut last_raw, start, end, clean);
+    }
+    cues
 }
 
 /// Parses WebVTT subtitles into clean cues, stripping styling tags and deduplicating
@@ -83,32 +311,7 @@ pub fn parse_vtt(raw: &str) -> Vec<TranscriptCue> {
         }
 
         let clean = strip_vtt_tags_and_entities(&body.join(" "));
-        if clean.is_empty() {
-            continue;
-        }
-        // Auto-generated captions often repeat the previous cue in cue N before appending new words.
-        if !last_raw.is_empty() {
-            if clean == last_raw {
-                if let Some(prev) = cues.last_mut() {
-                    prev.end = prev.end.max(end);
-                }
-                continue;
-            }
-            if let Some(rest) = clean.strip_prefix(&last_raw) {
-                let rest = rest.trim();
-                last_raw = clean.clone();
-                if rest.is_empty() {
-                    if let Some(prev) = cues.last_mut() {
-                        prev.end = prev.end.max(end);
-                    }
-                    continue;
-                }
-                cues.push(TranscriptCue { start, end, text: rest.to_string() });
-                continue;
-            }
-        }
-        last_raw = clean.clone();
-        cues.push(TranscriptCue { start, end, text: clean });
+        push_dedup_cue(&mut cues, &mut last_raw, start, end, clean);
     }
     cues
 }
@@ -159,7 +362,7 @@ pub fn format_transcript_export(cues: &[TranscriptCue], title: &str, fmt: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_transcript_text, parse_vtt};
+    use super::{format_transcript_text, parse_transcript, parse_vtt};
 
     #[test]
     fn parses_timestamps_strips_tags_and_deduplicates_rolling_cues() {
@@ -168,27 +371,49 @@ Kind: captions
 Language: en
 
 00:00:01.000 --> 00:00:03.500 align:start position:0%
-<c>Hello</c> &amp; welcome
+<c>Hello</c> &amp; welcome&#39;s
 
 00:03.500 --> 00:05.000
-Hello &amp; welcome to WeTube Stream
+Hello &amp; welcome&#39;s to WeTube Stream
 
 00:05.000 --> 00:07.250
-Hello & welcome to WeTube Stream
+Hello & welcome&#x27;s to WeTube Stream
 
 01:02:03.400 --> 01:02:06.000
 Final &quot;chapter&quot; cue
 ";
         let cues = parse_vtt(sample);
         assert_eq!(cues.len(), 3);
-        assert_eq!(cues[0].text, "Hello & welcome");
+        assert_eq!(cues[0].text, "Hello & welcome's");
         assert!((cues[0].start - 1.0).abs() < 0.01);
         assert_eq!(cues[1].text, "to WeTube Stream");
         assert!((cues[2].start - 3723.4).abs() < 0.01);
         assert_eq!(cues[2].text, "Final \"chapter\" cue");
 
         let plain = format_transcript_text(&cues);
-        assert!(plain.contains("[0:01] Hello & welcome"));
+        assert!(plain.contains("[0:01] Hello & welcome's"));
         assert!(plain.contains("[1:02:03] Final \"chapter\" cue"));
+    }
+
+    #[test]
+    fn parses_json3_srv3_and_legacy_xml_formats() {
+        let json3 = r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"First line"}]},{"tStartMs":4000,"dDurationMs":1500,"segs":[{"utf8":"Second "},{"utf8":"line"}]}]}"#;
+        let jcues = parse_transcript(json3);
+        assert_eq!(jcues.len(), 2);
+        assert_eq!(jcues[0].text, "First line");
+        assert!((jcues[1].start - 4.0).abs() < 0.01);
+        assert_eq!(jcues[1].text, "Second line");
+
+        let srv3 = r#"<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body><p t="2000" d="1200"><s>Alpha</s> &amp; Beta</p><p t="5000" d="1000">Gamma</p></body></timedtext>"#;
+        let scues = parse_transcript(srv3);
+        assert_eq!(scues.len(), 2);
+        assert_eq!(scues[0].text, "Alpha & Beta");
+        assert!((scues[1].start - 5.0).abs() < 0.01);
+
+        let xml = r#"<?xml version="1.0" encoding="utf-8" ?><transcript><text start="10.25" dur="2.0">Hey &amp;amp; hi</text></transcript>"#;
+        let xcues = parse_transcript(xml);
+        assert_eq!(xcues.len(), 1);
+        assert!((xcues[0].start - 10.25).abs() < 0.01);
+        assert_eq!(xcues[0].text, "Hey & hi");
     }
 }

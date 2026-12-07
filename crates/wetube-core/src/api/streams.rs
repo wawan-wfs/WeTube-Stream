@@ -82,6 +82,14 @@ pub fn prefetch_on_hover(video_id: &str) {
 }
 
 fn resolve(video_id: &str) -> Result<StreamInfo> {
+    let mut info = resolve_inner(video_id)?;
+    if info.captions.is_empty() && !info.is_live {
+        info.captions = fetch_captions_android(video_id);
+    }
+    Ok(info)
+}
+
+fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
     let mode = crate::store::settings_snapshot().stream_backend.clone();
     let has_playable = |i: &StreamInfo| !i.video.is_empty() || !i.muxed.is_empty() || i.hls_url.is_some();
     match mode.as_str() {
@@ -509,6 +517,48 @@ fn android_vr(video_id: &str) -> Result<StreamInfo> {
     }
 }
 
+fn fetch_captions_android(video_id: &str) -> Vec<CaptionTrack> {
+    let s = crate::store::settings_snapshot();
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": { "client": {
+            "clientName": "ANDROID", "clientVersion": ANDROID_SDK_VERSION,
+            "androidSdkVersion": 35, "osName": "Android", "osVersion": "15",
+            "hl": s.language, "gl": s.region
+        }}
+    });
+    let Ok(r) = http::post_json(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        &body,
+        &[
+            ("User-Agent", ANDROID_SDK_UA),
+            ("X-YouTube-Client-Name", "3"),
+            ("X-YouTube-Client-Version", ANDROID_SDK_VERSION),
+        ],
+    ) else {
+        return Vec::new();
+    };
+    parse_player(&r).captions
+}
+
+fn set_url_fmt(url: &str, fmt: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, q),
+        None => return format!("{url}?fmt={fmt}"),
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| !part.is_empty() && !part.starts_with("fmt="))
+        .collect();
+    if kept.is_empty() {
+        format!("{base}?fmt={fmt}")
+    } else {
+        format!("{base}?{}&fmt={fmt}", kept.join("&"))
+    }
+}
+
 fn android_sdk(video_id: &str) -> Result<StreamInfo> {
     let s = crate::store::settings_snapshot();
     let body = json!({
@@ -618,7 +668,7 @@ fn parse_player(r: &Value) -> StreamInfo {
         info.captions.push(CaptionTrack {
             lang: s(t, "/languageCode").unwrap_or_default(),
             name: t.get("name").map(text).unwrap_or_default(),
-            url: format!("{}&fmt=vtt", url.replace("&fmt=srv3", "")),
+            url: set_url_fmt(&url, "vtt"),
             auto: t.get("kind").and_then(Value::as_str) == Some("asr"),
         });
     }

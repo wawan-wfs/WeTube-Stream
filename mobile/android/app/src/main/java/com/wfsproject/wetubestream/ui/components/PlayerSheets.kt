@@ -2,6 +2,7 @@
 
 package com.wfsproject.wetubestream.ui.components
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,11 +30,15 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -61,6 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +92,31 @@ private fun fmtTimestamp(secs: Double): String {
     val m = (s % 3600) / 60
     val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+private fun fmtSrtTimestamp(secs: Double): String {
+    val msTotal = (secs.coerceAtLeast(0.0) * 1000.0).roundToInt().toLong()
+    val ms = msTotal % 1000L
+    val secsTotal = msTotal / 1000L
+    val h = secsTotal / 3600L
+    val m = (secsTotal % 3600L) / 60L
+    val sec = secsTotal % 60L
+    return "%02d:%02d:%02d,%03d".format(h, m, sec, ms)
+}
+
+private fun formatTranscriptExport(cues: List<TranscriptCueDto>, format: String): String {
+    return when (format) {
+        "srt" -> buildString {
+            cues.forEachIndexed { idx, c ->
+                val end = maxOf(c.end, c.start + 0.5)
+                append(idx + 1).append('\n')
+                append(fmtSrtTimestamp(c.start)).append(" --> ").append(fmtSrtTimestamp(end)).append('\n')
+                append(c.text).append("\n\n")
+            }
+        }
+        "md" -> cues.joinToString("\n") { "- **${fmtTimestamp(it.start)}** ${it.text}" }
+        else -> cues.joinToString("\n") { "[${fmtTimestamp(it.start)}] ${it.text}" }
+    }
 }
 
 @Composable
@@ -279,7 +313,7 @@ private fun SleepRow(label: String, selected: Boolean, onClick: () -> Unit) {
 fun AudioFxSheet(
     controller: PlayerController,
     tr: (String) -> String,
-    onPersistAudio: (preset: String, stable: Boolean) -> Unit,
+    onPersistAudio: (preset: String, boostMb: Int, stable: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val presets = listOf(
@@ -323,7 +357,7 @@ fun AudioFxSheet(
                     checked = controller.stableVolume,
                     onCheckedChange = { enabled ->
                         controller.applyAudioFx(controller.audioPreset, controller.audioBoostMb, enabled)
-                        onPersistAudio(controller.audioPreset, enabled)
+                        onPersistAudio(controller.audioPreset, controller.audioBoostMb, enabled)
                     }
                 )
             }
@@ -331,7 +365,7 @@ fun AudioFxSheet(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(tr("mobile.audio_boost"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "+${controller.audioBoostMb / 100} dB",
+                        "+${String.format(java.util.Locale.US, "%.1f", controller.audioBoostMb / 100f)} dB",
                         fontSize = 13.sp,
                         color = YouTubeColors.Red,
                         fontWeight = FontWeight.Bold
@@ -341,6 +375,9 @@ fun AudioFxSheet(
                     value = controller.audioBoostMb.toFloat(),
                     onValueChange = { v ->
                         controller.applyAudioFx(controller.audioPreset, v.roundToInt(), controller.stableVolume)
+                    },
+                    onValueChangeFinished = {
+                        onPersistAudio(controller.audioPreset, controller.audioBoostMb, controller.stableVolume)
                     },
                     valueRange = 0f..1000f,
                     colors = SliderDefaults.colors(
@@ -360,7 +397,7 @@ fun AudioFxSheet(
                         selected = selected,
                         onClick = {
                             controller.applyAudioFx(key, controller.audioBoostMb, controller.stableVolume)
-                            onPersistAudio(key, controller.stableVolume)
+                            onPersistAudio(key, controller.audioBoostMb, controller.stableVolume)
                         },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
@@ -382,23 +419,57 @@ fun TranscriptSheet(
     onSeek: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedTrackIdx by remember { mutableIntStateOf(0) }
-    var cues by remember { mutableStateOf<List<TranscriptCueDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var selectedTrackIdx by remember(captions) {
+        mutableIntStateOf(captions.indexOfFirst { !it.auto }.coerceAtLeast(0))
+    }
+    var cues by remember(captions) { mutableStateOf<List<TranscriptCueDto>>(emptyList()) }
+    var loading by remember(captions) { mutableStateOf(false) }
+    var errorMsg by remember(captions) { mutableStateOf<String?>(null) }
+    var retryNonce by remember { mutableIntStateOf(0) }
+    var search by remember(captions) { mutableStateOf("") }
+    var autoFollow by remember { mutableStateOf(true) }
+    var exportFormat by remember { mutableStateOf("txt") }
+    var copied by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     val activeTrack = captions.getOrNull(selectedTrackIdx)
 
-    LaunchedEffect(activeTrack?.url) {
+    LaunchedEffect(activeTrack?.url, retryNonce) {
         val url = activeTrack?.url ?: return@LaunchedEffect
+        cues = emptyList()
+        errorMsg = null
         loading = true
-        WeTubeRepository.getTranscript(url).onSuccess { cues = it }
+        WeTubeRepository.getTranscript(url).fold(
+            onSuccess = { cues = it },
+            onFailure = { e -> errorMsg = e.message ?: "Failed to load transcript" }
+        )
         loading = false
+    }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
     }
 
     val filtered = remember(cues, search) {
         val q = search.trim()
         if (q.isEmpty()) cues else cues.filter { it.text.contains(q, ignoreCase = true) }
+    }
+
+    val activeIdx = remember(filtered, currentPosSecs, search) {
+        if (search.isNotBlank()) -1 else filtered.indexOfFirst {
+            currentPosSecs >= it.start && currentPosSecs <= it.end + 0.5
+        }
+    }
+
+    LaunchedEffect(activeIdx, autoFollow) {
+        if (autoFollow && activeIdx >= 0 && filtered.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(activeIdx) }
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -412,15 +483,74 @@ fun TranscriptSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = { autoFollow = !autoFollow }) {
+                    Icon(
+                        Icons.Default.Sync,
+                        contentDescription = "Auto-scroll",
+                        tint = if (autoFollow) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (cues.isNotEmpty()) {
+                    IconButton(onClick = {
+                        val exported = formatTranscriptExport(cues, exportFormat)
+                        clipboard.setText(AnnotatedString(exported))
+                        copied = true
+                    }) {
+                        Icon(
+                            if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                            contentDescription = tr("common.copy"),
+                            tint = if (copied) YouTubeColors.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = {
+                        val exported = formatTranscriptExport(cues, exportFormat)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, exported)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, tr("watch.share")))
+                        }
+                    }) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = tr("watch.share"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (cues.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                ) {
+                    listOf("txt" to "TXT", "srt" to "SRT", "md" to "MD").forEach { (fmt, lbl) ->
+                        FilterChip(
+                            selected = exportFormat == fmt,
+                            onClick = { exportFormat = fmt },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeColors.Red,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
             }
             if (captions.size > 1) {
-                Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    captions.take(6).forEachIndexed { idx, cap ->
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(captions) { idx, cap ->
+                        val chipLabel = if (cap.auto && !cap.name.contains("auto", ignoreCase = true)) {
+                            "${cap.name} (Auto)"
+                        } else {
+                            cap.name
+                        }
                         FilterChip(
                             selected = idx == selectedTrackIdx,
                             onClick = { selectedTrackIdx = idx },
-                            label = { Text(cap.name, fontSize = 12.sp) },
+                            label = { Text(chipLabel, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = YouTubeColors.Red,
                                 selectedLabelColor = Color.White
@@ -447,15 +577,26 @@ fun TranscriptSheet(
                 loading -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = YouTubeColors.Red)
                 }
+                errorMsg != null -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        TextButton(onClick = { retryNonce++ }) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("common.retry"))
+                        }
+                    }
+                }
                 filtered.isEmpty() -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                     Text(tr("mobile.no_transcript"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else -> LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxWidth().height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(filtered) { cue ->
-                        val isNow = currentPosSecs >= cue.start && currentPosSecs <= cue.end + 0.5
+                    itemsIndexed(filtered) { idx, cue ->
+                        val isNow = idx == activeIdx || (currentPosSecs >= cue.start && currentPosSecs <= cue.end + 0.5)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
