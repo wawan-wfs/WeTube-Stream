@@ -993,7 +993,7 @@ impl SettingsPage {
                     .child(toggle_row("Hide Shorts", "", "hs", s.hide_shorts, |s, v| s.hide_shorts = v, cx))
                     .child(toggle_row("Hide live streams", "", "hl", s.hide_live, |s, v| s.hide_live = v, cx))
                     .child(toggle_row("Hide upcoming / premieres", "", "hu", s.hide_upcoming, |s, v| s.hide_upcoming = v, cx))
-                    .child(toggle_row("Hide comments", "", "hc", s.hide_comments, |s, v| s.hide_comments = v, cx))
+                    .child(toggle_row("Hide comments", "", "hcomm", s.hide_comments, |s, v| s.hide_comments = v, cx))
                     .child(toggle_row("Hide related videos", "", "hr", s.hide_related, |s, v| s.hide_related = v, cx))
                     .child(toggle_row("Hide description", "", "hd", s.hide_description, |s, v| s.hide_description = v, cx))
                     .child(toggle_row("Hide view counts", "", "hv", s.hide_view_counts, |s, v| s.hide_view_counts = v, cx))

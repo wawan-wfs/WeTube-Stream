@@ -77,17 +77,17 @@ static NOTES_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 pub fn toggle_chapters(cx: &mut App) {
     CHAPTERS_OPEN.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 pub fn toggle_transcript(cx: &mut App) {
     TRANSCRIPT_OPEN.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 pub fn toggle_notes(cx: &mut App) {
     NOTES_OPEN.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 fn chapters_open() -> bool {
@@ -116,7 +116,7 @@ impl WatchPage {
     pub fn new(id: String, playlist_id: Option<String>, start: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pl = player(cx);
         let sub = cx.subscribe(&pl, |_, _, ev: &PlayerEvent, cx| {
-            if matches!(ev, PlayerEvent::Ambient) {
+            if matches!(ev, PlayerEvent::Ambient | PlayerEvent::Loaded) {
                 cx.notify();
             }
         });
@@ -492,6 +492,23 @@ impl WatchPage {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
+        if id.starts_with("local:") {
+            let v = player(cx).read(cx).video.clone();
+            self.votes = None;
+            self.counted_rating = 0;
+            self.info = Load::Ready(WatchInfo {
+                id,
+                title: v.as_ref().map(|x| x.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Offline media".into()),
+                channel: ChannelItem {
+                    name: v.as_ref().map(|x| x.channel_name.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "Local file".into()),
+                    ..Default::default()
+                },
+                description: v.and_then(|x| x.description_snippet).unwrap_or_else(|| "Playing from local storage.".into()),
+                ..Default::default()
+            });
+            cx.notify();
+            return;
+        }
         let pid = self.playlist_id.clone().filter(|p| !p.starts_with("local:"));
         let ryd = store::settings_snapshot().ryd;
         cx.spawn(async move |this, cx| {
@@ -896,7 +913,7 @@ impl WatchPage {
                             .child(pill("w-notes", Some("bookmark-plus"), notes_label, cx).on_click(|_, _, cx| toggle_notes(cx)))
                             .child(pill("w-zen", Some("focus"), if is_zen { crate::i18n::t("watch.exit_focus") } else { crate::i18n::t("watch.focus") }, cx).on_click(|_, _, cx| {
                                 cx.global_mut::<UiState>().zen ^= true;
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }))
                             .child(
                                 pill("w-more", Some("ellipsis"), "", cx).w_9().px_0().justify_center().on_click(move |ev, window, cx| {

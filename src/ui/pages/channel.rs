@@ -153,10 +153,14 @@ impl ChannelPage {
             self.loading_more = false;
             return;
         };
+        let serial = self.serial;
         let info = self.data.ready().map(|d| d.info.clone());
         cx.spawn(async move |this, cx| {
             let res = blocking(move || innertube::browse_continue(&tok)).await;
             let _ = this.update(cx, |this, cx| {
+                if this.serial != serial {
+                    return;
+                }
                 this.loading_more = false;
                 match res {
                     Ok(mut p) => {

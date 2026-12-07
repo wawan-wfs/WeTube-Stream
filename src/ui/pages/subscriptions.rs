@@ -304,6 +304,15 @@ impl Render for FeedPage {
         } else if kind == Kind::Shorts {
             let (_, w) = grid_columns(width, 200.0);
             grid(vids.iter().take(self.shown).map(|v| shorts_card(v, w, cx)).collect(), width).into_any_element()
+        } else if self.sort_mode != 0 {
+            let mut col = div().flex().flex_col().gap_8().child(grid(
+                vids.iter().take(self.shown).map(|v| video_card(v, card_w, true, cx)).collect(),
+                width,
+            ));
+            if self.shown < total_vids {
+                col = col.child(spinner(cx));
+            }
+            col.into_any_element()
         } else {
             // group by day buckets like YouTube
             let now = crate::api::json::now();

@@ -285,9 +285,13 @@ impl Render for PlaylistPage {
                                 })),
                         )
                         .child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
+                            let pl_entity = cx.entity();
                             prompt_text("Rename playlist", "Name", window, cx, move |name, _, cx| {
                                 store::playlist_rename(id, &name);
-                                cx.refresh_windows();
+                                pl_entity.update(cx, |this, cx| {
+                                    this.reload_local();
+                                    cx.notify();
+                                });
                             });
                         })))
                         .child(icon_button("pl-del", "trash-2", cx).bg(p.chip).on_click(move |_, window, cx| {

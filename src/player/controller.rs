@@ -780,7 +780,12 @@ impl Player {
         }
         // Pre-buffer next queue item when approaching the end of the current video.
         if self.duration > 30.0 && (self.duration - t) <= 20.0 && (self.duration - t) > 0.5 {
-            if let Some(next_id) = self.queue_pos.and_then(|i| self.queue.get(i + 1)).map(|v| v.id.clone()) {
+            if let Some(next_id) = self
+                .queue_pos
+                .and_then(|i| self.queue.get(i + 1))
+                .map(|v| v.id.clone())
+                .filter(|id| !id.starts_with("local:"))
+            {
                 if self.prefetched_next_id.as_deref() != Some(next_id.as_str()) {
                     self.prefetched_next_id = Some(next_id.clone());
                     crate::api::streams::prefetch(&next_id);
@@ -1270,6 +1275,13 @@ impl Player {
         self.stall_task = None;
         self.end_boost();
         self.ab_loop = None;
+        self.frame = None;
+        self.eof = false;
+        self.video_rotate = 0;
+        self.video_zoom = 1.0;
+        self.video_mirror = false;
+        self.audio_delay = 0.0;
+        self.sub_delay = 0.0;
         self.video_pan_x = 0.0;
         self.video_pan_y = 0.0;
         self.prefetched_next_id = None;
@@ -1286,6 +1298,10 @@ impl Player {
         self.time = 0.0;
         self.duration = video.duration_secs.unwrap_or(0) as f64;
         self.paused = false;
+        mpv.set("vid", "auto");
+        mpv.set("video-rotate", "0");
+        mpv.set_f64("video-zoom", 0.0);
+        mpv.set("vf", "");
         self.apply_audio_filters();
         self.apply_video_tuning();
         self.apply_sync();
@@ -1882,6 +1898,7 @@ impl Player {
             m.set_f64("volume", v);
             if self.muted && v > 0.0 {
                 m.set_flag("mute", false);
+                self.muted = false;
             }
         }
         store::update_settings(|s| s.volume = v.min(100.0));

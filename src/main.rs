@@ -345,7 +345,7 @@ fn main() {
                                 }
                                 remote::RemoteCommand::ToggleFullscreen => {
                                     if let Some(w) = main {
-                                        let _ = w.update(cx, |_, window, _| window.toggle_fullscreen());
+                                        let _ = w.update(cx, |_, window, cx| ui::app::toggle_fullscreen(window, cx));
                                     }
                                 }
                                 remote::RemoteCommand::Search(q) => {

@@ -194,9 +194,13 @@ impl Render for HistoryPage {
         let p = pal(cx);
         let s = store::settings_snapshot();
         let q = self.filter.read(cx).value().to_string();
+        let mut entries = if self.tab == HistTab::Device { store::history_list(&q, self.limit) } else { Vec::new() };
         if near_bottom(&self.scroll, 800.0) {
             match self.tab {
-                HistTab::Device => self.limit += 100,
+                HistTab::Device if entries.len() >= self.limit => {
+                    self.limit += 100;
+                    entries = store::history_list(&q, self.limit);
+                }
                 HistTab::Account if !self.yt_loading_more && self.yt_cont.is_some() => {
                     self.yt_loading_more = true;
                     cx.defer_in_entity(|t, cx| t.load_more_yt(cx));
@@ -220,7 +224,6 @@ impl Render for HistoryPage {
                 cx.notify();
             })));
         }
-        let entries = if self.tab == HistTab::Device { store::history_list(&q, self.limit) } else { Vec::new() };
         let mut list = div().flex().flex_col().gap_4().flex_1().min_w_0();
         let mut cur_day = String::new();
         for h in &entries {

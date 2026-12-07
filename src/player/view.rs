@@ -789,8 +789,14 @@ impl Render for PlayerView {
                                 .on_click(move |_, _, cx| {
                                     retry_player.update(cx, |p, cx| {
                                         if let Some(v) = p.video.clone() {
-                                            let t = p.time;
-                                            p.play(v, Some(t), cx);
+                                            if v.id.starts_with("local:") {
+                                                if let Some(path) = p.local_file.clone() {
+                                                    p.play_local_file(v, path, cx);
+                                                }
+                                            } else {
+                                                let t = p.time;
+                                                p.play(v, Some(t), cx);
+                                            }
                                         }
                                     });
                                 }),
@@ -1043,31 +1049,33 @@ fn context_items(player: &Entity<Player>, cx: &App) -> Vec<crate::ui::app::MenuI
     let t = pl.time.max(0.0) as u64;
     let looping = pl.loop_video;
     let stats = pl.show_stats;
+    let is_local = id.starts_with("local:");
     let (p1, p2, p3, p4) = (player.clone(), player.clone(), player.clone(), player.clone());
     let (id1, id2) = (id.clone(), id);
-    vec![
+    let mut items = vec![
         MenuItem::new("repeat", if looping { "Loop: on" } else { "Loop: off" }, move |_, cx| {
             p1.update(cx, |p, cx| {
                 p.set_loop(!looping);
                 cx.notify()
             })
         }),
-        MenuItem::new("link", "Copy video URL", move |_, cx| {
+    ];
+    if !is_local {
+        items.push(MenuItem::new("link", "Copy video URL", move |_, cx| {
             crate::ui::copy_to_clipboard(format!("https://youtu.be/{id1}"), cx);
-            crate::ui::toast(cx, "Link copied");
-        }),
-        MenuItem::new("clock", "Copy video URL at current time", move |_, cx| {
+        }));
+        items.push(MenuItem::new("clock", "Copy video URL at current time", move |_, cx| {
             crate::ui::copy_to_clipboard(format!("https://youtu.be/{id2}?t={t}"), cx);
-            crate::ui::toast(cx, "Link copied");
-        }),
-        MenuItem::new("camera", "Screenshot", move |_, cx| p2.update(cx, |p, cx| p.screenshot(cx))),
-        MenuItem::new("activity", if stats { "Hide stats for nerds" } else { "Stats for nerds" }, move |_, cx| {
-            p3.update(cx, |p, cx| {
-                p.show_stats = !stats;
-                cx.notify()
-            })
-        }),
-    ]
+        }));
+    }
+    items.push(MenuItem::new("camera", "Screenshot", move |_, cx| p2.update(cx, |p, cx| p.screenshot(cx))));
+    items.push(MenuItem::new("activity", if stats { "Hide stats for nerds" } else { "Stats for nerds" }, move |_, cx| {
+        p3.update(cx, |p, cx| {
+            p.show_stats = !stats;
+            cx.notify()
+        })
+    }));
+    items
     .into_iter()
     .chain(std::iter::once(MenuItem::new("pause", "Play / pause", move |_, cx| p4.update(cx, |p, cx| {
         p.toggle_pause();
@@ -1831,7 +1839,7 @@ impl PlayerView {
                     .when(ui.theater, |d| d.bg(hsla(0., 0., 1., 0.14)))
                     .on_click(|_, _, cx| {
                         cx.global_mut::<UiState>().theater ^= true;
-                        cx.refresh_windows();
+                        crate::ui::app::refresh_all_pages(cx);
                     }),
                 )
             })
@@ -2175,7 +2183,7 @@ impl PlayerView {
                                 }
                                 cx.notify()
                             });
-                            cx.refresh_windows();
+                            crate::ui::app::refresh_all_pages(cx);
                         }))
                     })
                     .when(!pl.annotations.is_empty(), |d| {

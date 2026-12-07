@@ -1745,6 +1745,12 @@ impl AppView {
             let cur_r = std::mem::replace(&mut self.route, r);
             let cur_p = std::mem::replace(&mut self.page, p);
             self.history.push((cur_r, cur_p));
+            if let Route::Watch { id, .. } = &self.route {
+                let playing = player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
+                if playing.as_deref() != Some(id.as_str()) {
+                    self.page = build_page(&self.route.clone(), window, cx);
+                }
+            }
             window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
             self.save_session_tabs();
             cx.notify();

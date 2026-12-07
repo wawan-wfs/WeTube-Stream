@@ -62,9 +62,13 @@ impl SearchPage {
             self.loading_more = false;
             return;
         };
+        let serial = self.serial;
         cx.spawn(async move |this, cx| {
             let res = blocking(move || innertube::search_continue(&tok)).await;
             let _ = this.update(cx, |this, cx| {
+                if this.serial != serial {
+                    return;
+                }
                 this.loading_more = false;
                 match res {
                     Ok(p) => {

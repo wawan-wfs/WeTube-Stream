@@ -669,31 +669,37 @@ impl Render for ShortsPage {
                     .bg(black())
                     .child(crate::ui::slot::player_slot(cx))
                     .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom(px(70.))
-                            .px_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("sh-chan")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(c) = cid.clone() {
-                                            navigate(Route::Channel(c), window, cx);
-                                        }
-                                    })
-                                    .child(avatar(v.channel_avatar.as_deref(), px(32.), &v.channel_name, cx))
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(white()).child(v.channel_name.clone())),
-                            )
-                            .child(div().text_sm().text_color(white()).line_clamp(2).child(v.title.clone())),
+                        deferred(
+                            div()
+                                .id("shorts-video-overlay")
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom(px(70.))
+                                .px_4()
+                                .py_3()
+                                .bg(hsla(0., 0., 0., 0.45))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("sh-chan")
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(c) = cid.clone() {
+                                                navigate(Route::Channel(c), window, cx);
+                                            }
+                                        })
+                                        .child(avatar(v.channel_avatar.as_deref(), px(32.), &v.channel_name, cx))
+                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(white()).child(v.channel_name.clone())),
+                                )
+                                .child(div().text_sm().text_color(white()).line_clamp(2).child(v.title.clone())),
+                        )
+                        .with_priority(1),
                     ),
             )
             .child(
@@ -706,8 +712,40 @@ impl Render for ShortsPage {
                     .gap_4()
                     .pb_4()
                     .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| compact_number(v.likes)).unwrap_or_else(|| "Like".into()), cx))
-                    .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| compact_number(v.dislikes)).unwrap_or_else(|| "Dislike".into()), cx))
+                    .child({
+                        let vid = v.id.clone();
+                        let rated = store::rating(&vid);
+                        let lbl = votes.as_ref().map(|vo| compact_number(vo.likes + if rated == 1 { 1 } else { 0 })).unwrap_or_else(|| "Like".into());
+                        action("sh-like", "thumbs-up", lbl, cx)
+                            .when(rated == 1, |d| d.text_color(p.accent))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let next = if store::rating(&vid) == 1 { 0 } else { 1 };
+                                store::set_rating(&vid, next);
+                                if crate::api::auth::signed_in() {
+                                    let vid2 = vid.clone();
+                                    let kind = match next { 1 => "like", -1 => "dislike", _ => "removelike" };
+                                    std::thread::spawn(move || { let _ = crate::api::auth::like(&vid2, kind); });
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child({
+                        let vid = v.id.clone();
+                        let rated = store::rating(&vid);
+                        let lbl = votes.as_ref().map(|vo| compact_number(vo.dislikes + if rated == -1 { 1 } else { 0 })).unwrap_or_else(|| "Dislike".into());
+                        action("sh-dislike", "thumbs-down", lbl, cx)
+                            .when(rated == -1, |d| d.text_color(p.accent))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let next = if store::rating(&vid) == -1 { 0 } else { -1 };
+                                store::set_rating(&vid, next);
+                                if crate::api::auth::signed_in() {
+                                    let vid2 = vid.clone();
+                                    let kind = match next { 1 => "like", -1 => "dislike", _ => "removelike" };
+                                    std::thread::spawn(move || { let _ = crate::api::auth::like(&vid2, kind); });
+                                }
+                                cx.notify();
+                            }))
+                    })
                     .child({
                         let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::i18n::t("shorts.comments").into());
                         action("sh-comments", "message-square", n, cx).focusable().tab_index(0).role(Role::Button)
