@@ -3255,8 +3255,8 @@ impl AppView {
         };
         // release notes are Markdown; long ones are cut at a line break
         let mut notes = strip_download_section(&rel.notes.replace("\r\n", "\n"));
-        if notes.chars().count() > 1400 {
-            let cut: String = notes.chars().take(1400).collect();
+        if notes.chars().count() > 2400 {
+            let cut: String = notes.chars().take(2400).collect();
             notes = cut.rsplit_once('\n').map(|(a, _)| a.to_string()).unwrap_or(cut) + "\n\n…";
         }
         let has_installer = rel.asset.as_ref().map(crate::updater::supports_in_app_update).unwrap_or(false);

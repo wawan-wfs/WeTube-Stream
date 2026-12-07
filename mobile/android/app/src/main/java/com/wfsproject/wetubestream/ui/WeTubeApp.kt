@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,8 +74,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -887,15 +893,14 @@ fun WeTubeApp(
                 },
                 text = {
                     Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (release.notes.isNotBlank()) {
-                            Text(
-                                text = release.notes.take(1200),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            ReleaseNotesContent(release.notes)
                         }
                         if (progress != null) {
                             val pct = (progress * 100f).toInt().coerceIn(0, 100)
@@ -936,6 +941,153 @@ fun WeTubeApp(
                         }
                     }
                 }
+            )
+        }
+    }
+}
+
+private fun stripNonChangelogSections(raw: String): String {
+    val lines = raw.replace("\r\n", "\n").lines()
+    val out = mutableListOf<String>()
+    var skipping = false
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("#")) {
+            val headingText = trimmed.trimStart('#').trim().lowercase()
+            skipping = headingText.startsWith("download") || headingText.startsWith("integrity")
+            if (skipping) continue
+        }
+        if (skipping) continue
+        if (trimmed.startsWith("|")) continue
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("**license:**") || lower.startsWith("**full changelog:**")) continue
+        out += line
+    }
+    return out.joinToString("\n").trim()
+}
+
+private fun parseInlineMarkdown(text: String, boldColor: Color, codeBg: Color): AnnotatedString {
+    val normalizedLinks = Regex("""\[([^\]]+)\]\(([^)]+)\)""").replace(text) { it.groupValues[1] }
+    return buildAnnotatedString {
+        var i = 0
+        val n = normalizedLinks.length
+        while (i < n) {
+            if (i + 1 < n && normalizedLinks[i] == '*' && normalizedLinks[i + 1] == '*') {
+                val close = normalizedLinks.indexOf("**", startIndex = i + 2)
+                if (close > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = boldColor)) {
+                        append(normalizedLinks.substring(i + 2, close))
+                    }
+                    i = close + 2
+                    continue
+                }
+            }
+            if (normalizedLinks[i] == '`') {
+                val close = normalizedLinks.indexOf('`', startIndex = i + 1)
+                if (close > i + 1) {
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) {
+                        append(normalizedLinks.substring(i + 1, close))
+                    }
+                    i = close + 1
+                    continue
+                }
+            }
+            append(normalizedLinks[i])
+            i++
+        }
+    }
+}
+
+@Composable
+private fun ReleaseNotesContent(markdown: String) {
+    val cleaned = remember(markdown) { stripNonChangelogSections(markdown) }
+    val boldColor = MaterialTheme.colorScheme.onSurface
+    val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val numberedRegex = remember { Regex("""^(\d+\.)\s+(.+)$""") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        for (rawLine in cleaned.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                continue
+            }
+            if (trimmed == "---" || trimmed == "***") {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                continue
+            }
+            if (trimmed.startsWith("#")) {
+                val level = trimmed.takeWhile { it == '#' }.length
+                val titleText = trimmed.drop(level).trim()
+                if (level <= 2 && titleText.startsWith("WeTube Stream", ignoreCase = true)) {
+                    continue
+                }
+                Text(
+                    text = parseInlineMarkdown(titleText, boldColor, codeBg),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = boldColor,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                continue
+            }
+            val isIndented = rawLine.length > rawLine.trimStart().length
+            if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                val content = trimmed.drop(2).trimStart()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (isIndented) 14.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isIndented) "◦" else "•",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = boldColor
+                    )
+                    Text(
+                        text = parseInlineMarkdown(content, boldColor, codeBg),
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 18.sp,
+                        color = bodyColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                continue
+            }
+            val numMatch = numberedRegex.matchEntire(trimmed)
+            if (numMatch != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = numMatch.groupValues[1],
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = boldColor
+                    )
+                    Text(
+                        text = parseInlineMarkdown(numMatch.groupValues[2], boldColor, codeBg),
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 18.sp,
+                        color = bodyColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                continue
+            }
+            Text(
+                text = parseInlineMarkdown(trimmed, boldColor, codeBg),
+                style = MaterialTheme.typography.bodySmall,
+                lineHeight = 18.sp,
+                color = bodyColor
             )
         }
     }

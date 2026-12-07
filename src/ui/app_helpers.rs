@@ -86,17 +86,27 @@ pub(crate) fn pop_closed_tab<T>(stack: &mut Vec<T>) -> Option<T> {
     stack.pop()
 }
 
-/// Release notes without their "Download" section (the app installs the update itself).
+/// Release notes without "Download" or "Integrity" sections (in-app updater handles both).
 pub(crate) fn strip_download_section(notes: &str) -> String {
     let mut out = Vec::new();
     let mut skipping = false;
     for line in notes.lines() {
-        if line.starts_with("## ") {
-            skipping = line.trim_start_matches('#').trim().eq_ignore_ascii_case("download");
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim().to_ascii_lowercase();
+            skipping = heading.starts_with("download") || heading.starts_with("integrity");
+            if skipping {
+                continue;
+            }
         }
-        if !skipping {
-            out.push(line);
+        if skipping {
+            continue;
         }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("**license:**") || lower.starts_with("**full changelog:**") {
+            continue;
+        }
+        out.push(line);
     }
     out.join("\n").trim().to_string()
 }
@@ -277,10 +287,13 @@ mod tests {
 
     #[test]
     fn strip_download_section_removes_download_heading() {
-        let md = "## Features\n- Fast\n\n## Download\n- Link\n\n## Fixes\n- Bug";
+        let md = "## Features\n- Fast\n\n## Download\n- Link\n\n### Downloads (14 Standalone Packages)\n| A | B |\n\n### Integrity & Verification\n- sha256\n\n## Fixes\n- Bug\n\n**License:** MIT";
         let stripped = strip_download_section(md);
         assert!(stripped.contains("## Features"));
         assert!(!stripped.contains("## Download"));
+        assert!(!stripped.contains("Standalone Packages"));
+        assert!(!stripped.contains("Integrity"));
+        assert!(!stripped.contains("**License:**"));
         assert!(stripped.contains("## Fixes"));
     }
 }
