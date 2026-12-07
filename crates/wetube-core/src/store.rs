@@ -145,6 +145,7 @@ pub struct Settings {
     // Studio audio & cinema viewing
     pub stable_volume: bool,
     pub audio_preset: String,
+    pub audio_boost_mb: i32,
     pub pitch_correction: bool,
     pub video_aspect: String,
     pub video_deband: bool,
@@ -278,6 +279,7 @@ impl Default for Settings {
             hover_preview: true,
             stable_volume: false,
             audio_preset: "flat".into(),
+            audio_boost_mb: 0,
             pitch_correction: true,
             video_aspect: "fit".into(),
             video_deband: false,
@@ -392,6 +394,7 @@ fn normalize_settings(s: &mut Settings) {
     if !matches!(s.audio_preset.as_str(), "flat" | "cinema" | "voice" | "bass" | "night") {
         s.audio_preset = "flat".into();
     }
+    s.audio_boost_mb = s.audio_boost_mb.clamp(0, 1000);
     if !matches!(s.video_aspect.as_str(), "fit" | "fill" | "16:9" | "4:3") {
         s.video_aspect = "fit".into();
     }

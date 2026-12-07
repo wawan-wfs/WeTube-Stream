@@ -557,6 +557,23 @@ impl SettingsPage {
                 ),
                 cx,
             ))
+            .child(row(
+                "Audio boost",
+                "Extra loudness boost above 0 dB for quiet tracks",
+                self.choice(
+                    "boost",
+                    &[
+                        ("0".into(), "Off (0 dB)"),
+                        ("300".into(), "+3 dB"),
+                        ("600".into(), "+6 dB"),
+                        ("1000".into(), "+10 dB"),
+                    ],
+                    s.audio_boost_mb.to_string(),
+                    |s, v| s.audio_boost_mb = v.parse().unwrap_or(0),
+                    cx,
+                ),
+                cx,
+            ))
             .child(toggle_row("Keep original pitch", "Preserve natural pitch when changing playback speed", "pitch", s.pitch_correction, |s, v| s.pitch_correction = v, cx))
             .child(row(
                 "Video fill / aspect",

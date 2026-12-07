@@ -254,6 +254,7 @@ pub struct SettingsDto {
     pub ambient_mode: bool,
     pub stable_volume: bool,
     pub audio_preset: String,
+    pub audio_boost_mb: i32,
     pub jump_ahead: bool,
     pub resume_playback: bool,
     pub check_updates: bool,
@@ -291,6 +292,7 @@ fn current_settings_dto() -> SettingsDto {
         ambient_mode: s.ambient_mode,
         stable_volume: s.stable_volume,
         audio_preset: s.audio_preset.clone(),
+        audio_boost_mb: s.audio_boost_mb,
         jump_ahead: s.jump_ahead,
         resume_playback: s.resume_playback,
         check_updates: s.check_updates,
@@ -1158,6 +1160,7 @@ pub struct SettingsPatch {
     pub ambient_mode: Option<bool>,
     pub stable_volume: Option<bool>,
     pub audio_preset: Option<String>,
+    pub audio_boost_mb: Option<i32>,
     pub jump_ahead: Option<bool>,
     pub resume_playback: Option<bool>,
     pub check_updates: Option<bool>,
@@ -1241,6 +1244,9 @@ pub fn update_settings_patch(patch_json: &str) -> String {
             && matches!(ap.as_str(), "flat" | "bass" | "voice" | "cinema" | "night")
         {
             s.audio_preset = ap;
+        }
+        if let Some(v) = patch.audio_boost_mb {
+            s.audio_boost_mb = v.clamp(0, 1000);
         }
         if let Some(v) = patch.jump_ahead {
             s.jump_ahead = v;
@@ -1657,12 +1663,13 @@ mod tests {
     fn settings_patch_updates_language_and_theme_safely() {
         ensure_test_dir();
         let res: Value = serde_json::from_str(&update_settings_patch(
-            r#"{"ui_language":"id","theme":"dark","oled_black":true}"#,
+            r#"{"ui_language":"id","theme":"dark","oled_black":true,"audio_boost_mb":1500}"#,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
         assert_eq!(res["data"]["ui_language"], "id");
         assert_eq!(res["data"]["oled_black"], true);
+        assert_eq!(res["data"]["audio_boost_mb"], 1000);
 
         let bad: Value = serde_json::from_str(&update_settings_patch("not json")).unwrap();
         assert_eq!(bad["ok"], false);

@@ -676,9 +676,10 @@ fun MusicGalleryScreen(
         AudioFxSheet(
             controller = controller,
             tr = tr,
-            onPersistAudio = { preset, stable ->
+            onPersistAudio = { preset, boostMb, stable ->
                 onPatchSettings {
                     put("audio_preset", preset)
+                    put("audio_boost_mb", boostMb)
                     put("stable_volume", stable)
                 }
             },

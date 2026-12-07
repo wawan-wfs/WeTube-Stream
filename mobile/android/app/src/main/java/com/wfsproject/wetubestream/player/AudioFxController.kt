@@ -10,7 +10,8 @@ import android.media.audiofx.LoudnessEnhancer
  */
 class AudioFxController {
     private var currentSessionId: Int = 0
-    private var failedSessionId: Int = 0
+    private var failedLoudnessSessionId: Int = 0
+    private var failedEqSessionId: Int = 0
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var equalizer: Equalizer? = null
 
@@ -20,7 +21,6 @@ class AudioFxController {
 
     fun attach(audioSessionId: Int) {
         if (audioSessionId <= 0 || audioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) return
-        if (audioSessionId == failedSessionId) return
         if (audioSessionId != currentSessionId) {
             release()
             currentSessionId = audioSessionId
@@ -34,12 +34,12 @@ class AudioFxController {
         lastStableVolume = stableVolume
 
         val session = currentSessionId
-        if (session <= 0 || session == failedSessionId) return
+        if (session <= 0) return
 
         val effectiveGain = ((if (stableVolume) 350 else 0) + lastBoostMb).coerceIn(0, 1200)
-        if (effectiveGain > 0 && loudnessEnhancer == null) {
+        if (effectiveGain > 0 && loudnessEnhancer == null && session != failedLoudnessSessionId) {
             runCatching { loudnessEnhancer = LoudnessEnhancer(session) }
-                .onFailure { if (preset == "flat") failedSessionId = session }
+                .onFailure { failedLoudnessSessionId = session }
         }
         runCatching {
             loudnessEnhancer?.let { le ->
@@ -48,9 +48,9 @@ class AudioFxController {
             }
         }
 
-        if (preset != "flat" && equalizer == null) {
+        if (preset != "flat" && equalizer == null && session != failedEqSessionId) {
             runCatching { equalizer = Equalizer(0, session) }
-                .onFailure { if (effectiveGain == 0) failedSessionId = session }
+                .onFailure { failedEqSessionId = session }
         }
         runCatching {
             equalizer?.let { eq ->
@@ -85,6 +85,7 @@ class AudioFxController {
         loudnessEnhancer = null
         equalizer = null
         currentSessionId = 0
-        failedSessionId = 0
+        failedLoudnessSessionId = 0
+        failedEqSessionId = 0
     }
 }

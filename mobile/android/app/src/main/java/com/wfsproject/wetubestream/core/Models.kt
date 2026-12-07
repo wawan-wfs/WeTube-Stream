@@ -98,10 +98,11 @@ data class AppSettings(
     @SerialName("ambient_mode") val ambientMode: Boolean = true,
     @SerialName("stable_volume") val stableVolume: Boolean = false,
     @SerialName("audio_preset") val audioPreset: String = "flat",
+    @SerialName("audio_boost_mb") val audioBoostMb: Int = 0,
     @SerialName("jump_ahead") val jumpAhead: Boolean = true,
     @SerialName("resume_playback") val resumePlayback: Boolean = false,
     @SerialName("check_updates") val checkUpdates: Boolean = true,
-    val version: String = "0.7.2-alpha"
+    val version: String = "0.8.0-alpha"
 )
 
 @Serializable
