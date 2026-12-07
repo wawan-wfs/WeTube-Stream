@@ -58,6 +58,8 @@ import com.wfsproject.wetubestream.ui.theme.WeTubeTheme
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.put
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private lateinit var playerController: PlayerController
@@ -102,12 +104,66 @@ class MainActivity : ComponentActivity() {
             fun loadCore() {
                 scope.launch {
                     initError = null
+                    val settingsFileExisted = File(filesDir, "settings.json").exists()
+                    val bootstrapPrefs = getSharedPreferences("wetube_bootstrap", MODE_PRIVATE)
+                    val needDeviceLocale = !settingsFileExisted && !bootstrapPrefs.getBoolean("device_locale_applied", false)
                     WeTubeRepository.initCore(filesDir.absolutePath).fold(
                         onSuccess = { init ->
-                            settings = init.settings
-                            backgroundPlayEnabled = init.settings.backgroundPlay
-                            strings = init.i18n.strings
-                            languages = init.i18n.languages
+                            var resolvedSettings = init.settings
+                            var resolvedStrings = init.i18n.strings
+                            var resolvedLanguages = init.i18n.languages
+                            if (needDeviceLocale) {
+                                val loc = Locale.getDefault()
+                                val rawLang = when (val l = loc.language.lowercase(Locale.ROOT)) {
+                                    "in" -> "id"
+                                    "he" -> "iw"
+                                    "ji" -> "yi"
+                                    else -> l
+                                }
+                                val rawCountry = loc.country.uppercase(Locale.ROOT)
+                                val uiLang = when {
+                                    rawLang == "zh" && resolvedLanguages.any { it.code == "zh" } -> "zh"
+                                    resolvedLanguages.any { it.code == rawLang } -> rawLang
+                                    else -> "en"
+                                }
+                                val localeOpts = WeTubeRepository.getLocaleOptions().getOrNull()
+                                val matchedRegion = localeOpts?.regions
+                                    ?.firstOrNull { it.code.equals(rawCountry, ignoreCase = true) }
+                                    ?.code
+                                    ?: when (rawLang) {
+                                        "id" -> "ID"
+                                        "ja" -> "JP"
+                                        "ko" -> "KR"
+                                        else -> "US"
+                                    }
+                                val matchedContentLang = localeOpts?.languages
+                                    ?.firstOrNull { it.code.equals("$rawLang-$rawCountry", ignoreCase = true) }
+                                    ?.code
+                                    ?: localeOpts?.languages
+                                        ?.firstOrNull { it.code.equals(rawLang, ignoreCase = true) }
+                                        ?.code
+                                    ?: if (rawLang == "zh") "zh-CN" else "en"
+
+                                WeTubeRepository.updateSettingsPatch {
+                                    put("ui_language", uiLang)
+                                    put("region", matchedRegion)
+                                    put("content_language", matchedContentLang)
+                                }.onSuccess { updated ->
+                                    resolvedSettings = updated
+                                }
+                                if (uiLang != init.settings.uiLanguage) {
+                                    WeTubeRepository.getTranslations(uiLang).onSuccess { t ->
+                                        resolvedStrings = t.strings
+                                        resolvedLanguages = t.languages
+                                    }
+                                }
+                            }
+                            bootstrapPrefs.edit().putBoolean("device_locale_applied", true).apply()
+
+                            settings = resolvedSettings
+                            backgroundPlayEnabled = resolvedSettings.backgroundPlay
+                            strings = resolvedStrings
+                            languages = resolvedLanguages
                             categories = init.categories
                             ready = true
                             coreReadyState = true
@@ -151,10 +207,19 @@ class MainActivity : ComponentActivity() {
                 SideEffect {
                     runCatching {
                         val params = PictureInPictureParams.Builder()
-                            .setAspectRatio(Rational(16, 9))
+                            .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
                             .setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
                             .build()
                         setPictureInPictureParams(params)
+                    }
+                }
+            }
+            LaunchedEffect(fullscreenState, playerController.isPortraitVideo) {
+                if (fullscreenState) {
+                    requestedOrientation = if (playerController.isPortraitVideo) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }
                 }
             }
@@ -250,7 +315,11 @@ class MainActivity : ComponentActivity() {
         fullscreenState = enable
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (enable) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation = if (playerController.isPortraitVideo) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {

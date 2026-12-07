@@ -719,6 +719,8 @@ impl SettingsPage {
                         (720, "720p"),
                         (480, "480p"),
                         (360, "360p"),
+                        (240, "240p"),
+                        (144, "144p"),
                     ],
                     s.default_quality,
                     |s, v| s.default_quality = v,

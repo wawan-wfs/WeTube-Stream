@@ -298,7 +298,9 @@ fun SettingsScreen(
                             1080 to "1080p",
                             720 to "720p",
                             480 to "480p",
-                            360 to "360p"
+                            360 to "360p",
+                            240 to "240p",
+                            144 to "144p"
                         ).forEach { (q, lbl) ->
                             YouTubeCategoryChip(
                                 label = lbl,

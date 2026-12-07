@@ -338,7 +338,15 @@ fn load_settings() -> Settings {
             v => v,
         })
     });
-    let Some(raw) = raw else { return Settings::default() };
+    let Some(raw) = raw else {
+        let mut s = Settings::default();
+        let (ui_lang, reg, content_lang) = crate::locale::detect_device_locale_defaults();
+        s.ui_language = ui_lang;
+        s.region = reg;
+        s.language = content_lang.clone();
+        s.captions_lang = content_lang;
+        return s;
+    };
     let s = settings_from_value(raw);
     // the file is the copy that survives; write it the first time
     if !settings_file().exists() {

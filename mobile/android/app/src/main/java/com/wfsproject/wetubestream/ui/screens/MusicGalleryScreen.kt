@@ -2,6 +2,7 @@
 
 package com.wfsproject.wetubestream.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
@@ -120,16 +121,17 @@ fun MusicGalleryScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val galleryPrefs = remember { context.getSharedPreferences("wetube_music_gallery", Context.MODE_PRIVATE) }
 
     var hasPerm by remember { mutableStateOf(LocalMusicLibrary.hasAudioPermission(context)) }
     var deviceTracks by remember { mutableStateOf<List<LocalAudioTrack>>(emptyList()) }
     var scanning by remember { mutableStateOf(false) }
 
-    var isGridView by remember { mutableStateOf(true) }
-    var categoryIdx by remember { mutableIntStateOf(0) } // 0=All, 1=Albums, 2=Artists, 3=Folders, 4=Downloads
+    var isGridView by remember { mutableStateOf(galleryPrefs.getBoolean("is_grid_view", true)) }
+    var categoryIdx by remember { mutableIntStateOf(galleryPrefs.getInt("category_idx", 0).coerceIn(0, 4)) } // 0=All, 1=Albums, 2=Artists, 3=Folders, 4=Downloads
     var selectedGroup by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = selectedGroup != null) { selectedGroup = null }
-    var sortMode by remember { mutableIntStateOf(0) } // 0=A-Z, 1=Newest, 2=Artist, 3=Duration
+    var sortMode by remember { mutableIntStateOf(galleryPrefs.getInt("sort_mode", 0).coerceIn(0, 3)) } // 0=A-Z, 1=Newest, 2=Artist, 3=Duration
     var sortMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -250,7 +252,10 @@ fun MusicGalleryScreen(
                 }) {
                     Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                 }
-                IconButton(onClick = { isGridView = !isGridView }) {
+                IconButton(onClick = {
+                    isGridView = !isGridView
+                    galleryPrefs.edit().putBoolean("is_grid_view", isGridView).apply()
+                }) {
                     Icon(
                         if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                         contentDescription = if (isGridView) tr("mobile.list_view") else tr("mobile.grid_view")
@@ -266,6 +271,7 @@ fun MusicGalleryScreen(
                                 text = { Text(if (sortMode == idx) "✓ $lbl" else lbl) },
                                 onClick = {
                                     sortMode = idx
+                                    galleryPrefs.edit().putInt("sort_mode", idx).apply()
                                     sortMenuOpen = false
                                 }
                             )
@@ -306,6 +312,7 @@ fun MusicGalleryScreen(
                         selected = categoryIdx == idx,
                         onClick = {
                             categoryIdx = idx
+                            galleryPrefs.edit().putInt("category_idx", idx).apply()
                             selectedGroup = null
                         }
                     )
