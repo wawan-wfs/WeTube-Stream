@@ -1,12 +1,96 @@
+use crate::api::types::VideoItem;
 use crate::downloads::{Downloads, JobStatus};
 use crate::store;
 use crate::ui::app::{Route, navigate};
 use crate::ui::widgets::*;
 use crate::ui::*;
+use rand::seq::SliceRandom;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalAudioTrack {
+    pub title: String,
+    pub path: String,
+    pub size: u64,
+    pub folder: String,
+}
+
+pub fn is_audio_ext(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp3" | "m4a" | "opus" | "flac" | "wav" | "ogg" | "aac"
+    )
+}
+
+pub fn local_track_video_item(t: &LocalAudioTrack) -> VideoItem {
+    VideoItem {
+        id: format!("local:{}", t.path),
+        title: t.title.clone(),
+        channel_name: t.folder.clone(),
+        ..Default::default()
+    }
+}
+
+fn collect_audio_from_dir(dir: &Path, depth: u8, seen: &mut HashSet<PathBuf>, out: &mut Vec<LocalAudioTrack>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.filter_map(Result::ok) {
+        let path = entry.path();
+        let Ok(md) = entry.metadata() else { continue };
+        if md.is_dir() {
+            if depth == 0 {
+                collect_audio_from_dir(&path, 1, seen, out);
+            }
+            continue;
+        }
+        if !md.is_file() || !is_audio_ext(&path) {
+            continue;
+        }
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Audio Track")
+            .to_string();
+        let folder = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Local Music")
+            .to_string();
+        out.push(LocalAudioTrack {
+            title,
+            path: path.to_string_lossy().into_owned(),
+            size: md.len(),
+            folder,
+        });
+    }
+}
+
+pub fn scan_local_audio_tracks(download_dir: &str) -> Vec<LocalAudioTrack> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    if !download_dir.is_empty() {
+        collect_audio_from_dir(Path::new(download_dir), 0, &mut seen, &mut out);
+    }
+    if let Some(audio_dir) = dirs::audio_dir() {
+        collect_audio_from_dir(&audio_dir, 0, &mut seen, &mut out);
+    }
+    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    out
+}
 
 pub struct DownloadsPage {
     scroll: ScrollHandle,
     filter: u8,
+    music_tracks: Vec<LocalAudioTrack>,
 }
 
 fn dir_storage_stats(dir: &str) -> (usize, u64) {
@@ -26,7 +110,17 @@ fn dir_storage_stats(dir: &str) -> (usize, u64) {
 
 impl DownloadsPage {
     pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { scroll: ScrollHandle::new(), filter: 0 }
+        let dir = store::settings_snapshot().download_dir.clone();
+        Self {
+            scroll: ScrollHandle::new(),
+            filter: 0,
+            music_tracks: scan_local_audio_tracks(&dir),
+        }
+    }
+
+    fn refresh_music(&mut self) {
+        let dir = store::settings_snapshot().download_dir.clone();
+        self.music_tracks = scan_local_audio_tracks(&dir);
     }
 }
 
@@ -144,7 +238,111 @@ impl Render for DownloadsPage {
             .child(chip("dlf-0", format!("{} ({})", crate::i18n::t("dl.all"), jobs.len()), self.filter == 0, cx).on_click(cx.listener(|this, _, _, cx| { this.filter = 0; cx.notify(); })))
             .child(chip("dlf-1", format!("{} ({active_n})", crate::i18n::t("dl.active")), self.filter == 1, cx).on_click(cx.listener(|this, _, _, cx| { this.filter = 1; cx.notify(); })))
             .child(chip("dlf-2", format!("{} ({done_n})", crate::i18n::t("dl.completed")), self.filter == 2, cx).on_click(cx.listener(|this, _, _, cx| { this.filter = 2; cx.notify(); })))
-            .child(chip("dlf-3", format!("{} ({failed_n})", crate::i18n::t("dl.failed")), self.filter == 3, cx).on_click(cx.listener(|this, _, _, cx| { this.filter = 3; cx.notify(); })));
+            .child(chip("dlf-3", format!("{} ({failed_n})", crate::i18n::t("dl.failed")), self.filter == 3, cx).on_click(cx.listener(|this, _, _, cx| { this.filter = 3; cx.notify(); })))
+            .child(chip("dlf-4", format!("Music ({})", self.music_tracks.len()), self.filter == 4, cx).on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_music();
+                this.filter = 4;
+                cx.notify();
+            })));
+        let body: AnyElement = if self.filter == 4 {
+            let tracks = self.music_tracks.clone();
+            let all_items: Vec<VideoItem> = tracks.iter().map(local_track_video_item).collect();
+            let mut mlist = div().flex().flex_col().gap_2();
+            if tracks.is_empty() {
+                mlist = mlist.child(empty_state(
+                    "music",
+                    "No offline music found",
+                    "Audio files (.mp3, .m4a, .opus, .flac, .wav, .ogg, .aac) in Downloads or Music appear here",
+                    cx,
+                ));
+            } else {
+                let items_play = all_items.clone();
+                let items_shuf = all_items.clone();
+                mlist = mlist.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .pb_2()
+                        .child(pill("mg-play-all", Some("play"), "Play All", cx).on_click(move |_, window, cx| {
+                            let Some(first) = items_play.first().cloned() else { return };
+                            let q = items_play.clone();
+                            crate::player::controller::player(cx).update(cx, |pl, cx| {
+                                pl.play_local_queue(q, 0, cx);
+                            });
+                            navigate(Route::Watch { id: first.id, playlist: None, start: None }, window, cx);
+                        }))
+                        .child(pill("mg-shuf-all", Some("shuffle"), "Shuffle All", cx).on_click(move |_, window, cx| {
+                            let mut q = items_shuf.clone();
+                            q.shuffle(&mut rand::rng());
+                            let Some(first) = q.first().cloned() else { return };
+                            crate::player::controller::player(cx).update(cx, |pl, cx| {
+                                pl.play_local_queue(q, 0, cx);
+                            });
+                            navigate(Route::Watch { id: first.id, playlist: None, start: None }, window, cx);
+                        }))
+                        .child(pill("mg-rescan", Some("refresh-cw"), "Rescan", cx).on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_music();
+                            cx.notify();
+                        }))),
+                );
+                for (idx, t) in tracks.iter().enumerate() {
+                    let q_item = all_items.clone();
+                    let nav_id = all_items[idx].id.clone();
+                    let reveal_p = t.path.clone();
+                    let sz = store::format_bytes(t.size);
+                    mlist = mlist.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .p_3()
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(icon("music").size_5().text_color(p.accent))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(t.title.clone()))
+                                            .child(div().text_xs().text_color(p.text2).truncate().child(format!("{} • {sz}", t.folder))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(pill(SharedString::from(format!("mgplay-{idx}")), Some("play"), crate::i18n::t("dl.play_here"), cx).on_click(move |_, window, cx| {
+                                        let q = q_item.clone();
+                                        crate::player::controller::player(cx).update(cx, |pl, cx| {
+                                            pl.play_local_queue(q, idx, cx);
+                                        });
+                                        navigate(Route::Watch { id: nav_id.clone(), playlist: None, start: None }, window, cx);
+                                    }))
+                                    .child(icon_button(SharedString::from(format!("mgf-{idx}")), "folder-open", cx).on_click(move |_, _, cx| {
+                                        crate::ui::app::reveal_in_folder(&reveal_p, cx);
+                                    })),
+                            ),
+                    );
+                }
+            }
+            mlist.into_any_element()
+        } else {
+            list.into_any_element()
+        };
         page_scroll("dl-scroll", &self.scroll).child(
             div().flex().justify_center().px_6().pt_6().pb_24().child(
                 div()
@@ -200,8 +398,38 @@ impl Render for DownloadsPage {
                         ))
                     })
                     .child(filters)
-                    .child(list),
+                    .child(body),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod music_gallery_tests {
+    use super::{LocalAudioTrack, is_audio_ext, local_track_video_item};
+    use std::path::Path;
+
+    #[test]
+    fn recognizes_audio_extensions_only() {
+        assert!(is_audio_ext(Path::new("song.MP3")));
+        assert!(is_audio_ext(Path::new("track.m4a")));
+        assert!(is_audio_ext(Path::new("audio.opus")));
+        assert!(is_audio_ext(Path::new("lossless.flac")));
+        assert!(!is_audio_ext(Path::new("video.mp4")));
+        assert!(!is_audio_ext(Path::new("noext")));
+    }
+
+    #[test]
+    fn builds_local_video_item_with_local_prefix() {
+        let track = LocalAudioTrack {
+            title: "My Track".into(),
+            path: "C:/Music/My Track.mp3".into(),
+            size: 1234,
+            folder: "Music".into(),
+        };
+        let item = local_track_video_item(&track);
+        assert_eq!(item.id, "local:C:/Music/My Track.mp3");
+        assert_eq!(item.title, "My Track");
+        assert_eq!(item.channel_name, "Music");
     }
 }

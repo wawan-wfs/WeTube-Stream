@@ -73,6 +73,7 @@ pub struct OsdNotice {
 pub fn build_audio_filter(
     stable_volume: bool,
     preset: &str,
+    boost_mb: i32,
     mono: bool,
     balance: f32,
     compressor: bool,
@@ -94,6 +95,11 @@ pub fn build_audio_filter(
         "bass" => parts.push("lavfi=[equalizer=f=65:t=q:w=1.0:g=5.5,equalizer=f=140:t=q:w=1.0:g=3]".into()),
         "night" => parts.push("lavfi=[equalizer=f=70:t=q:w=1.0:g=-3.5,equalizer=f=3200:t=q:w=1.4:g=2.5]".into()),
         _ => {}
+    }
+    let clamped_boost = boost_mb.clamp(0, 1000);
+    if clamped_boost > 0 {
+        let db = clamped_boost as f64 / 100.0;
+        parts.push(format!("lavfi=[volume={db:.1}dB]"));
     }
     if mono {
         parts.push("lavfi=[pan=mono|c0=0.5*c0+0.5*c1]".into());
@@ -736,9 +742,23 @@ impl Player {
         if let Some(v) = self.queue.get(idx).cloned() {
             self.queue_pos = Some(idx);
             let id = v.id.clone();
-            self.play(v, None, cx);
+            if let Some(path) = id.strip_prefix("local:") {
+                self.play_local_file(v, path.to_string(), cx);
+            } else {
+                self.play(v, None, cx);
+            }
             crate::ui::app::sync_watch_route(id, cx);
         }
+    }
+
+    pub fn play_local_queue(&mut self, items: Vec<VideoItem>, start: usize, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        let idx = start.min(items.len() - 1);
+        self.queue = items;
+        self.queue_pos = None;
+        self.play_queue_index(idx, cx);
     }
 
     pub fn play_prev(&mut self, cx: &mut Context<Self>) {
@@ -885,6 +905,9 @@ impl Player {
 
     pub fn save_progress(&mut self, force: bool) {
         if let Some(v) = &self.video {
+            if v.id.starts_with("local:") {
+                return;
+            }
             if force || self.time > 0.0 {
                 store::history_progress(&v.id, self.time, self.duration);
                 self.last_progress_save = self.time;
@@ -1182,6 +1205,7 @@ impl Player {
             &build_audio_filter(
                 s.stable_volume,
                 &s.audio_preset,
+                s.audio_boost_mb,
                 s.audio_mono,
                 s.audio_balance,
                 s.audio_compressor,
@@ -2137,20 +2161,22 @@ mod studio_tests {
 
     #[test]
     fn audio_filter_builds_expected_lavfi_chains() {
-        assert_eq!(build_audio_filter(false, "flat", false, 0.0, false, false), "");
+        assert_eq!(build_audio_filter(false, "flat", 0, false, 0.0, false, false), "");
         assert_eq!(
-            build_audio_filter(true, "flat", false, 0.0, false, false),
+            build_audio_filter(true, "flat", 0, false, 0.0, false, false),
             "lavfi=[dynaudnorm=f=200:g=15:p=0.92:m=6]"
         );
-        let cinema = build_audio_filter(true, "cinema", false, 0.0, false, false);
+        let cinema = build_audio_filter(true, "cinema", 0, false, 0.0, false, false);
         assert!(cinema.contains("dynaudnorm="));
         assert!(cinema.contains("equalizer=f=60"));
-        let night = build_audio_filter(false, "night", false, 0.0, false, false);
+        let night = build_audio_filter(false, "night", 0, false, 0.0, false, false);
         assert!(night.contains("dynaudnorm="));
         assert!(night.contains("equalizer=f=3200"));
-        assert!(build_audio_filter(false, "flat", true, 0.5, false, false).contains("pan=mono"));
-        assert!(build_audio_filter(false, "flat", false, -0.5, false, false).contains("stereotools=balance_out=-0.50"));
-        let pod = build_audio_filter(false, "flat", false, 0.0, true, true);
+        let boosted = build_audio_filter(false, "flat", 600, false, 0.0, false, false);
+        assert!(boosted.contains("volume=6.0dB"));
+        assert!(build_audio_filter(false, "flat", 0, true, 0.5, false, false).contains("pan=mono"));
+        assert!(build_audio_filter(false, "flat", 0, false, -0.5, false, false).contains("stereotools=balance_out=-0.50"));
+        let pod = build_audio_filter(false, "flat", 0, false, 0.0, true, true);
         assert!(pod.contains("acompressor="));
         assert!(pod.contains("silenceremove="));
     }

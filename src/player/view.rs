@@ -48,6 +48,8 @@ pub struct PlayerView {
     press_boosted: bool,
     /// the player's area, for placing annotations over the picture
     area: Rc<Cell<Bounds<Pixels>>>,
+    /// controls hidden behind tap-to-unlock overlay (e.g. touch/fullscreen lock)
+    pub locked: bool,
     /// the annotation under the pointer (shows a highlight's rollover text)
     hover_annotation: Option<String>,
     _sub: Subscription,
@@ -76,6 +78,7 @@ impl PlayerView {
             press: None,
             press_boosted: false,
             area: Rc::new(Cell::new(Bounds::default())),
+            locked: false,
             hover_annotation: None,
             _sub: sub,
         }
@@ -400,6 +403,18 @@ impl Render for PlayerView {
                                                 .child(format!("EQ: {preset_label}")),
                                         )
                                     })
+                                    .when(st.audio_boost_mb > 0, |d| {
+                                        d.child(
+                                            div()
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_full()
+                                                .bg(hsla(0., 0., 1., 0.1))
+                                                .text_xs()
+                                                .text_color(white())
+                                                .child(format!("Boost: +{} dB", st.audio_boost_mb / 100)),
+                                        )
+                                    })
                                     .when(st.stable_volume, |d| {
                                         d.child(
                                             div()
@@ -564,7 +579,10 @@ impl Render for PlayerView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        if this.mini || this.pip {
+                        if this.mini || this.pip || this.locked {
+                            if this.locked {
+                                this.poke(cx);
+                            }
                             return;
                         }
                         let at = Instant::now();
@@ -606,7 +624,7 @@ impl Render for PlayerView {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                        if this.mini {
+                        if this.mini || this.locked {
                             return;
                         }
                         cx.stop_propagation();
@@ -616,6 +634,10 @@ impl Render for PlayerView {
                     }),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if this.locked {
+                        this.poke(cx);
+                        return;
+                    }
                     // the release that ends a press-and-hold isn't a click
                     if std::mem::take(&mut this.press_boosted) {
                         return;
@@ -855,11 +877,43 @@ impl Render for PlayerView {
         if self.player.read(cx).show_stats {
             root = root.child(self.render_stats(cx));
         }
-        if show {
-            root = root.child(self.render_controls(time, duration, ui, window, cx));
-        }
-        if let Some(m) = self.menu {
-            root = root.child(self.render_menu(m, window, cx));
+        if self.locked {
+            if show {
+                root = root.child(
+                    div().absolute().bottom_5().left_0().right_0().flex().justify_center().child(
+                        div()
+                            .id("unlock-controls")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_4()
+                            .py_2()
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0., 0.8))
+                            .border_1()
+                            .border_color(hsla(0., 0., 1., 0.2))
+                            .text_color(white())
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.locked = false;
+                                this.poke(cx);
+                            }))
+                            .child(icon("lock-open").size_4().text_color(white()))
+                            .child("Unlock controls"),
+                    ),
+                );
+            }
+        } else {
+            if show {
+                root = root.child(self.render_controls(time, duration, ui, window, cx));
+            }
+            if let Some(m) = self.menu {
+                root = root.child(self.render_menu(m, window, cx));
+            }
         }
         let _ = p;
         root.into_any_element()
@@ -1255,6 +1309,7 @@ impl PlayerView {
             || sleep_active
             || st.stable_volume
             || st.audio_preset != "flat"
+            || st.audio_boost_mb > 0
             || st.video_aspect != "fit"
             || st.video_deband
             || picture_modified
@@ -1786,7 +1841,12 @@ impl PlayerView {
                 }))
             })
             .when(!self.pip, |d| {
-                d.child(ctl_btn("c-fs", if ui.fullscreen { "minimize" } else { "maximize" }, if ui.fullscreen { "Exit fullscreen (F)" } else { "Fullscreen (F)" }).on_click(|_, window, cx| {
+                d.child(ctl_btn("c-lock", "lock", "Lock controls").on_click(cx.listener(|this, _, _, cx| {
+                    this.locked = true;
+                    this.menu = None;
+                    this.poke(cx);
+                })))
+                .child(ctl_btn("c-fs", if ui.fullscreen { "minimize" } else { "maximize" }, if ui.fullscreen { "Exit fullscreen (F)" } else { "Fullscreen (F)" }).on_click(|_, window, cx| {
                     crate::ui::app::toggle_fullscreen(window, cx);
                 }))
             });
@@ -2038,7 +2098,10 @@ impl PlayerView {
                 let speed = pl.speed;
                 let source = pl.streams.as_ref().map(|s| s.source).unwrap_or("");
                 let sound_val = if st.audio_preset != "flat" {
-                    super::controller::AUDIO_PRESETS.iter().find(|(k, _)| *k == st.audio_preset).map(|(_, l)| *l).unwrap_or("Custom").to_string()
+                    let base = super::controller::AUDIO_PRESETS.iter().find(|(k, _)| *k == st.audio_preset).map(|(_, l)| *l).unwrap_or("Custom");
+                    if st.audio_boost_mb > 0 { format!("{base} +{}dB", st.audio_boost_mb / 100) } else { base.to_string() }
+                } else if st.audio_boost_mb > 0 {
+                    format!("+{} dB", st.audio_boost_mb / 100)
                 } else if st.stable_volume {
                     "Stable".into()
                 } else {
@@ -2475,6 +2538,46 @@ impl PlayerView {
                                                     s.audio_balance = val;
                                                 });
                                                 t.player.update(cx, |p, cx| p.apply_settings(cx));
+                                            }))
+                                    })),
+                            )
+                    })
+                    .child({
+                        let boost = st.audio_boost_mb;
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_4()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(hsla(0., 0., 1., 0.14))
+                            .child(div().text_xs().text_color(hsla(0., 0., 1., 0.7)).child("Audio boost"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .children([(0i32, "0dB"), (300, "+3"), (600, "+6"), (1000, "+10")].into_iter().map(|(val, lbl)| {
+                                        let active = (boost - val).abs() < 50;
+                                        div()
+                                            .id(SharedString::from(format!("boost-{val}")))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(if active { hsla(0., 0., 1., 0.3) } else { hsla(0., 0., 1., 0.12) })
+                                            .hover(|s| s.bg(hsla(0., 0., 1., 0.22)))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(white())
+                                            .child(lbl)
+                                            .on_click(cx.listener(move |t, _, _, cx| {
+                                                store::update_settings(|s| s.audio_boost_mb = val);
+                                                t.player.update(cx, |p, cx| {
+                                                    p.apply_settings(cx);
+                                                    let msg = if val > 0 { format!("Audio boost: +{} dB", val / 100) } else { "Audio boost off".into() };
+                                                    p.show_osd("volume-2", msg, cx);
+                                                });
                                             }))
                                     })),
                             )
