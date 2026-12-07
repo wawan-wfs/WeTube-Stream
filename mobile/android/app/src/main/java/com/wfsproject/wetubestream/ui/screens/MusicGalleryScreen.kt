@@ -347,6 +347,29 @@ fun MusicGalleryScreen(
                 }
             }
 
+            if (controller.isLocalMusicMode && controller.error != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            controller.error ?: "",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { controller.stopAndClear() }) {
+                            Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), tint = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
+            }
+
             if (visibleTracks.isNotEmpty() && (categoryIdx == 0 || categoryIdx == 4 || selectedGroup != null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),

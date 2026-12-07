@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
@@ -107,6 +108,9 @@ class DownloadManager(context: Context) {
     var items by mutableStateOf<List<DownloadItem>>(emptyList())
         private set
 
+    var cachedStorageBytes by mutableLongStateOf(0L)
+        private set
+
     var wifiOnlyDownloads by mutableStateOf(prefs.getBoolean("wifi_only", false))
         private set
     var smartDownloadsEnabled by mutableStateOf(prefs.getBoolean("smart_enabled", false))
@@ -117,6 +121,7 @@ class DownloadManager(context: Context) {
     init {
         createNotificationChannel()
         loadIndex()
+        refreshStorageBytes()
     }
 
     private fun createNotificationChannel() {
@@ -271,6 +276,7 @@ class DownloadManager(context: Context) {
         if (persistImmediately || now - lastIndexWriteMs >= 2000L) {
             lastIndexWriteMs = now
             saveIndexLocked(updated)
+            if (persistImmediately) refreshStorageBytes()
         }
     }
 
@@ -280,6 +286,7 @@ class DownloadManager(context: Context) {
         items = updated.sortedByDescending { it.createdAt }
         lastIndexWriteMs = System.currentTimeMillis()
         saveIndexLocked(items)
+        refreshStorageBytes()
     }
 
     @Synchronized
@@ -288,6 +295,7 @@ class DownloadManager(context: Context) {
         items = updated
         lastIndexWriteMs = System.currentTimeMillis()
         saveIndexLocked(updated)
+        refreshStorageBytes()
     }
 
     private fun saveIndexLocked(list: List<DownloadItem>) {
@@ -315,9 +323,17 @@ class DownloadManager(context: Context) {
                 (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING)
         }
 
-    fun totalStorageBytes(): Long =
-        items.filter { it.status == DownloadStatus.COMPLETED }
-            .sumOf { dirSize(File(it.localDir)) }
+    fun refreshStorageBytes() {
+        val snapshot = items.filter { it.status == DownloadStatus.COMPLETED }
+        scope.launch {
+            val total = snapshot.sumOf { dirSize(File(it.localDir)) }
+            withContext(Dispatchers.Main.immediate) {
+                cachedStorageBytes = total
+            }
+        }
+    }
+
+    fun totalStorageBytes(): Long = cachedStorageBytes
 
     private fun dirSize(f: File): Long {
         if (!f.exists()) return 0L
@@ -388,9 +404,11 @@ class DownloadManager(context: Context) {
             return
         }
         val dir = File(item.localDir).apply { mkdirs() }
-        // Clean partial/stale media segments before retrying so mixed HLS variants cannot collide
+        // Preserve already-downloaded segments (seg_*.ts/.m4s) for resume, removing only partial manifests
         dir.listFiles()?.forEach { f ->
-            if (f.name != "thumb.jpg") runCatching { f.deleteRecursively() }
+            if (f.name == "index.m3u8" || f.name == "audio.m3u8" || f.name.endsWith(".tmp")) {
+                runCatching { f.delete() }
+            }
         }
         val resetItem = item.copy(
             status = DownloadStatus.QUEUED,
@@ -408,6 +426,7 @@ class DownloadManager(context: Context) {
 
     fun cancelDownload(id: String) {
         jobs.remove(id)?.cancel()
+        runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val target = items.firstOrNull { it.id == id }
         updateItem(id) {
             it.copy(status = DownloadStatus.CANCELLED, errorMessage = "Cancelled")
@@ -415,17 +434,20 @@ class DownloadManager(context: Context) {
         if (target != null && target.status != DownloadStatus.COMPLETED && target.localDir.isNotBlank()) {
             scope.launch {
                 runCatching { File(target.localDir).deleteRecursively() }
+                refreshStorageBytes()
             }
         }
     }
 
     fun deleteDownload(id: String) {
         jobs.remove(id)?.cancel()
+        runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val item = items.firstOrNull { it.id == id }
         removeFromIndex(id)
         if (item != null && item.localDir.isNotBlank()) {
             scope.launch {
                 runCatching { File(item.localDir).deleteRecursively() }
+                refreshStorageBytes()
             }
         }
     }

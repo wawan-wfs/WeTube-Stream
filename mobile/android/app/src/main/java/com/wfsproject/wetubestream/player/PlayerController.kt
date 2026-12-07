@@ -380,7 +380,12 @@ class PlayerController(context: Context) {
         return ladder.minByOrNull { abs(it - eq) } ?: eq
     }
 
-    fun playVideo(videoId: String, quality: Int = -1, audioOnlyMode: Boolean? = null) {
+    fun playVideo(
+        videoId: String,
+        quality: Int = -1,
+        audioOnlyMode: Boolean? = null,
+        startSecsOverride: Double? = null
+    ) {
         val resolvedAudioOnly = audioOnlyMode ?: if (isLocalMusicMode || isOfflineMode) videoAudioOnlyPref else audioOnly
         if (audioOnlyMode != null) {
             videoAudioOnlyPref = audioOnlyMode
@@ -435,12 +440,13 @@ class PlayerController(context: Context) {
                         loading = false
                         ensureListenerAttached()
                         val exo = exoPlayer
+                        val resumeAt = startSecsOverride ?: bundle.resumeSecs
                         if (exo != null) {
                             playerReady = true
-                            attachMedia(exo, bundle, bundle.resumeSecs)
+                            attachMedia(exo, bundle, resumeAt)
                         } else {
                             pendingBundle = bundle
-                            pendingResumeSecs = bundle.resumeSecs
+                            pendingResumeSecs = resumeAt
                         }
                     },
                     onFailure = { e ->
@@ -1001,7 +1007,10 @@ class PlayerController(context: Context) {
 
     fun switchQuality(quality: Int) {
         val b = activeBundle ?: return
-        if (isOfflineMode) return
+        if (isOfflineMode) {
+            exoPlayer?.let { applyPlayerOptions(it) }
+            return
+        }
         val resume = positionMs / 1000.0
         activeVideoHeight = 0
         val gen = ++loadGeneration
@@ -1029,7 +1038,10 @@ class PlayerController(context: Context) {
             applyPlayerOptions(exo)
             return
         }
-        if (isOfflineMode) return
+        if (isOfflineMode) {
+            exoPlayer?.let { applyPlayerOptions(it) }
+            return
+        }
         val resume = positionMs / 1000.0
         val targetAudioOnly = audioOnly
         val gen = ++loadGeneration
@@ -1170,11 +1182,23 @@ class PlayerController(context: Context) {
         track.albumArtUri?.let { art ->
             metaBuilder.setArtworkUri(Uri.parse(art))
         }
-        val item = MediaItem.Builder()
+        val isHls = track.contentUri.endsWith(".m3u8", ignoreCase = true)
+        val itemBuilder = MediaItem.Builder()
             .setUri(Uri.parse(track.contentUri))
             .setMediaMetadata(metaBuilder.build())
-            .build()
-        exo.setMediaSource(ProgressiveMediaSource.Factory(localAndHttpDataSourceFactory).createMediaSource(item))
+        if (isHls) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        val item = itemBuilder.build()
+        val mediaSource = if (isHls) {
+            HlsMediaSource.Factory(localAndHttpDataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(item)
+        } else {
+            ProgressiveMediaSource.Factory(localAndHttpDataSourceFactory)
+                .createMediaSource(item)
+        }
+        exo.setMediaSource(mediaSource)
         applyPlayerOptions(exo)
         exo.repeatMode = if (musicRepeatMode == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         exo.seekTo(0L)

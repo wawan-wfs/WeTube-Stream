@@ -1455,7 +1455,7 @@ fun WatchScreen(
                     item {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                     }
-                    items(bundle.related, key = { it.id }) { rel ->
+                    itemsIndexed(bundle.related, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
                         YouTubeVideoCard(
                             video = rel,
                             tr = tr,
@@ -2019,6 +2019,9 @@ private fun YouTubeSeekBar(
     var dragging by remember { mutableStateOf(false) }
     var activeFrac by remember { mutableFloatStateOf(playedFraction) }
     if (!dragging) activeFrac = playedFraction
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubChange by rememberUpdatedState(onScrubChange)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
     Box(
         modifier = Modifier
@@ -2028,31 +2031,31 @@ private fun YouTubeSeekBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    onScrubEnd(frac)
+                    currentOnScrubEnd(frac)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        onScrubStart()
+                        currentOnScrubStart()
                         val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
                         activeFrac = frac
-                        onScrubChange(frac)
+                        currentOnScrubChange(frac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val frac = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
                         activeFrac = frac
-                        onScrubChange(frac)
+                        currentOnScrubChange(frac)
                     },
                     onDragEnd = {
                         dragging = false
-                        onScrubEnd(activeFrac)
+                        currentOnScrubEnd(activeFrac)
                     },
                     onDragCancel = {
                         dragging = false
-                        onScrubEnd(activeFrac)
+                        currentOnScrubEnd(activeFrac)
                     }
                 )
             },

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -302,13 +303,12 @@ fun PlaylistScreen(
                             }
                         }
 
-                        items(pl.videos, key = { it.id }) { v ->
+                        itemsIndexed(pl.videos, key = { idx, v -> "pl_${v.id}_$idx" }) { idx, v ->
                             YouTubeVideoCard(
                                 video = v,
                                 tr = tr,
                                 isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
                                 onClick = {
-                                    val idx = pl.videos.indexOfFirst { it.id == v.id }.coerceAtLeast(0)
                                     onPlayQueue(pl.videos, idx, false)
                                 },
                                 onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->

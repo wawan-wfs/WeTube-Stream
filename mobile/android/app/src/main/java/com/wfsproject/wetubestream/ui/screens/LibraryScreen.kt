@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -105,6 +106,7 @@ fun LibraryScreen(
     onPlayQueue: (videos: List<VideoItem>, startIdx: Int, shuffle: Boolean) -> Unit = { vids, i, _ ->
         vids.getOrNull(i)?.let(onPlayVideo)
     },
+    onPlayVideoAt: (VideoItem, Double) -> Unit = { v, _ -> onPlayVideo(v) },
     onOpenPlaylist: (String) -> Unit = {},
     onPlayNext: (VideoItem) -> Unit = {},
     onAddToQueue: (VideoItem) -> Unit = {},
@@ -201,8 +203,7 @@ fun LibraryScreen(
             }
             HorizontalDivider()
             LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
-                items(playlistVideos, key = { it.id }) { v ->
-                    val idx = playlistVideos.indexOfFirst { it.id == v.id }
+                itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
                     Column {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
@@ -725,7 +726,10 @@ fun LibraryScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                         .clickable {
-                            onPlayVideo(VideoItem(id = n.videoId, title = n.videoTitle, channelName = n.channelName, thumbnail = n.thumbnail))
+                            onPlayVideoAt(
+                                VideoItem(id = n.videoId, title = n.videoTitle, channelName = n.channelName, thumbnail = n.thumbnail),
+                                n.timestampSecs
+                            )
                         }
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

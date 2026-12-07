@@ -792,6 +792,10 @@ fun WeTubeApp(
                         onOpenSettings = { settingsOpen = true },
                         onToggleIncognito = { onPatchSettings { put("incognito", !settings.incognito) } },
                         onPlayQueue = playQueue,
+                        onPlayVideoAt = { v, secs ->
+                            playerController.playVideo(v.id, startSecsOverride = secs)
+                            onWatchOpenChange(true)
+                        },
                         onOpenPlaylist = openPlaylist,
                         onPlayNext = { playerController.enqueueNext(it) },
                         onAddToQueue = { playerController.enqueueLast(it) },

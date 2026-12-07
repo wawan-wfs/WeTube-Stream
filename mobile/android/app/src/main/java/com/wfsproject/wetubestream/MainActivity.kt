@@ -190,15 +190,19 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             SideEffect {
-                val forceDarkBars = darkTheme || watchOpenState || shortsActiveState
-                val barStyle = if (forceDarkBars) {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                }
+                val darkStatus = darkTheme || watchOpenState || shortsActiveState
+                val darkNav = darkTheme || fullscreenState || shortsActiveState
                 enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle
+                    statusBarStyle = if (darkStatus) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkNav) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
                 )
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -359,9 +363,9 @@ class MainActivity : ComponentActivity() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
             val builder = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
+                .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(true)
+                builder.setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
             }
             enterPictureInPictureMode(builder.build())
         }

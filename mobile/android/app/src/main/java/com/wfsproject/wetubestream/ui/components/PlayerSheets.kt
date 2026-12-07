@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -639,7 +640,10 @@ fun LiveChatSheet(
     var error by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(liveChatToken) {
+    var retrySeq by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(liveChatToken, retrySeq) {
+        error = null
         var token: String? = liveChatToken
         while (!token.isNullOrBlank()) {
             var nextWait = 4000L
@@ -696,6 +700,22 @@ fun LiveChatSheet(
                 Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = YouTubeColors.Red)
                 }
+            } else if (messages.isEmpty() && error != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = error ?: "Live chat unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = { retrySeq++ }) {
+                        Text(tr("common.retry"))
+                    }
+                }
             } else {
                 LazyColumn(
                     state = listState,
@@ -703,7 +723,7 @@ fun LiveChatSheet(
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(messages, key = { it.id.ifBlank { it.author + it.text } }) { m ->
+                    itemsIndexed(messages, key = { idx, m -> "lc_${m.id.ifBlank { m.author }}_$idx" }) { _, m ->
                         val bg = if (!m.paid.isNullOrBlank()) {
                             YouTubeColors.Red.copy(alpha = 0.16f)
                         } else {

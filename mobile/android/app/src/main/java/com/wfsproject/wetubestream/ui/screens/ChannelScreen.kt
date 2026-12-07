@@ -401,7 +401,7 @@ fun ChannelScreen(
                                     }
                                 }
                             }
-                            items(videos, key = { it.id }) { v ->
+                            itemsIndexed(videos, key = { idx, v -> "ch_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,

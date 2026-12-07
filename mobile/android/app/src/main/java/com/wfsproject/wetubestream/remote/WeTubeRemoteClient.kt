@@ -248,15 +248,21 @@ class RemoteController(context: Context) {
                     )
                 }
                 val tok = if (info.pinRequired) {
+                    val savedTok = authToken.ifBlank { prefs.getString("token", "").orEmpty() }
                     if (cleanPin.isEmpty()) {
-                        return@withContext Result.failure<Pair<DiscoveredDesktop, String>>(
-                            IllegalStateException("Enter the 6-digit PIN shown on Desktop")
-                        )
+                        if (savedTok.isNotBlank() && verifyToken(cleanHost, safePort, savedTok)) {
+                            savedTok
+                        } else {
+                            return@withContext Result.failure<Pair<DiscoveredDesktop, String>>(
+                                IllegalStateException("Enter the 6-digit PIN shown on Desktop")
+                            )
+                        }
+                    } else {
+                        val pairResp = pairWithDesktop(cleanHost, safePort, cleanPin).getOrElse { e ->
+                            return@withContext Result.failure<Pair<DiscoveredDesktop, String>>(e)
+                        }
+                        pairResp.token
                     }
-                    val pairResp = pairWithDesktop(cleanHost, safePort, cleanPin).getOrElse { e ->
-                        return@withContext Result.failure<Pair<DiscoveredDesktop, String>>(e)
-                    }
-                    pairResp.token
                 } else {
                     ""
                 }
@@ -452,6 +458,23 @@ class RemoteController(context: Context) {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun verifyToken(host: String, port: Int, token: String): Boolean {
+        return runCatching {
+            val conn = (URL("http://$host:$port/api/state").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1800
+                readTimeout = 1800
+                requestMethod = "GET"
+                setRequestProperty("Connection", "close")
+                setRequestProperty("X-WeTube-Token", token)
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
     }
 
     private fun fetchState(host: String, port: Int): RemoteDesktopState? {
