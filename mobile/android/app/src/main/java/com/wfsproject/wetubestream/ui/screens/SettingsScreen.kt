@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wfsproject.wetubestream.core.AndroidUpdateStatus
@@ -470,15 +471,27 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { exportLauncher.launch("wetube-backup.json") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("mobile.export_backup"), maxLines = 1)
+                            Text(
+                                tr("mobile.export_backup"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 12.sp
+                            )
                         }
                         OutlinedButton(
                             onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "application/xml", "*/*")) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("mobile.import_backup"), maxLines = 1)
+                            Text(
+                                tr("mobile.import_backup"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -501,9 +514,15 @@ fun SettingsScreen(
                                     }
                                 }
                             },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("mobile.trim_history_30d"), maxLines = 1)
+                            Text(
+                                tr("mobile.trim_history_30d"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 12.sp
+                            )
                         }
                         OutlinedButton(
                             onClick = {
@@ -514,9 +533,15 @@ fun SettingsScreen(
                                     }
                                 }
                             },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("mobile.optimize_db"), maxLines = 1)
+                            Text(
+                                tr("mobile.optimize_db"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                     statusMessage?.let { msg ->

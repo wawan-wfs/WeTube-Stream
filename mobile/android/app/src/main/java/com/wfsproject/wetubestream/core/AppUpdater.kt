@@ -2,6 +2,8 @@ package com.wfsproject.wetubestream.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -139,6 +141,14 @@ class AppUpdater(private val appContext: Context) {
             }
             dl.fold(
                 onSuccess = { file ->
+                    if (!isApkSignatureCompatible(file)) {
+                        file.delete()
+                        showUpdateDialog = false
+                        status = AndroidUpdateStatus.Error(
+                            "Signing key mismatch (migrating from an older debug-signed build). Export backup JSON in Settings, uninstall the old app once, then install ${release.tag} from GitHub Releases. Future updates will install in place."
+                        )
+                        return@fold
+                    }
                     prefs.edit().remove(KEY_SKIPPED_TAG).apply()
                     status = AndroidUpdateStatus.Available(release)
                     showUpdateDialog = false
@@ -441,6 +451,50 @@ class AppUpdater(private val appContext: Context) {
             }
         }
         outFile
+    }
+
+    @Suppress("DEPRECATION")
+    private fun certDigestsFromPackageInfo(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.let { si ->
+                if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isApkSignatureCompatible(apkFile: File): Boolean {
+        val pm = appContext.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installedInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(appContext.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageInfo(appContext.packageName, flags)
+            }
+        }.getOrNull()
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            }
+        }.getOrNull()
+        val installed = certDigestsFromPackageInfo(installedInfo)
+        val archive = certDigestsFromPackageInfo(archiveInfo)
+        if (installed.isEmpty() || archive.isEmpty()) return true
+        return installed.any { it in archive }
     }
 
     private fun launchApkInstaller(apkFile: File) {

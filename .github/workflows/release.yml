@@ -89,6 +89,7 @@ jobs:
   android:
     needs: check
     uses: ./.github/workflows/android.yml
+    secrets: inherit
 
   publish:
     needs: [check, linux, windows, macos, android]

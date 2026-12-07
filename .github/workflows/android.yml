@@ -99,10 +99,41 @@ jobs:
             sleep 15
           done
 
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is missing."
+              exit 1
+            fi
+            ks_path="$RUNNER_TEMP/wetube-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$ks_path"
+            chmod 600 "$ks_path"
+            keytool -list -keystore "$ks_path" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+            echo "ANDROID_KEYSTORE_PATH=$ks_path" >> "$GITHUB_ENV"
+            echo "ANDROID_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Release signing keystore verified (alias: $ANDROID_KEY_ALIAS)."
+          elif [ "$IS_RELEASE_TAG" = "true" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret on release tag build. Refusing to ship APKs signed with an ephemeral random debug keystore."
+            exit 1
+          else
+            echo "ANDROID_RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "No release keystore secret configured (non-tag CI build); using debug signing."
+          fi
+
       - name: Build release APKs (split + universal)
         working-directory: mobile/android
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           for attempt in 1 2; do
             if ./gradlew assembleRelease --no-daemon --stacktrace; then
@@ -123,7 +154,19 @@ jobs:
             test -f "$apk"
             cp "$apk" "dist/WeTubeStream-${version}-android-${abi}.apk"
           done
+          if [ "${ANDROID_RELEASE_SIGNED:-false}" = "true" ]; then
+            certs=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "dist/WeTubeStream-${version}-android-universal.apk")
+            printf '%s\n' "$certs"
+            if printf '%s\n' "$certs" | grep -q "CN=Android Debug"; then
+              echo "::error::Release APK was signed with debug certificate instead of release keystore!"
+              exit 1
+            fi
+          fi
           ls -lh dist
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/wetube-release.jks"
 
       - uses: actions/upload-artifact@v6
         with:
