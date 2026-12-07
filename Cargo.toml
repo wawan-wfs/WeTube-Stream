@@ -3,7 +3,7 @@ members = [".", "crates/wetube-core", "crates/wetube-android-ffi"]
 
 [package]
 name = "wetube-stream"
-version = "0.8.0-alpha"
+version = "0.8.1-alpha"
 edition = "2024"
 authors = ["WFS Project"]
 description = "WeTube Stream by WFS Project: a YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"

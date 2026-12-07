@@ -102,7 +102,7 @@ data class AppSettings(
     @SerialName("jump_ahead") val jumpAhead: Boolean = true,
     @SerialName("resume_playback") val resumePlayback: Boolean = false,
     @SerialName("check_updates") val checkUpdates: Boolean = true,
-    val version: String = "0.8.0-alpha"
+    val version: String = "0.8.1-alpha"
 )
 
 @Serializable
