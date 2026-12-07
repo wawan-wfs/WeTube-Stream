@@ -73,6 +73,7 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "player.captions",
     "player.audio_only",
     "player.ambient",
+    "player.ab_loop",
     "player.stats",
     "privacy.incognito",
     "sec.general",
@@ -86,6 +87,7 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "common.load_more",
     "common.view_all",
     "common.clear",
+    "common.copy",
     "common.delete",
     "common.ok",
     "common.off",
@@ -1701,5 +1703,14 @@ mod tests {
         let notes: Value = serde_json::from_str(&get_notes("dQw4w9WgXcQ")).unwrap();
         assert!(notes["data"].as_array().unwrap().iter().any(|n| n["id"] == nid));
         delete_note(nid);
+    }
+
+    #[test]
+    fn all_mobile_i18n_keys_resolve_to_translations() {
+        for &key in super::MOBILE_I18N_KEYS {
+            let en = i18n::t_for("en", key);
+            assert_ne!(en, key, "Missing English translation for mobile key {key}");
+            assert!(!i18n::t_for("id", key).is_empty(), "Empty Indonesian translation for {key}");
+        }
     }
 }

@@ -127,6 +127,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -349,6 +350,32 @@ fun WatchScreen(
                     onRelease = { pv -> pv.player = null },
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+            val pipSubtitle = controller.activeSubtitleText()
+            if (!pipSubtitle.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = Color(0xC4000000),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = pipSubtitle,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
         return
@@ -671,6 +698,37 @@ fun WatchScreen(
                             Icon(Icons.Default.Repeat, contentDescription = null, tint = YouTubeColors.Red, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("$summary ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                val activeSubtitle = controller.activeSubtitleText()
+                if (!activeSubtitle.isNullOrBlank()) {
+                    val captionBottomPad = when {
+                        isFullscreen && controlsVisible -> 84.dp
+                        isFullscreen -> 24.dp
+                        controlsVisible -> 56.dp
+                        else -> 12.dp
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = 16.dp, end = 16.dp, bottom = captionBottomPad),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = Color(0xC4000000),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = activeSubtitle,
+                                color = Color.White,
+                                fontSize = if (isFullscreen) 18.sp else 13.sp,
+                                lineHeight = if (isFullscreen) 24.sp else 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }

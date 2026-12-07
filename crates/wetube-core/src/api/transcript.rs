@@ -136,25 +136,39 @@ fn push_dedup_cue(cues: &mut Vec<TranscriptCue>, last_raw: &mut String, start: f
     if clean.is_empty() {
         return;
     }
-    if !last_raw.is_empty() {
-        if clean == *last_raw {
+    let matches_prev_cue = cues.last().is_some_and(|prev| prev.text == clean);
+    let is_rolling_suffix = !last_raw.is_empty()
+        && clean.len() >= 2
+        && last_raw
+            .strip_suffix(clean.as_str())
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace));
+    if matches_prev_cue || clean == *last_raw || is_rolling_suffix {
+        if let Some(prev) = cues.last_mut() {
+            prev.end = prev.end.max(end);
+        }
+        *last_raw = clean;
+        return;
+    }
+    let matched_rest = if !last_raw.is_empty() {
+        clean.strip_prefix(last_raw.as_str()).map(str::trim)
+    } else {
+        None
+    }
+    .or_else(|| {
+        cues.last()
+            .and_then(|prev| clean.strip_prefix(prev.text.as_str()))
+            .map(str::trim)
+    });
+    if let Some(rest) = matched_rest {
+        *last_raw = clean.clone();
+        if rest.is_empty() || cues.last().is_some_and(|prev| prev.text == rest) {
             if let Some(prev) = cues.last_mut() {
                 prev.end = prev.end.max(end);
             }
             return;
         }
-        if let Some(rest) = clean.strip_prefix(last_raw.as_str()) {
-            let rest = rest.trim();
-            *last_raw = clean.clone();
-            if rest.is_empty() {
-                if let Some(prev) = cues.last_mut() {
-                    prev.end = prev.end.max(end);
-                }
-                return;
-            }
-            cues.push(TranscriptCue { start, end, text: rest.to_string() });
-            return;
-        }
+        cues.push(TranscriptCue { start, end, text: rest.to_string() });
+        return;
     }
     *last_raw = clean.clone();
     cues.push(TranscriptCue { start, end, text: clean });
@@ -415,5 +429,25 @@ Final &quot;chapter&quot; cue
         assert_eq!(xcues.len(), 1);
         assert!((xcues[0].start - 10.25).abs() < 0.01);
         assert_eq!(xcues[0].text, "Hey & hi");
+    }
+
+    #[test]
+    fn deduplicates_rolling_youtube_vtt_suffix_lines() {
+        let rolling = "WEBVTT
+
+00:36.000 --> 00:38.000
+line A
+line B
+
+00:38.000 --> 00:40.000
+line B
+
+00:40.000 --> 00:42.000
+line B
+line C
+";
+        let cues = parse_vtt(rolling);
+        let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, vec!["line A line B", "line C"]);
     }
 }

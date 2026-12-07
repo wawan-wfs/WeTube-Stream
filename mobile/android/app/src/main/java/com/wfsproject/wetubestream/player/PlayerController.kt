@@ -34,6 +34,7 @@ import androidx.media3.session.SessionToken
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.CaptionDto
 import com.wfsproject.wetubestream.core.SponsorSegmentDto
+import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WatchBundle
 import com.wfsproject.wetubestream.core.WeTubeRepository
@@ -121,7 +122,11 @@ class PlayerController(context: Context) {
         private set
     var hasRenderedFirstFrame: Boolean by mutableStateOf(false)
         private set
+    var isPortraitVideo: Boolean by mutableStateOf(false)
+        private set
     var activeCaptionLang: String? by mutableStateOf(null)
+        private set
+    var activeCaptionCues: List<TranscriptCueDto> by mutableStateOf(emptyList())
         private set
     var lastSkippedNotice: String? by mutableStateOf(null)
         private set
@@ -198,7 +203,11 @@ class PlayerController(context: Context) {
     private val audioFxPrefs by lazy {
         appContext.getSharedPreferences("wetube_audio_fx", Context.MODE_PRIVATE)
     }
+    private val musicGalleryPrefs by lazy {
+        appContext.getSharedPreferences("wetube_music_gallery", Context.MODE_PRIVATE)
+    }
     private var prefetchedNextId: String? = null
+    private var captionJob: Job? = null
     private var sleepTimerJob: Job? = null
 
     private var lastSkippedBackToSecs: Double by mutableDoubleStateOf(0.0)
@@ -219,6 +228,9 @@ class PlayerController(context: Context) {
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                isPortraitVideo = videoSize.height > videoSize.width
+            }
             if (videoSize.height > 0) {
                 activeVideoHeight = mapQualityClass(videoSize.width, videoSize.height)
             }
@@ -237,6 +249,10 @@ class PlayerController(context: Context) {
             if (playbackState == Player.STATE_READY) {
                 error = null
                 if (exo != null) {
+                    val vs = exo.videoSize
+                    if (vs.width > 0 && vs.height > 0) {
+                        isPortraitVideo = vs.height > vs.width
+                    }
                     audioFx.attach(exo.audioSessionId)
                 }
                 Log.i("WeTubePlayer", "Playback ready: durationMs=$durationMs")
@@ -317,6 +333,8 @@ class PlayerController(context: Context) {
         audioPreset = audioFxPrefs.getString("audio_preset", "flat") ?: "flat"
         audioBoostMb = audioFxPrefs.getInt("audio_boost_mb", 0).coerceIn(0, 1000)
         stableVolume = audioFxPrefs.getBoolean("stable_volume", false)
+        musicShuffle = musicGalleryPrefs.getBoolean("music_shuffle", false)
+        musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
 
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
@@ -381,8 +399,11 @@ class PlayerController(context: Context) {
             error = null
             retryAttempt = 0
             hasRenderedFirstFrame = false
+            isPortraitVideo = false
             activeVideoHeight = 0
+            captionJob?.cancel()
             activeCaptionLang = null
+            activeCaptionCues = emptyList()
             lastSkippedNotice = null
             skippedUuids.clear()
             audioOnly = resolvedAudioOnly
@@ -464,6 +485,10 @@ class PlayerController(context: Context) {
         isLocalMusicMode = false
         isOfflineMode = true
         hasRenderedFirstFrame = false
+        isPortraitVideo = false
+        captionJob?.cancel()
+        activeCaptionLang = null
+        activeCaptionCues = emptyList()
         clearAbLoop()
         loading = false
         error = null
@@ -946,13 +971,32 @@ class PlayerController(context: Context) {
         playVideo(next.id)
     }
 
+    private fun loadActiveCaptions(bundle: WatchBundle?, lang: String?) {
+        captionJob?.cancel()
+        activeCaptionCues = emptyList()
+        if (bundle == null || lang.isNullOrBlank()) return
+        val cap = bundle.captions.firstOrNull { it.lang == lang } ?: return
+        if (cap.url.isBlank()) return
+        val expectedVideoId = bundle.video.id
+        captionJob = scope.launch {
+            WeTubeRepository.getTranscript(cap.url).onSuccess { cues ->
+                if (activeBundle?.video?.id == expectedVideoId && activeCaptionLang == lang) {
+                    activeCaptionCues = cues
+                }
+            }
+        }
+    }
+
+    fun activeSubtitleText(): String? {
+        if (activeCaptionLang == null || activeCaptionCues.isEmpty()) return null
+        val now = positionMs / 1000.0
+        val cue = activeCaptionCues.lastOrNull { now >= it.start && now <= it.end + 0.15 }
+        return cue?.text?.takeIf { it.isNotBlank() }
+    }
+
     fun selectCaption(caption: CaptionDto?) {
         activeCaptionLang = caption?.lang
-        val b = activeBundle ?: return
-        val exo = exoPlayer ?: return
-        if (isOfflineMode) return
-        val resume = positionMs / 1000.0
-        attachMedia(exo, b, resume)
+        loadActiveCaptions(activeBundle, activeCaptionLang)
     }
 
     fun switchQuality(quality: Int) {
@@ -1074,11 +1118,16 @@ class PlayerController(context: Context) {
         isLocalMusicMode = false
         musicQueueIndex = -1
         hasRenderedFirstFrame = false
+        isPortraitVideo = false
+        captionJob?.cancel()
+        activeCaptionLang = null
+        activeCaptionCues = emptyList()
     }
 
     fun playLocalMusicQueue(tracks: List<LocalAudioTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
         musicShuffle = shuffle
+        musicGalleryPrefs.edit().putBoolean("music_shuffle", musicShuffle).apply()
         val list = if (shuffle) {
             val target = tracks.getOrNull(startIndex)
             val rest = tracks.filterNot { it == target }.shuffled()
@@ -1199,6 +1248,7 @@ class PlayerController(context: Context) {
 
     fun toggleMusicShuffle() {
         musicShuffle = !musicShuffle
+        musicGalleryPrefs.edit().putBoolean("music_shuffle", musicShuffle).apply()
         if (musicShuffle && musicQueue.size > 1) {
             val cur = activeMusicTrack
             val rest = musicQueue.filterNot { it == cur }.shuffled()
@@ -1209,6 +1259,7 @@ class PlayerController(context: Context) {
 
     fun cycleMusicRepeatMode() {
         musicRepeatMode = (musicRepeatMode + 1) % 3
+        musicGalleryPrefs.edit().putInt("music_repeat_mode", musicRepeatMode).apply()
         if (isLocalMusicMode) {
             exoPlayer?.repeatMode = if (musicRepeatMode == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         }
@@ -1243,7 +1294,7 @@ class PlayerController(context: Context) {
         monitorJob = scope.launch {
             var tick = 0
             while (true) {
-                delay(350)
+                delay(200)
                 val exo = exoPlayer ?: continue
                 ensureListenerAttached()
                 if (!playerReady) playerReady = true
@@ -1279,7 +1330,7 @@ class PlayerController(context: Context) {
                         }
                     }
                     tick++
-                    if (tick % 14 == 0) {
+                    if (tick % 25 == 0) {
                         val durSecs = (durationMs / 1000.0).coerceAtLeast(bundle.durationSecs.toDouble())
                         WeTubeRepository.recordProgress(bundle.video, posSecs, durSecs)
                     }
@@ -1304,6 +1355,7 @@ class PlayerController(context: Context) {
 
     fun release() {
         loadJob?.cancel()
+        captionJob?.cancel()
         monitorJob?.cancel()
         sleepTimerJob?.cancel()
         audioFx.release()

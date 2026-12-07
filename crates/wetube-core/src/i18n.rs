@@ -359,6 +359,7 @@ fn translated(key: &str) -> Option<[&'static str; 10]> {
         "common.load_more" => ["Load more", "Muat lebih banyak", "さらに読み込む", "더 불러오기", "加载更多", "Cargar más", "Carregar mais", "Mehr laden", "Charger plus", "تحميل المزيد"],
         "common.view_all" => ["View all", "Lihat semua", "すべて表示", "모두 보기", "查看全部", "Ver todo", "Ver tudo", "Alle ansehen", "Tout afficher", "عرض الكل"],
         "common.clear" => ["Clear", "Hapus", "消去", "지우기", "清除", "Borrar", "Limpar", "Löschen", "Effacer", "مسح"],
+        "common.copy" => ["Copy", "Salin", "コピー", "복사", "复制", "Copiar", "Copiar", "Kopieren", "Copier", "نسخ"],
         "common.delete" => ["Delete", "Hapus", "削除", "삭제", "删除", "Eliminar", "Excluir", "Löschen", "Supprimer", "حذف"],
         "common.ok" => ["OK", "OK", "OK", "확인", "确定", "OK", "OK", "OK", "OK", "حسناً"],
         "common.off" => ["Off", "Mati", "オフ", "끄기", "关闭", "Desactivado", "Desativado", "Aus", "Désactivé", "إيقاف"],
