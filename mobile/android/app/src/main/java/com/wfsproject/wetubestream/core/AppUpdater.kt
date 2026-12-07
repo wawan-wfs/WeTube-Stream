@@ -177,6 +177,11 @@ class AppUpdater(private val appContext: Context) {
         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.use { it.readText() }.orEmpty()
         conn.disconnect()
+        if (code == 403 || code == 429) {
+            return@runCatching runCatching { fetchLatestReleaseViaWeb(currentVersion) }.getOrElse {
+                error("GitHub API rate limit exceeded (HTTP $code). Tap GitHub Releases to check manually.")
+            }
+        }
         if (code !in 200..299) {
             error("GitHub HTTP $code")
         }
@@ -211,35 +216,172 @@ class AppUpdater(private val appContext: Context) {
         )
     }
 
+    private data class AtomReleaseEntry(
+        val tag: String,
+        val title: String,
+        val notes: String
+    )
+
+    private fun httpGetText(url: String, userAgent: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("User-Agent", userAgent)
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                error("HTTP $code")
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun unescapeBasicHtml(raw: String): String =
+        raw.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+
+    private fun stripHtmlTags(raw: String): String {
+        val withNewlines = raw.replace(Regex("""(?i)<br\s*/?>|</p>|</li>|</h[1-6]>|</tr>"""), "\n")
+        return withNewlines
+            .replace(Regex("""<[^>]+>"""), "")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
+
+    private fun fetchLatestReleaseViaWeb(currentVersion: String): Pair<String?, AndroidReleaseInfo?> {
+        val ua = "WeTubeStream-Android/$currentVersion"
+        val atomXml = httpGetText("$REPO_URL/releases.atom", ua)
+        val entryRegex = Regex("""<entry>([\s\S]*?)</entry>""")
+        val idTagRegex = Regex("""<id>tag:github\.com,2008:Repository/\d+/([^<]+)</id>""")
+        val linkTagRegex = Regex("""<link[^>]+href="https://github\.com/${Regex.escape(REPO)}/releases/tag/([^"]+)"""")
+        val titleRegex = Regex("""<title>([\s\S]*?)</title>""")
+        val contentRegex = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+
+        val entries = entryRegex.findAll(atomXml).mapNotNull { match ->
+            val block = match.groupValues[1]
+            val tag = (idTagRegex.find(block)?.groupValues?.get(1)
+                ?: linkTagRegex.find(block)?.groupValues?.get(1))
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            val rawTitle = titleRegex.find(block)?.groupValues?.get(1).orEmpty()
+            val title = unescapeBasicHtml(rawTitle).trim()
+            val rawContent = contentRegex.find(block)?.groupValues?.get(1).orEmpty()
+            val notes = unescapeBasicHtml(stripHtmlTags(unescapeBasicHtml(rawContent)))
+            AtomReleaseEntry(tag = tag, title = title, notes = notes)
+        }
+            .distinctBy { it.tag }
+            .sortedWith { a, b -> compareVersions(b.tag, a.tag) }
+            .take(5)
+            .toList()
+
+        for (entry in entries) {
+            val encodedTag = Uri.encode(entry.tag)
+            val html = runCatching {
+                httpGetText("$REPO_URL/releases/expanded_assets/$encodedTag", ua)
+            }.getOrNull() ?: continue
+            val hrefRegex = Regex("""href="(/${Regex.escape(REPO)}/releases/download/${Regex.escape(entry.tag)}/([^"/?#]+))"""")
+            val filenames = hrefRegex.findAll(html).map { it.groupValues[2] }.distinct().toList()
+            if (filenames.isEmpty()) continue
+
+            if (compareVersions(entry.tag, currentVersion) <= 0) {
+                return entry.tag to null
+            }
+
+            val shaMap = if (filenames.contains("SHA256SUMS.txt")) {
+                runCatching {
+                    val sumsText = httpGetText("$REPO_URL/releases/download/$encodedTag/SHA256SUMS.txt", ua)
+                    val lineRegex = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""")
+                    buildMap {
+                        for (line in sumsText.lineSequence()) {
+                            val m = lineRegex.matchEntire(line.trim()) ?: continue
+                            put(m.groupValues[2].trim(), m.groupValues[1].lowercase())
+                        }
+                    }
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+
+            val parsed = filenames.mapNotNull { fileName ->
+                apkAssetFromMeta(
+                    name = fileName,
+                    url = "$REPO_URL/releases/download/$encodedTag/$fileName",
+                    size = 0L,
+                    sha256 = shaMap[fileName]
+                )
+            }
+            val picked = selectBestApk(parsed, Build.SUPPORTED_ABIS.toList())
+            return entry.tag to AndroidReleaseInfo(
+                tag = entry.tag,
+                name = entry.title.ifBlank { entry.tag },
+                notes = entry.notes,
+                pageUrl = "$REPO_URL/releases/tag/$encodedTag",
+                prerelease = entry.tag.contains('-'),
+                asset = picked
+            )
+        }
+        return null to null
+    }
+
+    private fun apkAssetFromMeta(
+        name: String,
+        url: String,
+        size: Long,
+        sha256: String?
+    ): AndroidReleaseAsset? {
+        if (!name.endsWith(".apk", ignoreCase = true)) return null
+        if (name.contains('/') || name.contains('\\') || name.contains(':') || name.startsWith('.')) {
+            return null
+        }
+        if (!url.startsWith("https://github.com/$REPO/releases/download/")) return null
+        val normalizedSha = sha256
+            ?.removePrefix("sha256:")
+            ?.lowercase()
+            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        val lower = name.lowercase()
+        val abi = when {
+            lower.contains("arm64-v8a") -> "arm64-v8a"
+            lower.contains("armeabi-v7a") -> "armeabi-v7a"
+            lower.contains("x86_64") -> "x86_64"
+            lower.contains("universal") -> "universal"
+            else -> "universal"
+        }
+        return AndroidReleaseAsset(name = name, url = url, size = size, sha256 = normalizedSha, abiLabel = abi)
+    }
+
+    private fun selectBestApk(
+        parsed: List<AndroidReleaseAsset>,
+        supportedAbis: List<String>
+    ): AndroidReleaseAsset? {
+        for (abi in supportedAbis) {
+            parsed.firstOrNull { it.abiLabel == abi }?.let { return it }
+        }
+        return parsed.firstOrNull { it.abiLabel == "universal" } ?: parsed.firstOrNull()
+    }
+
     private fun pickBestApkAsset(assets: JsonArray, supportedAbis: List<String>): AndroidReleaseAsset? {
         val parsed = assets.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val url = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            if (!name.endsWith(".apk", ignoreCase = true)) return@mapNotNull null
-            if (name.contains('/') || name.contains('\\') || name.contains(':') || name.startsWith('.')) {
-                return@mapNotNull null
-            }
-            if (!url.startsWith("https://github.com/$REPO/releases/download/")) return@mapNotNull null
             val sha = obj["digest"]?.jsonPrimitive?.contentOrNull
-                ?.removePrefix("sha256:")
-                ?.lowercase()
-                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
-            val lower = name.lowercase()
-            val abi = when {
-                lower.contains("arm64-v8a") -> "arm64-v8a"
-                lower.contains("armeabi-v7a") -> "armeabi-v7a"
-                lower.contains("x86_64") -> "x86_64"
-                lower.contains("universal") -> "universal"
-                else -> "universal"
-            }
-            AndroidReleaseAsset(name = name, url = url, size = size, sha256 = sha, abiLabel = abi)
+            apkAssetFromMeta(name = name, url = url, size = size, sha256 = sha)
         }
-        for (abi in supportedAbis) {
-            parsed.firstOrNull { it.abiLabel == abi }?.let { return it }
-        }
-        return parsed.firstOrNull { it.abiLabel == "universal" } ?: parsed.firstOrNull()
+        return selectBestApk(parsed, supportedAbis)
     }
 
     private fun downloadVerifiedApk(

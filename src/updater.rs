@@ -192,9 +192,213 @@ pub(crate) fn file_sha256(path: &std::path::Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AtomEntry {
+    tag: String,
+    title: String,
+    notes: String,
+}
+
+fn unescape_html_basic(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+fn strip_html_tags(s: &str) -> String {
+    let with_breaks = s
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("</p>", "\n")
+        .replace("</li>", "\n")
+        .replace("</h2>", "\n")
+        .replace("</h3>", "\n")
+        .replace("</tr>", "\n");
+    let mut out = String::with_capacity(with_breaks.len());
+    let mut in_tag = false;
+    for ch in with_breaks.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let mut normalized = String::with_capacity(out.len());
+    let mut blank_run = 0usize;
+    for line in out.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !normalized.is_empty() {
+                normalized.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            if !normalized.is_empty() {
+                normalized.push('\n');
+            }
+            normalized.push_str(trimmed);
+        }
+    }
+    normalized.trim().to_string()
+}
+
+fn tag_slice<'a>(block: &'a str, open_prefix: &str, close_tag: &str) -> Option<&'a str> {
+    let start = block.find(open_prefix)?;
+    let gt = block[start..].find('>')? + start + 1;
+    let end = block[gt..].find(close_tag)? + gt;
+    Some(&block[gt..end])
+}
+
+fn parse_releases_atom(xml: &str) -> Vec<AtomEntry> {
+    let mut entries = Vec::new();
+    let mut rest = xml;
+    let tag_prefix = format!("{REPO_URL}/releases/tag/");
+    while let Some(start) = rest.find("<entry>") {
+        let after_start = &rest[start + "<entry>".len()..];
+        let Some(end) = after_start.find("</entry>") else {
+            break;
+        };
+        let block = &after_start[..end];
+        rest = &after_start[end + "</entry>".len()..];
+
+        let tag_from_id = tag_slice(block, "<id", "</id>").and_then(|id| {
+            let trimmed = id.trim();
+            if trimmed.starts_with("tag:github.com,2008:Repository/") {
+                trimmed.rsplit('/').next().map(|s| s.trim().to_string())
+            } else {
+                None
+            }
+        });
+        let tag_from_link = block.find(&tag_prefix).and_then(|idx| {
+            let sub = &block[idx + tag_prefix.len()..];
+            let end_q = sub.find('"')?;
+            Some(sub[..end_q].trim().to_string())
+        });
+        let Some(tag) = tag_from_id.or(tag_from_link).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        if entries.iter().any(|e: &AtomEntry| e.tag == tag) {
+            continue;
+        }
+        let title = tag_slice(block, "<title", "</title>")
+            .map(|t| unescape_html_basic(t.trim()))
+            .unwrap_or_default();
+        let notes = tag_slice(block, "<content", "</content>")
+            .map(|c| unescape_html_basic(&strip_html_tags(&unescape_html_basic(c))))
+            .unwrap_or_default();
+        entries.push(AtomEntry { tag, title, notes });
+    }
+    entries
+}
+
+fn parse_expanded_assets(html: &str, tag: &str) -> Vec<String> {
+    let prefix = format!("href=\"/{REPO}/releases/download/{tag}/");
+    let mut files = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find(&prefix) {
+        let after = &rest[idx + prefix.len()..];
+        let Some(end_q) = after.find('"') else {
+            break;
+        };
+        let candidate = &after[..end_q];
+        let name = candidate.split(['?', '#']).next().unwrap_or("");
+        if !name.is_empty() && !files.iter().any(|f| f == name) {
+            files.push(name.to_string());
+        }
+        rest = &after[end_q..];
+    }
+    files
+}
+
+fn parse_sha256sums(text: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() < 66 {
+            continue;
+        }
+        let Some((hex, rest)) = trimmed.split_at_checked(64) else {
+            continue;
+        };
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) || !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let fname = rest.trim_start().trim_start_matches('*').trim();
+        if !fname.is_empty() {
+            map.insert(fname.to_string(), hex.to_ascii_lowercase());
+        }
+    }
+    map
+}
+
+fn check_via_web_feed() -> Result<CheckOutcome> {
+    let atom = http::get_text(&format!("{REPO_URL}/releases.atom"))?;
+    let mut entries = parse_releases_atom(&atom);
+    entries.sort_by(|a, b| parse_version(&b.tag).cmp(&parse_version(&a.tag)));
+    for entry in entries.into_iter().take(5) {
+        let Ok(html) = http::get_text(&format!("{REPO_URL}/releases/expanded_assets/{}", entry.tag)) else {
+            continue;
+        };
+        let files = parse_expanded_assets(&html, &entry.tag);
+        if files.is_empty() {
+            continue;
+        }
+        if !is_newer(&entry.tag, current_version()) {
+            return Ok(CheckOutcome::UpToDate(Some(entry.tag)));
+        }
+        let sha_map = if files.iter().any(|f| f == "SHA256SUMS.txt") {
+            http::get_text(&format!("{REPO_URL}/releases/download/{}/SHA256SUMS.txt", entry.tag))
+                .map(|t| parse_sha256sums(&t))
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let assets: Vec<Value> = files
+            .iter()
+            .map(|name| {
+                let mut obj = serde_json::json!({
+                    "name": name,
+                    "browser_download_url": format!("{REPO_URL}/releases/download/{}/{name}", entry.tag),
+                    "size": 0,
+                });
+                if let Some(hex) = sha_map.get(name) {
+                    obj["digest"] = Value::String(format!("sha256:{hex}"));
+                }
+                obj
+            })
+            .collect();
+        return Ok(CheckOutcome::Available(Release {
+            name: if entry.title.is_empty() { entry.tag.clone() } else { entry.title },
+            page: format!("{REPO_URL}/releases/tag/{}", entry.tag),
+            prerelease: entry.tag.contains('-'),
+            tag: entry.tag,
+            notes: entry.notes,
+            asset: pick_asset(&assets),
+        }));
+    }
+    Ok(CheckOutcome::UpToDate(None))
+}
+
 pub fn check_with_latest() -> Result<CheckOutcome> {
     anyhow::ensure!(!REPO.is_empty(), "Updates are disabled until the official WeTube Stream repository is configured");
-    let v = http::get_json(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"))?;
+    let v = match http::get_json(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15")) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("HTTP 403") || msg.contains("HTTP 429") {
+                return check_via_web_feed()
+                    .map_err(|_| anyhow!("GitHub API rate limit exceeded; open Releases to check manually ({e})"));
+            }
+            return Err(e);
+        }
+    };
     let list = v.as_array().ok_or_else(|| anyhow!("unexpected reply from GitHub"))?;
     let newest = list
         .iter()
@@ -547,5 +751,70 @@ mod tests {
         // Reject other repositories and path traversal filenames.
         assert!(pick_asset_for(&[asset(setup, &format!("https://github.com/someone/else/releases/download/v1.0.0/{setup}"))], "windows", "x86_64", false).is_none());
         assert!(pick_asset_for(&[asset(&format!("..\\{setup}"), &format!("https://github.com/{REPO}/releases/download/v1.0.0/x"))], "windows", "x86_64", false).is_none());
+    }
+
+    #[test]
+    fn web_fallback_parses_atom_assets_and_sha256sums() {
+        let atom = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1480787845/v0.9.0-alpha</id>
+    <title>WeTube Stream 0.9.0-alpha</title>
+    <content type="html">&lt;p&gt;Fix &amp;amp; polish&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1480787845/v0.7.3-alpha</id>
+    <title>WeTube Stream 0.7.3-alpha</title>
+    <content type="html">&lt;ul&gt;&lt;li&gt;Hotfix&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>"#
+        );
+        let entries = super::parse_releases_atom(&atom);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].tag, "v0.9.0-alpha");
+        assert_eq!(entries[0].title, "WeTube Stream 0.9.0-alpha");
+        assert_eq!(entries[0].notes, "Fix & polish");
+
+        let html = format!(
+            r#"<a href="/{REPO}/releases/download/v0.9.0-alpha/SHA256SUMS.txt">SHA256SUMS.txt</a>
+<a href="/{REPO}/releases/download/v0.9.0-alpha/WeTubeStream-0.9.0-alpha-windows-x64-setup.exe">Setup</a>
+<a href="/{REPO}/releases/download/v0.9.0-alpha/WeTubeStream-0.9.0-alpha-windows-x64-portable.zip">Zip</a>"#
+        );
+        let files = super::parse_expanded_assets(&html, "v0.9.0-alpha");
+        assert_eq!(
+            files,
+            vec![
+                "SHA256SUMS.txt",
+                "WeTubeStream-0.9.0-alpha-windows-x64-setup.exe",
+                "WeTubeStream-0.9.0-alpha-windows-x64-portable.zip"
+            ]
+        );
+
+        let digest_hex = "a1".repeat(32);
+        let sums = format!("{digest_hex}  WeTubeStream-0.9.0-alpha-windows-x64-setup.exe\n");
+        let sha_map = super::parse_sha256sums(&sums);
+        assert_eq!(
+            sha_map.get("WeTubeStream-0.9.0-alpha-windows-x64-setup.exe").map(String::as_str),
+            Some(digest_hex.as_str())
+        );
+
+        let assets: Vec<serde_json::Value> = files
+            .iter()
+            .map(|name| {
+                let mut obj = serde_json::json!({
+                    "name": name,
+                    "browser_download_url": format!("{}/releases/download/v0.9.0-alpha/{name}", super::REPO_URL),
+                    "size": 0
+                });
+                if let Some(hex) = sha_map.get(name) {
+                    obj["digest"] = serde_json::Value::String(format!("sha256:{hex}"));
+                }
+                obj
+            })
+            .collect();
+        let picked = pick_asset_for(&assets, "windows", "x86_64", false).unwrap();
+        assert_eq!(picked.name, "WeTubeStream-0.9.0-alpha-windows-x64-setup.exe");
+        assert_eq!(picked.sha256.as_deref(), Some(digest_hex.as_str()));
     }
 }
