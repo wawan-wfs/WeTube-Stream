@@ -468,22 +468,31 @@ fn serve_pass(conn: &mut TcpStream, url: &str, range: Option<(u64, Option<u64>)>
     conn.flush()
 }
 
-fn agent() -> &'static ureq::Agent {
-    static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| {
-        let mut b = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .ip_family(crate::store::ip_family())
-            .timeout_connect(Some(std::time::Duration::from_secs(10)))
-            .timeout_recv_body(Some(std::time::Duration::from_secs(30)));
-        // video data goes through the user's proxy too (HTTP or SOCKS)
-        if let Some(p) = crate::store::proxy_setting()
-            && let Ok(proxy) = ureq::Proxy::new(&p)
-        {
-            b = b.proxy(Some(proxy));
-        }
-        b.build().new_agent()
-    })
+fn agent() -> ureq::Agent {
+    static A: OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> = OnceLock::new();
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let mut guard = A.get_or_init(|| Mutex::new(None)).lock();
+    if let Some((cached_ipv4, cached_proxy, cached_agent)) = guard.as_ref()
+        && *cached_ipv4 == ipv4
+        && *cached_proxy == proxy
+    {
+        return cached_agent.clone();
+    }
+    let mut b = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .ip_family(crate::store::ip_family())
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(30)));
+    // video data goes through the user's proxy too (HTTP or SOCKS)
+    if !proxy.is_empty()
+        && let Ok(parsed) = ureq::Proxy::new(&proxy)
+    {
+        b = b.proxy(Some(parsed));
+    }
+    let fresh = b.build().new_agent();
+    *guard = Some((ipv4, proxy, fresh.clone()));
+    fresh
 }
 
 /// Learns the total size with a 1-byte request when the API didn't provide it.

@@ -788,9 +788,8 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
     }
 
     let resume_secs = if s.resume_playback {
-        store::progress_map()
-            .get(vid)
-            .and_then(|(p, d)| (*p > 10.0 && (*d <= 0.0 || *p < d - 15.0)).then_some(*p))
+        store::progress_for(vid)
+            .and_then(|(p, d)| (p > 10.0 && (d <= 0.0 || p < d - 15.0)).then_some(p))
             .unwrap_or(0.0)
     } else {
         0.0
@@ -1066,11 +1065,10 @@ pub fn get_playlists() -> String {
     let list: Vec<Value> = store::playlists()
         .into_iter()
         .map(|p| {
-            let count = store::playlist_items(p.id).len();
             json!({
                 "id": p.id,
                 "name": p.name,
-                "count": count,
+                "count": p.count,
             })
         })
         .collect();

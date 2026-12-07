@@ -425,6 +425,10 @@ fn normalize_settings(s: &mut Settings) {
     }
 }
 
+pub fn normalize_settings_in_place(s: &mut Settings) {
+    normalize_settings(s);
+}
+
 pub fn settings_snapshot() -> Arc<Settings> {
     settings_lock().read().clone()
 }
@@ -436,6 +440,7 @@ pub fn update_settings(f: impl FnOnce(&mut Settings)) {
     let _w = WRITE.lock();
     let mut s = (*settings_snapshot()).clone();
     f(&mut s);
+    normalize_settings(&mut s);
     let _ = write_settings_file(&s);
     let _ = save_setting_json("settings", &s);
     *settings_lock().write() = Arc::new(s);
@@ -523,7 +528,10 @@ const TABLES: &str = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value
      CREATE TABLE IF NOT EXISTS feed_cache (channel_id TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS channel_speed (channel_id TEXT PRIMARY KEY, speed REAL NOT NULL);
      CREATE TABLE IF NOT EXISTS saved_playlists (playlist_id TEXT PRIMARY KEY, json TEXT NOT NULL, added_at INTEGER NOT NULL);
-     CREATE TABLE IF NOT EXISTS video_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, video_title TEXT NOT NULL, channel_name TEXT NOT NULL, thumbnail TEXT NOT NULL, timestamp_secs REAL NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL);";
+     CREATE TABLE IF NOT EXISTS video_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, video_title TEXT NOT NULL, channel_name TEXT NOT NULL, thumbnail TEXT NOT NULL, timestamp_secs REAL NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL);
+     CREATE INDEX IF NOT EXISTS idx_history_watched_at ON history(watched_at DESC);
+     CREATE INDEX IF NOT EXISTS idx_video_notes_video_id ON video_notes(video_id);
+     CREATE INDEX IF NOT EXISTS idx_playlist_items_pos ON playlist_items(playlist_id, position);";
 
 /// Opens the database and checks it. A damaged one (its pages no longer agree
 /// with each other, so lookups can return another row's data) is rebuilt from
@@ -839,12 +847,46 @@ pub fn history_progress(video_id: &str, progress: f64, duration: f64) {
     );
 }
 
+/// Inserts or updates a history entry during backup restore, preserving `watched_at`
+/// even when incognito or watch history recording is currently paused.
+pub fn history_restore(v: &VideoItem, watched_at: i64, progress: f64, duration: f64) {
+    if let Ok(j) = serde_json::to_string(v) {
+        let _ = db().lock().execute(
+            "INSERT INTO history(video_id, json, watched_at, progress, duration) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(video_id) DO UPDATE SET
+               json=excluded.json,
+               watched_at=MAX(history.watched_at, excluded.watched_at),
+               progress=CASE WHEN excluded.progress > 0 THEN excluded.progress ELSE history.progress END,
+               duration=CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE history.duration END",
+            params![v.id, j, watched_at, progress, duration],
+        );
+    }
+}
+
 pub fn history_list(query: &str, limit: usize) -> Vec<HistoryEntry> {
     let conn = db().lock();
+    let q = query.to_lowercase();
+    if q.is_empty() && limit < usize::MAX {
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let Ok(mut st) = conn.prepare("SELECT json, watched_at, progress, duration FROM history ORDER BY watched_at DESC LIMIT ?1") else {
+            return Vec::new();
+        };
+        let Ok(rows) = st.query_map([sql_limit], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
+        }) else {
+            return Vec::new();
+        };
+        return rows
+            .filter_map(Result::ok)
+            .filter_map(|(j, t, p, d)| {
+                let v: VideoItem = serde_json::from_str(&j).ok()?;
+                Some(HistoryEntry { video: v, watched_at: t, progress: p, duration: d })
+            })
+            .collect();
+    }
     let Ok(mut st) = conn.prepare("SELECT json, watched_at, progress, duration FROM history ORDER BY watched_at DESC") else {
         return Vec::new();
     };
-    let q = query.to_lowercase();
     let Ok(rows) = st.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
     }) else {
@@ -858,6 +900,16 @@ pub fn history_list(query: &str, limit: usize) -> Vec<HistoryEntry> {
         .filter(|h| q.is_empty() || h.video.title.to_lowercase().contains(&q) || h.video.channel_name.to_lowercase().contains(&q))
         .take(limit)
         .collect()
+}
+
+pub fn progress_for(video_id: &str) -> Option<(f64, f64)> {
+    db().lock()
+        .query_row("SELECT progress, duration FROM history WHERE video_id=?1", [video_id], |r| {
+            Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))
+        })
+        .optional()
+        .ok()
+        .flatten()
 }
 
 /// video_id -> (progress, duration)
@@ -1007,8 +1059,10 @@ pub fn playlist_rename(id: i64, name: &str) {
 
 pub fn playlist_delete(id: i64) {
     let conn = db().lock();
-    let _ = conn.execute("DELETE FROM playlists WHERE id=?1 AND protected=0", [id]);
-    let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id=?1", [id]);
+    let deleted = conn.execute("DELETE FROM playlists WHERE id=?1 AND protected=0", [id]).unwrap_or(0);
+    if deleted > 0 {
+        let _ = conn.execute("DELETE FROM playlist_items WHERE playlist_id=?1", [id]);
+    }
 }
 
 pub fn playlist_items(id: i64) -> Vec<VideoItem> {
@@ -1131,6 +1185,17 @@ pub fn clear_channel_speed(channel_id: &str) {
     let _ = db().lock().execute("DELETE FROM channel_speed WHERE channel_id=?1", [channel_id]);
 }
 
+pub fn all_channel_speeds() -> Vec<(String, f64)> {
+    let conn = db().lock();
+    let Ok(mut st) = conn.prepare("SELECT channel_id, speed FROM channel_speed") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
 // ───────────────────────── content filter ─────────────────────────
 
 /// Returns true if the video should be hidden according to filtering settings.
@@ -1165,6 +1230,23 @@ pub fn rating(video_id: &str) -> i8 {
 
 pub fn set_rating(video_id: &str, r: i8) {
     kv_set(&format!("rating:{video_id}"), &r.to_string());
+}
+
+pub fn all_ratings() -> Vec<(String, i8)> {
+    let conn = db().lock();
+    let Ok(mut st) = conn.prepare("SELECT key, value FROM kv WHERE key LIKE 'rating:%'") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .filter_map(|(k, v)| {
+            let vid = k.strip_prefix("rating:")?.to_string();
+            let val = v.parse::<i8>().ok()?;
+            Some((vid, val))
+        })
+        .collect()
 }
 
 // ───────────────────────── video notes & bookmarks ─────────────────────────
@@ -1495,18 +1577,28 @@ fn redact_diagnostic_line(line: &str) -> String {
     }
     // Redact embedded URL credentials (scheme://user:pass@host -> scheme://<redacted>@host)
     for scheme in ["http://", "https://", "socks5://", "socks5h://"] {
-        while let Some(pos) = s.find(scheme) {
+        let mut cursor = 0usize;
+        while cursor < s.len() {
+            let Some(rel) = s[cursor..].find(scheme) else {
+                break;
+            };
+            let pos = cursor + rel;
             let after_scheme = pos + scheme.len();
             let rest = &s[after_scheme..];
             let host_end = rest.find(['/', ' ', '\t', '"', '\'']).unwrap_or(rest.len());
             if let Some(at) = rest[..host_end].find('@') {
-                let mut next = String::with_capacity(s.len());
-                next.push_str(&s[..after_scheme]);
-                next.push_str("<redacted>@");
-                next.push_str(&rest[at + 1..]);
-                s = next;
+                if &rest[..at] == "<redacted>" {
+                    cursor = after_scheme + at + 1;
+                } else {
+                    let mut next = String::with_capacity(s.len());
+                    next.push_str(&s[..after_scheme]);
+                    next.push_str("<redacted>@");
+                    next.push_str(&rest[at + 1..]);
+                    s = next;
+                    cursor = after_scheme + "<redacted>@".len();
+                }
             } else {
-                break;
+                cursor = after_scheme;
             }
         }
     }
@@ -1564,6 +1656,9 @@ pub fn format_bytes(b: u64) -> String {
         format!("{b} B")
     }
 }
+
+#[cfg(test)]
+pub(crate) static STORE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod settings_tests {
@@ -1705,6 +1800,7 @@ mod settings_tests {
 
     #[test]
     fn incognito_suppresses_history_and_search() {
+        let _guard = STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = incognito();
         let vid = VideoItem { id: "incog_test_vid".into(), title: "Test".into(), ..Default::default() };
         history_remove(&vid.id);
@@ -1757,5 +1853,32 @@ mod settings_tests {
         assert!(!is_valid_video_id("../evil/id"));
         assert!(!is_valid_video_id("too_short"));
         assert!(!is_valid_video_id("dQw4w9WgXcQ&list=PL1"));
+    }
+
+    #[test]
+    fn redact_diagnostic_line_handles_multiple_credential_urls_without_looping() {
+        let line = "proxy https://ok.example/path and http://alice:s3cr3t@proxy.local:8080/foo socks5://bob:pw@127.0.0.1:1080";
+        let redacted = super::redact_diagnostic_line(line);
+        assert!(!redacted.contains("alice"));
+        assert!(!redacted.contains("s3cr3t"));
+        assert!(!redacted.contains("bob:pw"));
+        assert!(redacted.contains("http://<redacted>@proxy.local:8080/foo"));
+        assert!(redacted.contains("socks5://<redacted>@127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn playlist_delete_preserves_protected_playlist_items() {
+        let pls = playlists();
+        let watch_later = pls.iter().find(|p| p.protected).expect("protected playlist");
+        let vid = VideoItem {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Keep me".into(),
+            ..Default::default()
+        };
+        playlist_add(watch_later.id, &vid);
+        playlist_delete(watch_later.id);
+        let items = playlist_items(watch_later.id);
+        assert!(items.iter().any(|v| v.id == "dQw4w9WgXcQ"));
+        playlist_remove(watch_later.id, "dQw4w9WgXcQ");
     }
 }

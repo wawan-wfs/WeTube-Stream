@@ -1,15 +1,17 @@
 use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::io::Read;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
-fn build_agent() -> ureq::Agent {
+fn build_agent_with(global_timeout: Option<Duration>) -> ureq::Agent {
     let mut b = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(global_timeout)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
         .ip_family(crate::store::ip_family())
         .user_agent(BROWSER_UA);
@@ -21,9 +23,24 @@ fn build_agent() -> ureq::Agent {
     b.build().into()
 }
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(build_agent)
+fn build_agent() -> ureq::Agent {
+    build_agent_with(Some(Duration::from_secs(30)))
+}
+
+fn agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> = std::sync::OnceLock::new();
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let mut guard = AGENT.get_or_init(|| Mutex::new(None)).lock();
+    if let Some((cached_ipv4, cached_proxy, cached_agent)) = guard.as_ref()
+        && *cached_ipv4 == ipv4
+        && *cached_proxy == proxy
+    {
+        return cached_agent.clone();
+    }
+    let fresh = build_agent();
+    *guard = Some((ipv4, proxy, fresh.clone()));
+    fresh
 }
 
 fn is_transient_transport_err(err: &ureq::Error) -> bool {
@@ -45,7 +62,7 @@ pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
             std::thread::sleep(Duration::from_millis(400 * attempt));
             Some(build_agent())
         };
-        let active_agent = client.as_ref().unwrap_or_else(|| agent());
+        let active_agent = client.unwrap_or_else(agent);
         let mut req = active_agent.get(url);
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -103,7 +120,7 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
             std::thread::sleep(Duration::from_millis(400 * attempt));
             Some(build_agent())
         };
-        let active_agent = client.as_ref().unwrap_or_else(|| agent());
+        let active_agent = client.unwrap_or_else(agent);
         let mut req = active_agent.post(url).header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -151,7 +168,8 @@ pub fn download_to(
     out: &mut dyn std::io::Write,
     mut progress: impl FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    let mut resp = agent().get(url).call()?;
+    let dl_agent = build_agent_with(None);
+    let mut resp = dl_agent.get(url).call()?;
     if resp.status().as_u16() >= 400 {
         return Err(anyhow!("HTTP {}", resp.status()));
     }

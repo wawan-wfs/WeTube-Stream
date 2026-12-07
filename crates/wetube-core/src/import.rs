@@ -48,7 +48,15 @@ pub fn import_text(raw_text: &str) -> Result<ImportReport> {
             let get = |a: &str| -> Option<String> {
                 let p = part.find(&format!("{a}=\""))? + a.len() + 2;
                 let q = part[p..].find('"')?;
-                Some(part[p..p + q].replace("&amp;", "&"))
+                Some(
+                    part[p..p + q]
+                        .replace("&quot;", "\"")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&apos;", "'")
+                        .replace("&#39;", "'")
+                        .replace("&amp;", "&"),
+                )
             };
             if let Some(url) = get("xmlUrl") {
                 if let Some(id) = url.split("channel_id=").nth(1).map(|s| s.chars().take(24).collect::<String>()) {
@@ -133,8 +141,8 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
         }
         for h in v["history"].as_array().into_iter().flatten() {
             if let Ok(vi) = serde_json::from_value::<VideoItem>(h["video"].clone()) {
-                store::history_add(&vi);
-                store::history_progress(&vi.id, h["progress"].as_f64().unwrap_or(0.0), h["duration"].as_f64().unwrap_or(0.0));
+                let watched_at = h["watched_at"].as_i64().filter(|&t| t > 0).unwrap_or_else(crate::api::json::now);
+                store::history_restore(&vi, watched_at, h["progress"].as_f64().unwrap_or(0.0), h["duration"].as_f64().unwrap_or(0.0));
                 rep.history += 1;
             }
         }
@@ -149,10 +157,35 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 }
             }
         }
+        let existing_profiles = store::profiles();
         for p in v["profiles"].as_array().into_iter().flatten() {
-            let pid = store::create_profile(p["name"].as_str().unwrap_or("Profile"), p["color"].as_u64().unwrap_or(0x3ea6ff) as u32);
+            let name = p["name"].as_str().unwrap_or("Profile");
+            let pid = existing_profiles
+                .iter()
+                .find(|ep| ep.name.eq_ignore_ascii_case(name))
+                .map(|ep| ep.id)
+                .unwrap_or_else(|| store::create_profile(name, p["color"].as_u64().unwrap_or(0x3ea6ff) as u32));
             for c in p["channels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 store::set_profile_channel(pid, c, true);
+            }
+        }
+        for sp in v["saved_playlists"].as_array().into_iter().flatten() {
+            if let Ok(pl) = serde_json::from_value::<crate::api::types::PlaylistItem>(sp.clone()) {
+                store::save_playlist(&pl, true);
+            }
+        }
+        for cs in v["channel_speeds"].as_array().into_iter().flatten() {
+            if let (Some(cid), Some(spd)) = (cs["channel_id"].as_str(), cs["speed"].as_f64()) {
+                store::set_channel_speed(cid, spd);
+            }
+        }
+        let now_ts = crate::api::json::now();
+        for q in v["search_history"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            store::search_history_merge_remote(q, now_ts);
+        }
+        for r in v["ratings"].as_array().into_iter().flatten() {
+            if let (Some(vid), Some(val)) = (r["video_id"].as_str(), r["rating"].as_i64()) {
+                store::set_rating(vid, val.clamp(-1, 1) as i8);
             }
         }
         for n in v["notes"].as_array().into_iter().flatten() {
@@ -183,6 +216,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                     let download_dir = cur.download_dir.clone();
                     let download_dir_chosen = cur.download_dir_chosen;
                     let proxy = cur.proxy.clone();
+                    let sb_user_id = cur.sb_user_id.clone();
                     let sponsorblock_server = cur.sponsorblock_server.clone();
                     let remote_enabled = cur.remote_enabled;
                     let remote_require_pin = cur.remote_require_pin;
@@ -194,11 +228,13 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                     cur.download_dir = download_dir;
                     cur.download_dir_chosen = download_dir_chosen;
                     cur.proxy = proxy;
+                    cur.sb_user_id = sb_user_id;
                     cur.sponsorblock_server = sponsorblock_server;
                     cur.remote_enabled = remote_enabled;
                     cur.remote_require_pin = remote_require_pin;
                     cur.remote_port = remote_port;
                     cur.remote_device_name = remote_device_name;
+                    store::normalize_settings_in_place(cur);
                 });
             }
         }
@@ -334,6 +370,16 @@ pub fn export_backup_json() -> Result<String> {
         .map(|p| json!({ "name": p.name, "color": p.color, "channels": p.channels }))
         .collect();
     let notes = store::video_notes_all("", 10_000);
+    let saved_playlists = store::saved_playlists();
+    let channel_speeds: Vec<Value> = store::all_channel_speeds()
+        .into_iter()
+        .map(|(channel_id, speed)| json!({ "channel_id": channel_id, "speed": speed }))
+        .collect();
+    let search_history = store::search_history("", 500);
+    let ratings: Vec<Value> = store::all_ratings()
+        .into_iter()
+        .map(|(video_id, rating)| json!({ "video_id": video_id, "rating": rating }))
+        .collect();
     let mut exported_settings = store::settings_snapshot().as_ref().clone();
     exported_settings.sb_user_id.clear();
     exported_settings.proxy.clear();
@@ -343,6 +389,10 @@ pub fn export_backup_json() -> Result<String> {
         "history": history,
         "playlists": playlists,
         "profiles": profiles,
+        "saved_playlists": saved_playlists,
+        "channel_speeds": channel_speeds,
+        "search_history": search_history,
+        "ratings": ratings,
         "notes": notes,
         "settings": exported_settings,
     });
@@ -408,6 +458,7 @@ mod tests {
 
     #[test]
     fn export_backup_json_and_import_text_roundtrip() {
+        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let json_str = export_backup_json().unwrap();
         assert!(json_str.contains("\"wetube-stream\": 1"));
         let rep = import_text(&json_str).unwrap();
@@ -416,6 +467,7 @@ mod tests {
 
     #[test]
     fn import_settings_preserves_machine_local_exec_and_security_fields() {
+        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = store::settings_snapshot();
         store::update_settings(|s| {
             s.ytdlp_path = "C:\\safe\\yt-dlp.exe".into();
@@ -444,6 +496,48 @@ mod tests {
         assert_eq!(after.ytdlp_path, "C:\\safe\\yt-dlp.exe");
         assert_eq!(after.external_player, "vlc");
         assert!(after.remote_require_pin);
+        assert_eq!(after.sb_user_id, "secret-sb-id");
+        store::update_settings(|s| *s = prev.as_ref().clone());
+    }
+
+    #[test]
+    fn backup_roundtrip_preserves_watched_at_sb_user_id_and_dedups_profiles() {
+        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = store::settings_snapshot();
+        let prev_incog = store::incognito();
+        store::update_settings(|s| s.sb_user_id = "keep-sb-user-id".into());
+        store::set_incognito(true);
+        let sample_video = super::VideoItem {
+            id: "bkpTestVid11".into(),
+            title: "Restored Video".into(),
+            channel_name: "Tester".into(),
+            ..Default::default()
+        };
+        let backup = serde_json::json!({
+            "wetube-stream": 1,
+            "history": [{
+                "video": sample_video,
+                "watched_at": 1700000000i64,
+                "progress": 42.5,
+                "duration": 180.0
+            }],
+            "profiles": [{
+                "name": "DedupProfile",
+                "color": 12345,
+                "channels": []
+            }],
+            "settings": { "default_quality": 1080 }
+        })
+        .to_string();
+        let count_before = store::profiles().iter().filter(|p| p.name == "DedupProfile").count();
+        import_text(&backup).unwrap();
+        import_text(&backup).unwrap();
+        let count_after = store::profiles().iter().filter(|p| p.name == "DedupProfile").count();
+        assert!(count_after <= count_before.max(1));
+        assert_eq!(store::progress_for("bkpTestVid11"), Some((42.5, 180.0)));
+        assert_eq!(store::settings_snapshot().sb_user_id, "keep-sb-user-id");
+        store::history_remove("bkpTestVid11");
+        store::set_incognito(prev_incog);
         store::update_settings(|s| *s = prev.as_ref().clone());
     }
 }

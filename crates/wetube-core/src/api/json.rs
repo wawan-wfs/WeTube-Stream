@@ -198,10 +198,37 @@ pub fn parse_relative_time(s: &str) -> Option<i64> {
 fn relative_secs(s: &str) -> Option<i64> {
     let lower = s.to_lowercase();
     // view and subscriber counts also start with a number ("3 M de vues")
-    const COUNTS: [&str; 11] =
-        ["view", "vue", "aufruf", "visualiz", "vista", "weergave", "watching", "spectat", "zuschau", "subscri", "abonn"];
+    const COUNTS: [&str; 21] = [
+        "view",
+        "vue",
+        "aufruf",
+        "visualiz",
+        "vista",
+        "weergave",
+        "watching",
+        "spectat",
+        "zuschau",
+        "subscri",
+        "abonn",
+        "ditonton",
+        "penayangan",
+        "回視聴",
+        "조회수",
+        "次观看",
+        "次觀看",
+        "مشاهدة",
+        "pengikut",
+        "pelanggan",
+        "jt ",
+    ];
     if COUNTS.iter().any(|c| lower.contains(c)) {
         return None;
+    }
+    if lower.contains("ساعتين") || lower.contains("ساعتان") {
+        return Some(2 * 3600);
+    }
+    if lower.contains("يومين") || lower.contains("يومان") {
+        return Some(2 * 86400);
     }
     let start = lower.find(|c: char| c.is_ascii_digit())?;
     let rest = &lower[start..];
@@ -228,19 +255,21 @@ fn relative_secs(s: &str) -> Option<i64> {
         } else {
             return None;
         }
-    } else if p(&["mo", "mois", "mes", "monat", "maand", "mies"]) {
+    } else if p(&["mo", "mois", "mes", "monat", "maand", "mies", "bulan", "か月", "ヶ月", "개월", "个月", "個月", "شهر", "أشهر"]) {
         30 * 86400
-    } else if p(&["min"]) {
+    } else if p(&["min", "menit", "分", "분", "دقيق", "دقائق"]) {
         60
-    } else if p(&["sem", "settiman", "woche", "week", "wk", "w", "tydz"]) {
+    } else if p(&["sem", "settiman", "woche", "week", "wk", "w", "tydz", "minggu", "週間", "주", "周", "週", "أسبوع", "أسابيع"]) {
         7 * 86400
-    } else if p(&["sec", "seg", "sek", "seconde", "secondo"]) || u == "s" {
+    } else if p(&["sec", "seg", "sek", "seconde", "secondo", "detik", "秒", "초", "ثاني", "ثوان"]) || u == "s" {
         1
-    } else if p(&["h", "heure", "stund", "ora", "ore", "uur", "godz"]) {
+    } else if p(&["hari", "日前", "日", "일", "天", "يوم", "أيام"]) {
+        86400
+    } else if p(&["h", "heure", "stund", "ora", "ore", "uur", "godz", "jam", "時間", "시간", "小时", "小時", "ساع"]) {
         3600
     } else if p(&["d", "jour", "j", "tag", "giorn", "dag", "dzie"]) {
         86400
-    } else if p(&["y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat"]) || u == "a" {
+    } else if p(&["y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat", "tahun", "年", "년", "سن"]) || u == "a" {
         365 * 86400
     } else {
         return None;
@@ -276,10 +305,21 @@ mod relative_time_tests {
             ("il y a 16 a", 16 * 365 * day),
             ("il y a 2\u{a0}j", 2 * day),
             ("5m", 300),
+            ("3 hari yang lalu", 3 * day),
+            ("2 bulan yang lalu", 60 * day),
+            ("15 menit yang lalu", 900),
+            ("3日前", 3 * day),
+            ("2時間前", 7200),
+            ("5일 전", 5 * day),
+            ("3개월 전", 90 * day),
+            ("2天前", 2 * day),
+            ("4周前", 28 * day),
+            ("قبل 3 أيام", 3 * day),
+            ("قبل 5 ساعات", 5 * 3600),
         ] {
             assert_eq!(relative_secs(s), Some(want), "{s}");
         }
-        for s in ["1.2M views", "3 M de vues", "12 k vues", "1,5 Mio. Aufrufe", "450 watching", "Ed Sheeran", "100% DOCS", "21\u{a0}M", "4,8\u{a0}k", "2,5\u{a0}Md", "7,5 k spectateurs"] {
+        for s in ["1.2M views", "1.2 jt x ditonton", "3 M de vues", "12 k vues", "1,5 Mio. Aufrufe", "450 watching", "Ed Sheeran", "100% DOCS", "21\u{a0}M", "4,8\u{a0}k", "2,5\u{a0}Md", "7,5 k spectateurs"] {
             assert_eq!(relative_secs(s), None, "{s}");
         }
     }

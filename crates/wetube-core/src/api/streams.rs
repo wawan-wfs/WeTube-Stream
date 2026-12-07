@@ -159,27 +159,55 @@ fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
     }
 }
 
-type Cache = std::collections::HashMap<String, (StreamInfo, std::time::Instant)>;
+type Cache = std::collections::HashMap<String, (StreamInfo, i64)>;
 
 fn cache() -> &'static parking_lot::Mutex<Cache> {
     static C: std::sync::OnceLock<parking_lot::Mutex<Cache>> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+const CACHE_TTL_SECS: i64 = 4 * 3600;
+
+fn extract_url_expire_secs(url: &str) -> Option<i64> {
+    for prefix in ["?expire=", "&expire=", "/expire/"] {
+        if let Some(pos) = url.find(prefix) {
+            let after = &url[pos + prefix.len()..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(ts) = digits.parse::<i64>()
+                && ts > 1_600_000_000
+            {
+                return Some(ts);
+            }
+        }
+    }
+    None
+}
+
+fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
+    let mut earliest = now_unix + CACHE_TTL_SECS;
+    for url in info.hls_url.iter().chain(info.video.iter().chain(info.audio.iter()).map(|f| &f.url)) {
+        if let Some(exp) = extract_url_expire_secs(url) {
+            earliest = earliest.min(exp - 300);
+        }
+    }
+    earliest.max(now_unix + 60)
+}
 
 fn cache_get(id: &str) -> Option<StreamInfo> {
+    let now = crate::api::json::now();
     let c = cache().lock();
-    c.get(id).filter(|(_, t)| t.elapsed() < CACHE_TTL && !c.is_empty()).map(|(i, _)| i.clone())
+    c.get(id).filter(|(_, expires_at)| now < *expires_at).map(|(i, _)| i.clone())
 }
 
 fn cache_put(id: &str, info: &StreamInfo) {
     if info.is_live {
         return; // live manifests expire quickly
     }
+    let now = crate::api::json::now();
+    let expires_at = compute_stream_expiry(info, now);
     let mut c = cache().lock();
-    c.retain(|_, (_, t)| t.elapsed() < CACHE_TTL);
-    c.insert(id.to_string(), (info.clone(), std::time::Instant::now()));
+    c.retain(|_, (_, exp)| now < *exp);
+    c.insert(id.to_string(), (info.clone(), expires_at));
 }
 
 /// Removes a cached entry (e.g. after its URLs failed to play).
@@ -1086,5 +1114,18 @@ mod kids_tests {
         // a regular video still goes through visionOS
         let regular = super::resolve("dQw4w9WgXcQ").unwrap();
         assert_eq!(regular.source, "visionos");
+    }
+
+    #[test]
+    fn extract_url_expire_secs_parses_query_and_path() {
+        assert_eq!(
+            super::extract_url_expire_secs("https://rr1---sn.googlevideo.com/videoplayback?expire=1796678900&itag=18"),
+            Some(1796678900)
+        );
+        assert_eq!(
+            super::extract_url_expire_secs("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1796678999/id/abc"),
+            Some(1796678999)
+        );
+        assert_eq!(super::extract_url_expire_secs("https://example.com/no-expire"), None);
     }
 }

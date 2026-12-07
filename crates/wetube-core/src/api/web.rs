@@ -556,21 +556,21 @@ fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
 
 /// A video started playing.
 pub fn report_start(id: &str, len: f64) {
-    if connected() && crate::store::settings_snapshot().history_enabled {
+    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
         let _ = reporter().lock().send(Event::Start { id: id.to_string(), len });
     }
 }
 
 /// Playback position update; cheap to call often.
 pub fn report_progress(id: &str, t: f64, playing: bool) {
-    if connected() {
+    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
         let _ = reporter().lock().send(Event::Progress { id: id.to_string(), t, playing });
     }
 }
 
 /// The video was closed or replaced at position `t`.
 pub fn report_stop(id: &str, t: f64) {
-    if connected() {
+    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
         let _ = reporter().lock().send(Event::Stop { id: id.to_string(), t });
     }
 }
