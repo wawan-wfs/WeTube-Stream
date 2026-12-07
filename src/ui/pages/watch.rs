@@ -490,6 +490,12 @@ impl WatchPage {
         Some(panel.into_any_element())
     }
 
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.transcript_filter.read(cx).focus_handle(cx).is_focused(window)
+            || self.note_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.chat.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
         if id.starts_with("local:") {
@@ -987,7 +993,7 @@ impl WatchPage {
                                         }),
                                 ),
                         )
-                        .child(div().flex().gap_2().overflow_hidden().children(chapters.into_iter().enumerate().map(|(i, c)| {
+                        .child(div().id("w-chapters-strip").flex().gap_2().w_full().overflow_x_scroll().children(chapters.into_iter().enumerate().map(|(i, c)| {
                             let t = c.start;
                             div()
                                 .id(SharedString::from(format!("chap-{i}")))
@@ -1416,8 +1422,7 @@ impl WatchPage {
                                 .items_center()
                                 .gap_1()
                                 .child(icon_button("chp-copy", "copy", cx).on_click(move |_, _, cx| {
-                                    copy_to_clipboard(copy_chp.clone(), cx);
-                                    toast(cx, "Chapters copied");
+                                    copy_to_clipboard_with_label(copy_chp.clone(), "Chapters copied", cx);
                                 }))
                                 .child(icon_button("chp-close", "x", cx).on_click(|_, _, cx| {
                                     CHAPTERS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1527,8 +1532,7 @@ impl WatchPage {
                                 icon_button(SharedString::from(format!("trq-{i}")), "copy", cx)
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
-                                        copy_to_clipboard(quote_str.clone(), cx);
-                                        toast(cx, "Quote copied");
+                                        copy_to_clipboard_with_label(quote_str.clone(), "Quote copied", cx);
                                     }),
                             ),
                     );
@@ -1596,20 +1600,17 @@ impl WatchPage {
                                 })
                                 .when_some(copy_txt, |d, text| {
                                     d.child(pill("tr-txt", Some("file-text"), "TXT", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard(text.clone(), cx);
-                                        toast(cx, "Transcript TXT copied");
+                                        copy_to_clipboard_with_label(text.clone(), "Transcript TXT copied", cx);
                                     }))
                                 })
                                 .when_some(copy_srt, |d, text| {
                                     d.child(pill("tr-srt", Some("captions"), "SRT", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard(text.clone(), cx);
-                                        toast(cx, "Transcript SRT copied");
+                                        copy_to_clipboard_with_label(text.clone(), "Transcript SRT copied", cx);
                                     }))
                                 })
                                 .when_some(copy_md, |d, text| {
                                     d.child(pill("tr-md", Some("copy"), "MD", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard(text.clone(), cx);
-                                        toast(cx, "Transcript Markdown copied");
+                                        copy_to_clipboard_with_label(text.clone(), "Transcript Markdown copied", cx);
                                     }))
                                 })
                                 .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
@@ -1726,8 +1727,7 @@ impl WatchPage {
                                 .gap_1()
                                 .when_some(md_export, |d, md| {
                                     d.child(icon_button("notes-copy", "copy", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard(md.clone(), cx);
-                                        toast(cx, "Notes copied as Markdown");
+                                        copy_to_clipboard_with_label(md.clone(), "Notes copied as Markdown", cx);
                                     }))
                                 })
                                 .child(icon_button("notes-close", "x", cx).on_click(|_, _, cx| {
@@ -2030,7 +2030,7 @@ impl WatchPage {
                     .gap_2()
                     .py_2()
                     .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(div().font_weight(FontWeight::SEMIBOLD).child("Shorts")))
-                    .child(div().flex().gap_2().overflow_hidden().children(shorts.iter().take(3).map(|v| shorts_card(v, px(126.), cx)))),
+                    .child(div().id("w-rel-shorts").flex().gap_2().w_full().overflow_x_scroll().children(shorts.iter().take(3).map(|v| shorts_card(v, px(126.), cx)))),
             );
         }
         if self.related_more_loading {
@@ -2080,7 +2080,7 @@ impl Render for WatchPage {
         } else if ui.zen {
             (primary_w * (9. / 16.)).min((vp.height - px(64. + 100. * scale)).max(px(180.)))
         } else {
-            primary_w * (9. / 16.)
+            (primary_w * (9. / 16.)).min((vp.height - px(64. + 100. * scale)).max(px(180.)))
         };
         let info = match &self.info {
             Load::Ready(w) => Some(w.clone()),
@@ -2185,6 +2185,7 @@ impl Render for WatchPage {
                 .child(
                     div()
                         .flex()
+                        .justify_center()
                         .gap_6()
                         .px_6()
                         .pb_24()

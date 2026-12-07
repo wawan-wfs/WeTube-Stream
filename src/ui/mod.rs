@@ -90,7 +90,7 @@ impl Pal {
                 dark,
                 bg: rgb(if high_contrast { 0xffffff } else { 0xf6f6f7 }).into(),
                 surface: rgb(0xffffff).into(),
-                surface2: rgb(0xffffff).into(),
+                surface2: rgb(0xf0f0f3).into(),
                 hover: rgb(0xe6e6e9).into(),
                 border: rgb(if high_contrast { 0x767680 } else { 0xdddddf }).into(),
                 text: rgb(if high_contrast { 0x000000 } else { 0x19191d }).into(),
@@ -465,8 +465,12 @@ pub fn avatar(url: Option<&str>, size: Pixels, name: &str, cx: &App) -> AnyEleme
 }
 
 pub fn copy_to_clipboard(text: String, cx: &mut App) {
+    copy_to_clipboard_with_label(text, "Link copied to clipboard", cx);
+}
+
+pub fn copy_to_clipboard_with_label(text: String, label: impl Into<SharedString>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    toast(cx, "Link copied to clipboard");
+    toast(cx, label);
 }
 
 /// Brand colors of the WeTube Stream logo.

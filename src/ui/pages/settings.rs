@@ -95,6 +95,7 @@ impl SettingsPage {
                     let v = st.read(cx).value().trim().to_string();
                     let sb_changed = key == "sb_user_id" && v != store::settings_snapshot().sb_user_id;
                     let ytdlp_changed = key == "ytdlp" && v != store::settings_snapshot().ytdlp_path;
+                    let changed = v != current_input_value_for(key, &store::settings_snapshot());
                     store::update_settings(|s| setter(s, v));
                     if ytdlp_changed {
                         crate::api::streams::reset_ytdlp_cache();
@@ -106,8 +107,10 @@ impl SettingsPage {
                     if sb_changed {
                         this.load_sb_stats(cx);
                     }
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if changed || matches!(ev, InputEvent::PressEnter { .. }) {
                         after_change(key, window, cx);
+                    }
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
                         toast(cx, "Saved");
                     }
                 }
@@ -205,6 +208,12 @@ impl SettingsPage {
         cx.notify();
     }
 
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
+            || self.keyword.read(cx).focus_handle(cx).is_focused(window)
+            || self.inputs.iter().any(|(_, st)| st.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     fn input(&self, key: &str) -> Entity<InputState> {
         self.inputs
             .iter()
@@ -232,6 +241,26 @@ fn card(cx: &App) -> Div {
 thread_local! {
     /// Lower-case settings search text while rendering (rows that don't match hide).
     static QUERY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Number of visible rows rendered inside the active search pass.
+    static QUERY_MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn current_input_value_for(key: &str, s: &Settings) -> String {
+    match key {
+        "region" => s.region.clone(),
+        "language" => s.language.clone(),
+        "sb_server" => s.sponsorblock_server.clone(),
+        "ytdlp" => s.ytdlp_path.clone(),
+        "proxy" => s.proxy.clone(),
+        "external" => s.external_player.clone(),
+        "download_dir" => s.download_dir.clone(),
+        "captions_lang" => s.captions_lang.clone(),
+        "sb_min" => format!("{}", s.sb_min_duration),
+        "sb_user_id" => s.sb_user_id.clone(),
+        "remote_device_name" => s.remote_device_name.clone(),
+        "remote_port" => s.remote_port.to_string(),
+        _ => String::new(),
+    }
 }
 
 const CAPTION_COLORS: &[(u32, &str)] = &[
@@ -293,6 +322,7 @@ fn row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div {
     if hidden {
         return div();
     }
+    QUERY_MATCHES.with(|c| c.set(c.get() + 1));
     div()
         .flex()
         .items_center()
@@ -331,6 +361,7 @@ fn stacked_row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> 
     if hidden {
         return div();
     }
+    QUERY_MATCHES.with(|c| c.set(c.get() + 1));
     div()
         .flex()
         .flex_col()
@@ -814,8 +845,7 @@ impl SettingsPage {
                     .when(!s.sb_user_id.is_empty(), |d| {
                         let id = s.sb_user_id.clone();
                         d.child(pill("sbid-copy", Some("copy"), "Copy", cx).flex_none().on_click(move |_, _, cx| {
-                            copy_to_clipboard(id.clone(), cx);
-                            toast(cx, "Private ID copied");
+                            copy_to_clipboard_with_label(id.clone(), "Private ID copied", cx);
                         }))
                     })
                     .child(pill("sbid-gen", Some("key-round"), "Generate", cx).flex_none().on_click(cx.listener(|this, _, window, cx| {
@@ -1060,20 +1090,27 @@ impl SettingsPage {
             })
             .child(toggle_row("Save watch history", "Kept on this computer, and in your YouTube history when connected in General", "he2", s.history_enabled, |s, v| s.history_enabled = v, cx))
             .child(toggle_row("Save search history", "", "se", s.search_history_enabled, |s, v| s.search_history_enabled = v, cx))
-            .child(row("Clear search history", "", pill("csh", Some("trash-2"), "Clear", cx).on_click(|_, _, cx| {
-                store::search_history_clear();
-                toast(cx, "Search history cleared");
+            .child(row("Clear search history", "", pill("csh", Some("trash-2"), "Clear", cx).on_click(|_, window, cx| {
+                crate::ui::app::confirm("Clear search history?", "Saved search suggestions on this device will be removed.", "Clear", window, cx, |_, cx| {
+                    store::search_history_clear();
+                    toast(cx, "Search history cleared");
+                });
             }), cx))
-            .child(row(crate::i18n::t("privacy.clear_old_history"), "", pill("cwh-30", Some("trash-2"), "Clear > 30d", cx).on_click(|_, _, cx| {
-                let n = store::history_clear_older_than(30);
-                cx.set_global(crate::ui::cards::Watched(store::progress_map()));
-                toast(cx, format!("Removed {n} entries older than 30 days"));
-                cx.refresh_windows();
+            .child(row(crate::i18n::t("privacy.clear_old_history"), "", pill("cwh-30", Some("trash-2"), "Clear > 30d", cx).on_click(|_, window, cx| {
+                crate::ui::app::confirm("Remove old watch history?", "Entries older than 30 days will be deleted.", "Clear > 30d", window, cx, |_, cx| {
+                    let n = store::history_clear_older_than(30);
+                    cx.set_global(crate::ui::cards::Watched(store::progress_map()));
+                    toast(cx, format!("Removed {n} entries older than 30 days"));
+                    cx.refresh_windows();
+                });
             }), cx))
-            .child(row("Clear watch history", "", pill("cwh", Some("trash-2"), "Clear", cx).on_click(|_, _, cx| {
-                store::history_clear();
-                cx.default_global::<crate::ui::cards::Watched>().0.clear();
-                toast(cx, "Watch history cleared");
+            .child(row("Clear watch history", "", pill("cwh", Some("trash-2"), "Clear", cx).on_click(|_, window, cx| {
+                crate::ui::app::confirm("Clear watch history?", "All watch history and resume positions on this device will be deleted.", "Clear", window, cx, |_, cx| {
+                    store::history_clear();
+                    cx.default_global::<crate::ui::cards::Watched>().0.clear();
+                    toast(cx, "Watch history cleared");
+                    crate::ui::app::refresh_all_pages(cx);
+                });
             }), cx))
     }
 
@@ -1646,10 +1683,22 @@ impl Render for SettingsPage {
             Section::About => this.about(cx),
         };
         if !query.is_empty() {
-            // search: matching rows from every section
+            // search: matching rows from every section (hide sections with 0 matches)
             let mut all = div().flex().flex_col().gap_4();
+            let mut total_matches = 0usize;
             for (sec, name, _) in SECTIONS {
-                all = all.child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text2).child(crate::i18n::t(name).to_string())).child(render_section(self, *sec, cx));
+                QUERY_MATCHES.with(|c| c.set(0));
+                let body = render_section(self, *sec, cx);
+                let matched = QUERY_MATCHES.with(|c| c.get());
+                if matched > 0 {
+                    total_matches += matched;
+                    all = all
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text2).child(crate::i18n::t(name).to_string()))
+                        .child(body);
+                }
+            }
+            if total_matches == 0 {
+                all = all.child(empty_state("search-x", "No matching settings", "", cx));
             }
             QUERY.with(|q| q.borrow_mut().clear());
             return page_scroll("settings-scroll", &self.scroll).child(

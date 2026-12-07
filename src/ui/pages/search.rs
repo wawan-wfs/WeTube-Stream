@@ -253,7 +253,15 @@ impl Render for SearchPage {
                             .border_b_1()
                             .border_color(p.border)
                             .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
-                            .child(div().flex().gap_4().overflow_hidden().children(shorts.iter().take(6).map(|v| shorts_card(v, px(190.), cx)))),
+                            .child(
+                                div()
+                                    .id("search-shorts-row")
+                                    .flex()
+                                    .gap_4()
+                                    .w_full()
+                                    .overflow_x_scroll()
+                                    .children(shorts.iter().take(6).map(|v| shorts_card(v, px(190.), cx))),
+                            ),
                     );
                 }
                 if items.is_empty() {

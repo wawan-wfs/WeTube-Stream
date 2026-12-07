@@ -29,6 +29,10 @@ fn only_videos(items: Vec<crate::api::types::Item>) -> impl Iterator<Item = crat
 }
 
 impl HistoryPage {
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
@@ -444,6 +448,10 @@ pub struct LibraryPage {
 }
 
 impl LibraryPage {
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.note_filter.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let note_filter = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("lib.search_notes")));
         let note_sub = cx.observe(&note_filter, |_, _, cx| cx.notify());
@@ -660,8 +668,7 @@ impl Render for LibraryPage {
                         }))
                         .when_some(notes_md_export, |el, md| {
                             el.child(pill("lib-notes-exp", Some("copy"), "Export MD", cx).on_click(move |_, _, cx| {
-                                copy_to_clipboard(md.clone(), cx);
-                                toast(cx, "All notes copied as Markdown");
+                                copy_to_clipboard_with_label(md.clone(), "All notes copied as Markdown", cx);
                             }))
                         });
                     d.child(

@@ -283,9 +283,17 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                 .gap_4()
                 .pb(*gap)
                 .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
-                .child(div().flex().gap_4().overflow_hidden().children(
-                    indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(200.), cx)),
-                ))
+                .child(
+                    div()
+                        .id("home-shorts-row")
+                        .flex()
+                        .gap_4()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .children(
+                            indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(200.), cx)),
+                        ),
+                )
                 .into_any_element()
         }
         FeedRow::Loading { gap } => div().pb(*gap).child(spinner(cx)).into_any_element(),
@@ -604,7 +612,7 @@ impl Render for HomePage {
             .size_full()
             .flex()
             .flex_col()
-            .child(chips.overflow_hidden())
+            .child(chips.id("home-chips").overflow_x_scroll())
             .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx))
     }
 }

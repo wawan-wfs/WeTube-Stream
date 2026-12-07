@@ -111,13 +111,14 @@ pub(crate) fn strip_download_section(notes: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
-/// Keeps the mini player (right, bottom, width) inside a vw x vh window.
+/// Keeps the mini player (right, bottom, width) inside a vw x vh window while clearing the topbar.
 pub(crate) fn clamp_mini((right, bottom, w): (f32, f32, f32), vw: f32, vh: f32) -> (f32, f32, f32) {
-    let w = w.clamp(MINI_MIN_W, MINI_MAX_W).min((vw - 16.0).max(MINI_MIN_W));
+    let max_h_fit_w = (((vh - 80.0 - 52.0) * 16.0 / 9.0).max(160.0)).min(MINI_MAX_W);
+    let w = w.clamp(MINI_MIN_W, MINI_MAX_W).min((vw - 16.0).max(MINI_MIN_W)).min(max_h_fit_w.max(MINI_MIN_W));
     // video plus the title strip
     let h = w * 9.0 / 16.0 + 52.0;
     let right = right.clamp(8.0, (vw - w - 8.0).max(8.0));
-    let bottom = bottom.clamp(8.0, (vh - h - 8.0).max(8.0));
+    let bottom = bottom.clamp(8.0, (vh - h - 72.0).max(8.0));
     (right, bottom, w)
 }
 
@@ -203,8 +204,9 @@ pub(crate) fn deserialize_session_tabs(raw: &str) -> Option<(Vec<(Route, bool)>,
 #[cfg(test)]
 mod tests {
     use super::{
-        Route, clamp_mini, collect_all_page_ids, deserialize_session_tabs, filter_command_indices,
-        menu_nav_index, pop_closed_tab, push_closed_tab, serialize_session_tabs, strip_download_section,
+        MINI_MAX_W, MINI_MIN_W, Route, clamp_mini, collect_all_page_ids, deserialize_session_tabs,
+        filter_command_indices, menu_nav_index, pop_closed_tab, push_closed_tab, serialize_session_tabs,
+        strip_download_section,
     };
 
     #[test]
@@ -280,9 +282,10 @@ mod tests {
     #[test]
     fn clamp_mini_keeps_player_inside_viewport() {
         let (r, b, w) = clamp_mini((900.0, 900.0, 500.0), 800.0, 600.0);
-        assert_eq!(w, 500.0);
-        assert!((8.0..=292.0).contains(&r));
-        assert!(b >= 8.0);
+        let h = w * 9.0 / 16.0 + 52.0;
+        assert!(w <= MINI_MAX_W && w >= MINI_MIN_W);
+        assert!(r + w + 8.0 <= 800.0);
+        assert!(b >= 8.0 && b + h + 72.0 <= 600.0);
     }
 
     #[test]

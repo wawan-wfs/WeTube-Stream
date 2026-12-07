@@ -32,6 +32,10 @@ pub struct PlaylistPage {
 }
 
 impl PlaylistPage {
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter.as_ref().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     pub fn remote(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut s = Self::base(Source::Remote(id.clone()));
         s.make_filter(window, cx);

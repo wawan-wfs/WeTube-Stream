@@ -2063,6 +2063,7 @@ impl AppView {
                 .child(label)
         };
         let has_finished = jobs.iter().any(|j| !matches!(j.status, JobStatus::Running | JobStatus::Queued));
+        let top_off = px(64. + if self.tabs.len() >= 2 { 38. } else { 0. });
         Some(
             deferred(
                 div()
@@ -2082,7 +2083,7 @@ impl AppView {
                             .id("dlp")
                             .occlude()
                             .absolute()
-                            .top(px(64.))
+                            .top(top_off)
                             .right(px(12.))
                             .w(px(400.))
                             .max_w((vp.width - px(24.)).max(px(260.)))
@@ -2153,12 +2154,48 @@ impl AppView {
         });
     }
 
+    fn any_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        if self.search.read(cx).focus_handle(cx).is_focused(window)
+            || self.dialog_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.palette_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return true;
+        }
+        let p = &self.page;
+        if let Ok(e) = p.clone().downcast::<watch::WatchPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<channel::ChannelPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<library::HistoryPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<library::LibraryPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<playlist::PlaylistPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<settings::SettingsPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<subscriptions::FeedPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        if let Ok(e) = p.clone().downcast::<subscriptions::ChannelsPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
+        false
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let dialog_focused = self.dialog_input.read(cx).focus_handle(cx).is_focused(window);
         let palette_focused = self.palette_input.read(cx).focus_handle(cx).is_focused(window);
         let k = ev.keystroke.key.as_str();
         let m = &ev.keystroke.modifiers;
+        let cmd = if cfg!(target_os = "macos") { m.platform } else { m.control };
         if k == "escape" {
             if self.dl_panel {
                 self.dl_panel = false;
@@ -2204,13 +2241,13 @@ impl AppView {
         if cx.global::<OpenMenu>().items.is_some() {
             return;
         }
-        if m.control && m.shift && !m.alt && k == "n" {
+        if cmd && m.shift && !m.alt && k == "n" {
             let on = store::toggle_incognito();
             toast(cx, crate::i18n::t(if on { "topbar.incognito_on" } else { "topbar.incognito_off" }));
             refresh_all_pages(cx);
             return;
         }
-        if m.control && m.shift && !m.alt && k == "p" {
+        if cmd && m.shift && !m.alt && k == "p" {
             if matches!(self.dialog, Some(Dialog::CommandPalette)) {
                 self.dialog = None;
                 window.focus(&self.focus, cx);
@@ -2221,34 +2258,34 @@ impl AppView {
             }
             return;
         }
-        if k == "f5" || (m.control && k == "r" && !search_focused && !dialog_focused && !palette_focused) {
+        if k == "f5" || (cmd && k == "r" && !search_focused && !dialog_focused && !palette_focused) {
             self.refresh(window, cx);
             return;
         }
-        // tabs: Ctrl+T new, Ctrl+Shift+T reopen closed, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab next / previous, Ctrl+1..9 pick
-        if m.control && !m.alt {
+        // tabs: Cmd/Ctrl+T new, Cmd/Ctrl+Shift+T reopen closed, Cmd/Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab next / previous, Cmd/Ctrl+1..9 pick
+        if (cmd || (m.control && k == "tab")) && !m.alt {
             match k {
-                "t" if !m.shift => {
+                "t" if cmd && !m.shift => {
                     self.new_tab(Route::Home, true, window, cx);
                     return;
                 }
-                "t" if m.shift => {
+                "t" if cmd && m.shift => {
                     self.reopen_closed_tab(window, cx);
                     return;
                 }
-                "w" if !m.shift && self.tabs.len() > 1 => {
+                "w" if cmd && !m.shift && self.tabs.len() > 1 => {
                     self.close_tab(self.active_tab, window, cx);
                     return;
                 }
-                "tab" => {
+                "tab" if m.control => {
                     self.cycle_tab(if m.shift { -1 } else { 1 }, window, cx);
                     return;
                 }
-                "pageup" | "pagedown" if self.tabs.len() > 1 => {
+                "pageup" | "pagedown" if cmd && self.tabs.len() > 1 => {
                     self.cycle_tab(if k == "pageup" { -1 } else { 1 }, window, cx);
                     return;
                 }
-                d if self.tabs.len() > 1 && matches!(d, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
+                d if cmd && self.tabs.len() > 1 && matches!(d, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
                     let n: usize = d.parse().unwrap_or(1);
                     // Ctrl+9 is the last tab, as in browsers
                     let i = if n == 9 { self.tabs.len() - 1 } else { (n - 1).min(self.tabs.len() - 1) };
@@ -2294,13 +2331,13 @@ impl AppView {
             self.forward(window, cx);
             return;
         }
-        if m.control && (k == "l" || k == "k") || (k == "/" && !m.shift) {
+        if (cmd && (k == "l" || k == "k")) || (k == "/" && !m.shift && !m.control && !m.platform) {
             let fh = self.search.read(cx).focus_handle(cx);
             window.focus(&fh, cx);
             return;
         }
-        // Ctrl+Left / Ctrl+Right: previous / next chapter (not while typing)
-        if m.control && !m.shift && (k == "left" || k == "right") && window.focused(cx).map(|f| f == self.focus).unwrap_or(true) {
+        // Cmd/Ctrl+Left / Right: previous / next chapter (not while typing)
+        if cmd && !m.shift && (k == "left" || k == "right") && !self.any_text_input_focused(window, cx) {
             let p = player(cx);
             if p.read(cx).video.is_some() {
                 p.update(cx, |pl: &mut Player, cx| {
@@ -2315,7 +2352,7 @@ impl AppView {
             }
             return;
         }
-        if (k == "?" || (k == "/" && m.shift)) && !m.control && !m.alt && !m.platform && window.focused(cx).map(|f| f == self.focus).unwrap_or(true) {
+        if (k == "?" || (k == "/" && m.shift)) && !m.control && !m.alt && !m.platform && !self.any_text_input_focused(window, cx) {
             self.dialog = Some(Dialog::Shortcuts);
             cx.notify();
             return;
@@ -2331,8 +2368,9 @@ impl AppView {
                 }
             }
         }
-        // typing in a text field (chat, filters, channel search...) isn't a shortcut
-        if window.focused(cx).map(|f| f != self.focus).unwrap_or(false) {
+        // typing in a text field (search, chat, filters, channel search...) isn't a shortcut,
+        // while Tab-focused buttons keep single-key playback shortcuts active
+        if self.any_text_input_focused(window, cx) {
             return;
         }
         // scrolling from the keyboard: PageUp/PageDown everywhere; the arrows,
@@ -2564,19 +2602,20 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .child(icon_button("menu", "menu", cx).on_click(cx.listener(|this, _, window, cx| {
-                        if this.drawer_open || matches!(this.route, Route::Watch { .. }) || window.viewport_size().width < px(1040.) {
+                        let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
+                        if this.drawer_open || matches!(this.route, Route::Watch { .. }) || window.viewport_size().width < px(1040. * scale) {
                             this.drawer_open ^= true;
                         } else {
                             cx.global_mut::<UiState>().sidebar_open ^= true;
                         }
                         cx.refresh_windows();
                     })))
-                    .when(!compact, |d| d.child(
+                    .child(
                         icon_button("back", "arrow-left", cx)
                             .when(!can_back, |d| d.opacity(0.35).tab_stop(false))
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-                    ))
-                    .when(!compact, |d| d.child(icon_button("refresh", "rotate-cw", cx).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))))
+                    )
+                    .child(icon_button("refresh", "rotate-cw", cx).on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))))
                     .child(
                         div()
                             .id("logo")
@@ -2803,7 +2842,8 @@ impl AppView {
         let ui = *cx.global::<UiState>();
         let route = self.route.clone();
         let s = store::settings_snapshot();
-        if !drawer && (!ui.sidebar_open || ui.viewport.width < px(1040.)) {
+        let scale = s.ui_scale.clamp(0.75, 1.5);
+        if !drawer && (!ui.sidebar_open || ui.viewport.width < px(1040. * scale)) {
             // compact rail
             let rail = |id: &'static str, ic: &'static str, label: &'static str, r: Route, active: bool, cx: &mut Context<Self>| {
                 div()
@@ -3012,13 +3052,14 @@ impl AppView {
         }
         let p = pal(cx);
         let side = self.render_sidebar(true, cx);
+        let top_off = px(64. + if self.tabs.len() >= 2 { 38. } else { 0. });
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .top(px(64.))
+                .top(top_off)
                 .flex()
                 .child(
                     div()
@@ -3095,7 +3136,11 @@ impl AppView {
                             if std::mem::take(&mut this.mini_dragged) {
                                 return;
                             }
-                            this.go(Route::Watch { id: id.clone(), playlist: None, start: None }, window, cx)
+                            let pl = this.history.iter().rev().chain(this.forward.iter().rev()).find_map(|(r, _)| match r {
+                                Route::Watch { id: vid, playlist: Some(pl), .. } if *vid == id => Some(pl.clone()),
+                                _ => None,
+                            });
+                            this.go(Route::Watch { id: id.clone(), playlist: pl, start: None }, window, cx)
                         }))
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(video.title.clone()))
                         .child(div().text_xs().text_color(p.text2).truncate().child(video.channel_name.clone())),
@@ -3409,7 +3454,8 @@ impl AppView {
                             cx.notify();
                         }))),
                 )
-                .child(
+                .child({
+                    let btn_fg = rgb(contrast_foreground(c0));
                     div()
                         .id("upd-go")
                         .flex()
@@ -3423,9 +3469,9 @@ impl AppView {
                         .shadow_lg()
                         .hover(|s| s.opacity(0.92))
                         .active(|s| s.opacity(0.8))
-                        .text_color(white())
+                        .text_color(btn_fg)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon(if has_installer { "download" } else { "external-link" }).size_4().text_color(white()))
+                        .child(icon(if has_installer { "download" } else { "external-link" }).size_4().text_color(btn_fg))
                         .child(if has_installer { "Update now" } else { "Download" })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !has_installer {
@@ -3433,8 +3479,8 @@ impl AppView {
                             }
                             crate::updater::install(cx);
                             cx.notify();
-                        })),
-                ),
+                        }))
+                }),
         );
         div().flex().flex_col().child(hero).child(body).into_any_element()
     }
@@ -4334,7 +4380,8 @@ impl AppView {
                     }))
                     .child({
                         let vp = cx.global::<UiState>().viewport;
-                        div()
+                        let reduced_motion = store::settings_snapshot().reduced_motion;
+                        let card = div()
                             .id("dialog")
                             .w(px(if extra_wide { 560. } else if hero { 520. } else if wide { 420. } else { 380. }))
                             .max_w((vp.width - px(32.)).max(px(280.)))
@@ -4345,13 +4392,18 @@ impl AppView {
                             .bg(p.surface2)
                             .shadow_2xl()
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(body)
+                            .child(body);
+                        if reduced_motion {
+                            card.into_any_element()
+                        } else {
                             // open: fade in while rising a little
-                            .with_animation(
+                            card.with_animation(
                                 "dialog-in",
                                 Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
                                 |d, t| d.opacity(t).mt(px((1. - t) * 18.)),
                             )
+                            .into_any_element()
+                        }
                     }),
             )
             .with_priority(4)
@@ -4361,61 +4413,70 @@ impl AppView {
 
     fn render_toasts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
+        let reduced_motion = store::settings_snapshot().reduced_motion;
         let max_width = (cx.global::<UiState>().viewport.width - px(32.)).max(px(240.)).min(px(560.));
         let toasts = cx.default_global::<Toasts>().items.clone();
-        div()
-            .absolute()
-            .left_4()
-            .bottom_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(toasts.into_iter().map(|t| {
-                let anim_id = SharedString::from(format!("toast-in-{}", t.id));
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .rounded_lg()
-                    .max_w(max_width)
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface2)
-                    .text_sm()
-                    .text_color(p.text)
-                    .shadow_lg()
-                    .child(div().flex_1().min_w(px(160.)).child(t.text.clone()))
-                    .when_some(t.action.clone(), |d, (label, f)| {
-                        let id = t.id;
-                        d.child(
-                            pill(SharedString::from(format!("toast-{id}")), None, label, cx)
+        deferred(
+            div()
+                .absolute()
+                .left_4()
+                .bottom_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(toasts.into_iter().map(|t| {
+                    let anim_id = SharedString::from(format!("toast-in-{}", t.id));
+                    let card = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_4()
+                        .px_4()
+                        .py_3()
+                        .rounded_lg()
+                        .max_w(max_width)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.surface2)
+                        .text_sm()
+                        .text_color(p.text)
+                        .shadow_lg()
+                        .child(div().flex_1().min_w(px(160.)).child(t.text.clone()))
+                        .when_some(t.action.clone(), |d, (label, f)| {
+                            let id = t.id;
+                            d.child(
+                                pill(SharedString::from(format!("toast-{id}")), None, label, cx)
+                                    .text_color(p.link)
+                                    .on_click(move |_, window, cx| {
+                                        f(window, cx);
+                                        cx.default_global::<Toasts>().items.retain(|x| x.id != id);
+                                        cx.refresh_windows();
+                                    }),
+                            )
+                        })
+                        .children(t.extra.clone().into_iter().enumerate().map(|(i, (label, f))| {
+                            let id = t.id;
+                            pill(SharedString::from(format!("toast-{id}-{i}")), None, label, cx)
                                 .text_color(p.link)
                                 .on_click(move |_, window, cx| {
                                     f(window, cx);
                                     cx.default_global::<Toasts>().items.retain(|x| x.id != id);
                                     cx.refresh_windows();
-                                }),
+                                })
+                        }));
+                    if reduced_motion {
+                        card.into_any_element()
+                    } else {
+                        card.with_animation(
+                            anim_id,
+                            Animation::new(std::time::Duration::from_millis(240)).with_easing(ease_out_quint()),
+                            |d, t| d.opacity(t).ml(px((1. - t) * -24.)),
                         )
-                    })
-                    .children(t.extra.clone().into_iter().enumerate().map(|(i, (label, f))| {
-                        let id = t.id;
-                        pill(SharedString::from(format!("toast-{id}-{i}")), None, label, cx)
-                            .text_color(p.link)
-                            .on_click(move |_, window, cx| {
-                                f(window, cx);
-                                cx.default_global::<Toasts>().items.retain(|x| x.id != id);
-                                cx.refresh_windows();
-                            })
-                    }))
-                .with_animation(
-                    anim_id,
-                    Animation::new(std::time::Duration::from_millis(240)).with_easing(ease_out_quint()),
-                    |d, t| d.opacity(t).ml(px((1. - t) * -24.)),
-                )
-            }))
+                        .into_any_element()
+                    }
+                })),
+        )
+        .with_priority(5)
     }
 }
 
@@ -4464,7 +4525,7 @@ impl Render for AppView {
         let is_watch = matches!(self.route, Route::Watch { .. });
         let sidebar_w = if is_watch {
             0.0
-        } else if ui.sidebar_open && vp.width >= px(1040.) {
+        } else if ui.sidebar_open && vp.width >= px(1040. * scale) {
             240.0
         } else {
             96.0
@@ -4605,8 +4666,13 @@ fn drag_gap(id: &'static str) -> impl IntoElement {
     div().id(id).flex_1().min_w(px(8.)).h(px(64.)).window_control_area(WindowControlArea::Drag)
 }
 
-/// Minimize / maximize / close, drawn in the top bar. The OS handles the clicks
-/// (WindowControlArea), so Snap Layouts on the maximize button work as usual.
+/// Minimize / maximize / close, drawn in the top bar (omitted on macOS which uses native traffic lights).
+#[cfg(target_os = "macos")]
+fn window_controls(_maximized: bool, _cx: &App) -> impl IntoElement {
+    div()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn window_controls(maximized: bool, cx: &App) -> impl IntoElement {
     let p = pal(cx);
     let btn = |id: &'static str, icon_name: &'static str, area: WindowControlArea, close: bool| {

@@ -1965,6 +1965,28 @@ impl PlayerView {
             .text_color(white())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "down" => {
+                        window.focus_next(cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        window.focus_prev(cx);
+                        cx.stop_propagation();
+                    }
+                    "left" | "backspace" if this.menu != Some(Menu::Main) => {
+                        this.menu = Some(Menu::Main);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        this.close_menu(cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .child(
                 div()
                     .id("stats-close")
@@ -1999,11 +2021,13 @@ impl PlayerView {
 
     fn render_menu(&mut self, menu: Menu, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pl = self.player.read(cx);
+        let area_h: f32 = self.area.get().size.height.into();
         let vh: f32 = window.viewport_size().height.into();
+        let bound_h = if area_h > 40.0 { area_h } else { vh };
         let max_h = if self.pip {
-            (vh - 68.0).clamp(110.0, 220.0)
+            (bound_h - 68.0).clamp(110.0, 220.0)
         } else {
-            (vh - 110.0).clamp(180.0, 380.0)
+            (bound_h - 84.0).clamp(120.0, 380.0)
         };
         let panel_w = if self.pip { px(256.) } else { px(310.) };
         let bottom_off = if self.pip { px(50.) } else { px(64.) };
@@ -2076,6 +2100,28 @@ impl PlayerView {
             .border_color(hsla(0., 0., 1., 0.14))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "down" => {
+                        window.focus_next(cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        window.focus_prev(cx);
+                        cx.stop_propagation();
+                    }
+                    "left" | "backspace" if this.menu != Some(Menu::Main) => {
+                        this.menu = Some(Menu::Main);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        this.close_menu(cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             // any press outside the menu closes it, anywhere in the window
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.close_menu(cx);

@@ -50,6 +50,10 @@ pub struct FeedPage {
 }
 
 impl FeedPage {
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter feed…"));
         let search_sub = cx.observe(&search, |_, _, cx| cx.notify());
@@ -365,6 +369,10 @@ pub struct ChannelsPage {
 }
 
 impl ChannelsPage {
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter channels"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();

@@ -61,6 +61,10 @@ impl ChannelPage {
         s
     }
 
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
         cx.spawn(async move |this, cx| {
@@ -69,13 +73,27 @@ impl ChannelPage {
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(cp) => {
-                        let tabs: Vec<ChannelTab> = cp
+                        let hide_shorts = store::settings_snapshot().hide_shorts;
+                        let matched: Vec<ChannelTab> = cp
                             .tabs
-                            .into_iter()
-                            .filter(|t| WANTED_TABS.contains(&t.title.as_str()))
-                            .filter(|t| !(store::settings_snapshot().hide_shorts && t.title == "Shorts"))
+                            .iter()
+                            .filter(|t| WANTED_TABS.iter().any(|w| w.eq_ignore_ascii_case(t.title.trim())))
+                            .cloned()
                             .collect();
-                        this.tab = tabs.iter().position(|t| t.title == "Videos").unwrap_or(0);
+                        let base_tabs = if matched.is_empty() {
+                            cp.tabs.into_iter().filter(|t| !t.title.trim().is_empty()).collect::<Vec<_>>()
+                        } else {
+                            matched
+                        };
+                        let tabs: Vec<ChannelTab> = base_tabs
+                            .into_iter()
+                            .filter(|t| !(hide_shorts && t.title.eq_ignore_ascii_case("Shorts")))
+                            .collect();
+                        this.tab = tabs
+                            .iter()
+                            .position(|t| t.params.as_deref() == Some(crate::feed::VIDEOS_TAB))
+                            .or_else(|| tabs.iter().position(|t| t.title.eq_ignore_ascii_case("Videos")))
+                            .unwrap_or(0);
                         this.tab_items = Load::Ready(cp.page.items);
                         this.continuation = cp.page.continuation;
                         if store::is_subscribed(&cp.info.id) {

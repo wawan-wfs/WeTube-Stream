@@ -504,6 +504,7 @@ pub fn channel_row(c: &ChannelItem, cx: &mut App) -> AnyElement {
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w_0()
                 .gap_1()
                 .child(div().text_lg().text_color(p.text).child(c.name.clone()))
                 .child(
@@ -676,6 +677,7 @@ pub fn playlist_row(pl: &PlaylistItem, cx: &mut App) -> AnyElement {
                 .flex_col()
                 .gap_1()
                 .flex_1()
+                .min_w_0()
                 .child(div().text_lg().text_color(p.text).line_clamp(2).child(pl.title.clone()))
                 .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text2).child(c)))
                 .child(div().text_xs().text_color(p.text2).font_weight(FontWeight::MEDIUM).child("View full playlist")),
@@ -717,7 +719,9 @@ pub fn grid_columns_with_gap(avail: Pixels, min_card: f32, gap: Pixels) -> (usiz
 fn grid_columns_for_config(avail: Pixels, min_card: f32, gap: Pixels, cfg: usize) -> (usize, Pixels) {
     let gap: f32 = gap.into();
     let w: f32 = avail.into();
-    let cols = if cfg > 0 { cfg } else { (((w + gap) / (min_card + gap)).floor() as usize).clamp(1, 6) };
+    let auto_cols = (((w + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
+    let max_fit_cols = (((w + gap) / (min_card * 0.6 + gap)).floor() as usize).clamp(1, 6);
+    let cols = if cfg > 0 { cfg.clamp(1, max_fit_cols) } else { auto_cols };
     let card = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     (cols, px((card.floor() - 1.0).max(80.0)))
 }
