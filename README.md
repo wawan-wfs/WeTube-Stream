@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/wawan-wfs/WeTube-Stream/releases">
-    <img src="https://img.shields.io/badge/Version-0.7.3--alpha-ff0033?style=for-the-badge" alt="Version 0.7.3-alpha">
+    <img src="https://img.shields.io/badge/Version-0.8.0--alpha-ff0033?style=for-the-badge" alt="Version 0.8.0-alpha">
   </a>
   <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-24292e?style=for-the-badge" alt="Desktop Platforms">
   <img src="https://img.shields.io/badge/Mobile-Android%20(ARM64%20%7C%20ARMv7%20%7C%20x86__64%20%7C%20Universal)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android Platforms">
@@ -88,14 +88,14 @@
 - **Privacy-First Defaults:** Both Mobile and Desktop keep **Resume playback** and **Restore previous session tabs** **OFF by default** so opening the app starts cleanly from Home. Includes **Incognito mode**, channel/keyword filters, IPv4-only toggle, HTTP/SOCKS proxy support, local-only watch history (optional Google sign-in), and backup import/export (Takeout, NewPipe, FreeTube, OPML, JSON).
 
 ### Desktop Features (Windows, macOS & Linux)
-- **libmpv Engine & Studio Controls:** Hardware decoding, up to 4K + codec selection (`vp9`/`av1`/`h264`), Dual CC subtitles & `.srt`/`.vtt`/`.ass` import, clickable transcript search & export (`.txt`/`.srt`/`.md`), timestamp notes & seekbar bookmarks, chapters + 1-click Chapter Loop, A–B Loop & 1-click video/audio/GIF clip export (`yt-dlp` + `FFmpeg`), Stable Volume, EQ presets, Podcast Compressor, Silence Skipper, Audio Sync ±50ms, Volume Boost up to 150%, Rotate/Mirror/Pan/Zoom/Sharpen Filters, and HDR Tone Mapping.
-- **Desktop Multitasking:** Multi-tab browsing with Pinned tabs & `Ctrl+Shift+T` reopen, Command Palette (`Ctrl+Shift+P`), Keyboard Shortcuts overlay (`?`), resizable floating Picture-in-Picture (`Shift+O`), Focus/Zen mode (`Z`), Theater mode, Windows system tray & global hardware media keys, taskbar download progress, and OBS `now_playing.json` output.
+- **libmpv Engine & Studio Controls:** Hardware decoding, up to 4K + codec selection (`vp9`/`av1`/`h264`), Dual CC subtitles & `.srt`/`.vtt`/`.ass` import, clickable transcript search & export (`.txt`/`.srt`/`.md`), timestamp notes & seekbar bookmarks, chapters + 1-click Chapter Loop, A–B Loop & 1-click video/audio/GIF clip export (`yt-dlp` + `FFmpeg`), Stable Volume, Persistent Audio Boost (`+3/+6/+10 dB`), EQ presets, Podcast Compressor, Silence Skipper, Audio Sync ±50ms, Player Control Lock, Volume Boost up to 150%, Rotate/Mirror/Pan/Zoom/Sharpen Filters, and HDR Tone Mapping.
+- **Desktop Multitasking & Offline Music:** Multi-tab browsing with Pinned tabs & `Ctrl+Shift+T` reopen, Command Palette (`Ctrl+Shift+P`), Keyboard Shortcuts overlay (`?`), resizable floating Picture-in-Picture (`Shift+O`), Focus/Zen mode (`Z`), Theater mode, **Offline Music Gallery** tab in Downloads (`Play All` / `Shuffle All` local audio queues), Windows system tray & global hardware media keys, taskbar download progress, and OBS `now_playing.json` output.
 - **Browser Handoff:** Included [Tampermonkey/Violentmonkey userscript](userscript/wetube-stream.user.js) (`wetube-stream://open|queue|pip|audio|search|clip`).
 - **Autoplay & Cast Target:** Receives remote playback, queue actions, search queries, and transport commands from WeTube Stream Mobile, with unfocused/minimized autoplay continuity and ping-pong loop prevention.
 
 ### Android Mobile Features (Kotlin + Jetpack Compose + Media3)
 - **Native Jetpack Compose UI:** Edge-to-edge Dark/Light/OLED/High-Contrast UI with 5-tab navigation (`Home`, `Shorts`, `Subscriptions`, `Downloads`, `You`).
-- **Media3 ExoPlayer + Gestures:** Auto-PiP on Android 12+, background audio & MediaSession lock-screen notification controls, 2x long-press boost, double-tap seek, swipe-to-seek/brightness/volume in fullscreen, zoom-to-fill, Screen Lock, Sleep Timer, Playback Queue, Equalizer + Loudness Enhancer, Interactive Transcript & Chapters, and Live Chat.
+- **Media3 ExoPlayer + Gestures:** Auto-PiP on Android 12+, resilient background playback with WakeLock + network retry + next-track prefetch, MediaSession lock-screen notification controls, 2x long-press boost, double-tap seek, swipe-to-seek/brightness/volume in fullscreen, zoom-to-fill, direct Fullscreen Screen Lock button, Sleep Timer, A–B Loop & 1-click Chapter Loop, Playback Queue, Equalizer + Persistent Loudness Boost (`0..+10 dB`), Interactive Transcript (WebVTT/JSON3/XML + `TXT`/`SRT`/`MD` export/share) & Live Chat.
 - **Offline Video & Audio Downloads:** Multi-quality MP4/HLS/Audio-only downloader with Wi-Fi-only switch, Smart Downloads, `.nomedia` privacy guard, storage breakdown, and offline playback directly in the app.
 - **Local Music Gallery:** Accessible from **Downloads → Music Gallery** — scans all local audio tracks across the phone (plus downloaded WeTube audio), supports **Grid (Thumbnail)** & **List** views, category tabs (`Songs`, `Albums`, `Artists`, `Folders`, `Downloads`), Shuffle, Repeat, Queue drawer, and persistent mini-player.
 - **Serverless WeTube Cast & Remote Control:** Automatically discovers WeTube Desktop on the same Wi-Fi/LAN via UDP (`38421`) or manual `IP:Port` without any external server, pairs via a 6-digit PIN, and controls Play/Pause, Seek, Volume, Speed, Loop, Audio-Only, Fullscreen, Queue, Search on Desktop, and 1-tap **Cast phone video** (`Keep position`).
@@ -130,7 +130,7 @@ Android builds ship per-architecture split APKs (smallest download size) plus a 
 | `WeTubeStream-<ver>-android-x86_64.apk` | 64-bit x86 (`x86_64`) | Android emulators (MuMu, Android Studio AVD, WSA) and x86 Chromebooks/tablets. |
 
 > [!TIP]
-> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.7.3-alpha (arm64-v8a)`).
+> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.8.0-alpha (arm64-v8a)`).
 
 ---
 

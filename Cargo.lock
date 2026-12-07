@@ -7282,7 +7282,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wetube-android-ffi"
-version = "0.7.3-alpha"
+version = "0.8.0-alpha"
 dependencies = [
  "anyhow",
  "jni",
@@ -7293,7 +7293,7 @@ dependencies = [
 
 [[package]]
 name = "wetube-core"
-version = "0.7.3-alpha"
+version = "0.8.0-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7312,7 +7312,7 @@ dependencies = [
 
 [[package]]
 name = "wetube-stream"
-version = "0.7.3-alpha"
+version = "0.8.0-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
