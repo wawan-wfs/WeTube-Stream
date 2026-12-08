@@ -788,7 +788,11 @@ class PlayerController(context: Context) {
     }
 
     fun togglePlayPause() {
-        val exo = exoPlayer ?: return
+        val exo = exoPlayer
+        if (exo == null) {
+            ensureServiceConnected()
+            return
+        }
         if (exo.isPlaying) exo.pause() else exo.play()
     }
 
@@ -1186,6 +1190,11 @@ class PlayerController(context: Context) {
                 if (gen != loadGeneration || isOfflineMode) return@onSuccess
                 activeBundle = nb
                 exoPlayer?.let { attachMedia(it, nb, resume) }
+            }.onFailure {
+                if (gen == loadGeneration) {
+                    audioOnly = !targetAudioOnly
+                    videoAudioOnlyPref = audioOnly
+                }
             }
         }
     }
@@ -1579,7 +1588,7 @@ class PlayerController(context: Context) {
         monitorJob = scope.launch {
             var tick = 0
             while (true) {
-                delay(200)
+                delay(if (exoPlayer?.isPlaying == true) 200L else 1200L)
                 val exo = exoPlayer ?: continue
                 ensureListenerAttached()
                 if (!playerReady) playerReady = true
@@ -1644,6 +1653,7 @@ class PlayerController(context: Context) {
         }
         loadJob?.cancel()
         captionJob?.cancel()
+        lyricsJob?.cancel()
         monitorJob?.cancel()
         sleepTimerJob?.cancel()
         audioFx.release()

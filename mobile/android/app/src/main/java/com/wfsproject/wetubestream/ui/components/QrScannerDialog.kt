@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,9 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.wfsproject.wetubestream.remote.parsePairUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -176,15 +180,20 @@ fun QrScannerDialog(
         hasCameraPerm = granted
     }
 
+    val qrScope = rememberCoroutineScope()
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            val decoded = decodeQrFromGalleryUri(context, uri)
-            if (decoded != null && parsePairUri(decoded) != null) {
-                onQrDetected(decoded)
-            } else {
-                invalidQrHint = true
+            qrScope.launch {
+                val decoded = withContext(Dispatchers.Default) {
+                    decodeQrFromGalleryUri(context, uri)
+                }
+                if (decoded != null && parsePairUri(decoded) != null) {
+                    onQrDetected(decoded)
+                } else {
+                    invalidQrHint = true
+                }
             }
         }
     }
@@ -263,7 +272,9 @@ fun QrScannerDialog(
                             val executor = Executors.newSingleThreadExecutor()
                             val reader = buildQrReader()
                             val providerFuture = ProcessCameraProvider.getInstance(context)
+                            var disposed = false
                             val listener = Runnable {
+                                if (disposed) return@Runnable
                                 runCatching {
                                     val provider = providerFuture.get()
                                     val preview = Preview.Builder().build().apply {
@@ -299,8 +310,11 @@ fun QrScannerDialog(
                             }
                             providerFuture.addListener(listener, mainExec)
                             onDispose {
+                                disposed = true
                                 boundCamera = null
-                                runCatching { providerFuture.get().unbindAll() }
+                                if (providerFuture.isDone) {
+                                    runCatching { providerFuture.get().unbindAll() }
+                                }
                                 executor.shutdownNow()
                             }
                         }

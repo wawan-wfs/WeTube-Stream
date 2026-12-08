@@ -150,7 +150,7 @@ class DownloadService : Service() {
                 if (hasActive) {
                     ContextCompat.startForegroundService(context, intent)
                 } else {
-                    context.startService(intent)
+                    context.stopService(Intent(context, DownloadService::class.java))
                 }
             }
         }

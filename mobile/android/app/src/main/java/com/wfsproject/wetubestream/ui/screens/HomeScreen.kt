@@ -19,8 +19,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -81,6 +83,7 @@ fun HomeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val videos = cachedVideosByTab[selectedTab].orEmpty()
     val continuation = cachedContByTab[selectedTab]
     var loading by remember(selectedTab) { mutableStateOf(videos.isEmpty()) }
@@ -94,10 +97,13 @@ fun HomeScreen(
             error = null
             WeTubeRepository.getHomeFeed(tab).fold(
                 onSuccess = {
-                    onUpdateCache(tab, it.videos, it.continuation)
+                    onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
                     loading = false
                     refreshing = false
-                    if (!forceRefresh) listState.scrollToItem(0)
+                    if (!forceRefresh) {
+                        runCatching { listState.scrollToItem(0) }
+                        runCatching { gridState.scrollToItem(0) }
+                    }
                 },
                 onFailure = {
                     error = it.message ?: "Failed to load"
@@ -210,7 +216,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
                         ) {
-                            items(topVideos, key = { it.id }) { v ->
+                            itemsIndexed(topVideos, key = { idx, v -> "top_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = false,
@@ -239,7 +245,7 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            items(restVideos, key = { it.id }) { v ->
+                            itemsIndexed(restVideos, key = { idx, v -> "rest_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = false,
@@ -280,12 +286,13 @@ fun HomeScreen(
                         val restVideos = if (shortVideos.isNotEmpty()) regularVideos.drop(cols) else emptyList()
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
+                            state = gridState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(topVideos, key = { it.id }) { v ->
+                            gridItemsIndexed(topVideos, key = { idx, v -> "gtop_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = true,
@@ -314,7 +321,7 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            items(restVideos, key = { it.id }) { v ->
+                            gridItemsIndexed(restVideos, key = { idx, v -> "grest_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = true,

@@ -162,6 +162,7 @@ fun ShortsScreen(
         controller.suppressAutoplayForShorts = true
         onDispose {
             controller.suppressAutoplayForShorts = false
+            controller.endBoost2x()
             controller.setLooping(false)
             if (!handingOffToWatch) {
                 controller.pause()
@@ -210,16 +211,16 @@ fun ShortsScreen(
                     if (pagerState.currentPage >= shorts.size - 3 && continuation != null && !loadingMoreShorts) {
                         val tok = continuation ?: return@LaunchedEffect
                         loadingMoreShorts = true
-                        try {
-                            WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
-                                val seen = shorts.map { it.id }.toHashSet()
-                                shorts = shorts + more.videos.filter { it.id !in seen }
-                                continuation = more.continuation
+                        scope.launch {
+                            try {
+                                WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
+                                    val seen = shorts.map { it.id }.toHashSet()
+                                    shorts = shorts + more.videos.filter { it.id !in seen }
+                                    continuation = more.continuation
+                                }
+                            } finally {
+                                loadingMoreShorts = false
                             }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } finally {
-                            loadingMoreShorts = false
                         }
                     }
                 }

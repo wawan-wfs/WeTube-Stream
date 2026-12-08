@@ -44,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,10 +129,11 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+    val cfg = LocalConfiguration.current
+    val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
 
-    var selectedTabletCategory by remember { mutableStateOf(SettingsCategory.General) }
-    var selectedPhoneCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    var selectedTabletCategory by rememberSaveable { mutableStateOf(SettingsCategory.General) }
+    var selectedPhoneCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
 
     var showLangDialog by remember { mutableStateOf(false) }
     var localeOptions by remember { mutableStateOf(LocaleOptionsPayload()) }
@@ -244,9 +247,9 @@ fun SettingsScreen(
                                     Text(tr("set.ui_lang"), fontWeight = FontWeight.SemiBold)
                                     Text(tr("set.ui_lang_desc"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                OutlinedButton(onClick = { showLangDialog = true }) {
+                                FilledTonalButton(onClick = { showLangDialog = true }) {
                                     val name = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
-                                    Text(name)
+                                    Text(name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }

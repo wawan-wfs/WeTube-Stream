@@ -411,7 +411,7 @@ fun ChannelScreen(
                                 }
                             }
                         } else {
-                            items(playlists, key = { "pl_${it.id}" }) { pl ->
+                            itemsIndexed(playlists, key = { idx, pl -> "pl_${pl.id}_$idx" }) { _, pl ->
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(12.dp),

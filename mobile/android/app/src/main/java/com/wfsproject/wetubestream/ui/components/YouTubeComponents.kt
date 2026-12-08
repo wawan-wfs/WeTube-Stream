@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -489,7 +490,7 @@ fun YouTubeShortsShelf(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(shorts, key = { "short_${it.id}" }) { shortItem ->
+            itemsIndexed(shorts, key = { idx, item -> "short_${item.id}_$idx" }) { _, shortItem ->
                 Box(
                     modifier = Modifier
                         .width(136.dp)

@@ -401,7 +401,7 @@ fun LibraryScreen(
                 }
             }
             LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
-                items(filteredHistory, key = { it.video.id }) { entry ->
+                itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
                     val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat() else null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -602,7 +602,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    items(history.take(12), key = { it.video.id }) { entry ->
+                    itemsIndexed(history.take(12), key = { idx, entry -> "hr_${entry.video.id}_$idx" }) { _, entry ->
                         val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat().coerceIn(0f, 1f) else 0f
                         Column(
                             modifier = Modifier
@@ -706,7 +706,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    items(savedPlaylists, key = { "sv_${it.id}" }) { sp ->
+                    itemsIndexed(savedPlaylists, key = { idx, sp -> "sv_${sp.id}_$idx" }) { _, sp ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),

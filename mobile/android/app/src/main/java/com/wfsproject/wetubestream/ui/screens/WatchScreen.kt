@@ -391,7 +391,28 @@ fun WatchScreen(
 
     if (isInPip) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            if (controller.playerReady) {
+            if (controller.audioOnly) {
+                val thumb = bundle?.video?.thumbnail?.takeIf { it.isNotBlank() }
+                if (thumb != null) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = bundle.video.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0x88000000)))
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Surface(color = Color(0xAA000000), shape = CircleShape) {
+                        Icon(
+                            imageVector = Icons.Default.Headphones,
+                            contentDescription = tr("player.audio_only"),
+                            tint = Color.White,
+                            modifier = Modifier.padding(10.dp).size(26.dp)
+                        )
+                    }
+                }
+            } else if (controller.playerReady) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -1151,6 +1172,9 @@ fun WatchScreen(
                     }
                 }
 
+                BackHandler(enabled = isFullscreen && showFullscreenDrawer) {
+                    showFullscreenDrawer = false
+                }
                 if (isFullscreen && showFullscreenDrawer && bundle != null) {
                     Surface(
                         color = Color(0xEB121216),
@@ -1265,7 +1289,7 @@ fun WatchScreen(
                                                 }
                                             }
                                         } else {
-                                            items(comments, key = { "fsc_${it.id}" }) { cm ->
+                                            itemsIndexed(comments, key = { idx, cm -> "fsc_${cm.id}_$idx" }) { _, cm ->
                                                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                                                     Text("${cm.author} • ${cm.published}", color = Color(0xAAFFFFFF), fontSize = 10.sp)
                                                     Text(cm.text, color = Color.White, fontSize = 12.sp, lineHeight = 16.sp)
@@ -2581,7 +2605,8 @@ fun WatchScreen(
                                             commentsLoading = true
                                             scope.launch {
                                                 WeTubeRepository.getComments(nextTok).onSuccess { p ->
-                                                    comments = comments + p.comments
+                                                    val existing = comments.map { it.id }.toHashSet()
+                                                    comments = comments + p.comments.filter { it.id !in existing }
                                                     commentsCont = p.continuation
                                                 }
                                                 commentsLoading = false

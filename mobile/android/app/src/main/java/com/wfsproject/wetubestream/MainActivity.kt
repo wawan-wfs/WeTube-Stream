@@ -235,19 +235,6 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-            ) {
-                SideEffect {
-                    runCatching {
-                        val params = PictureInPictureParams.Builder()
-                            .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
-                            .setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
-                            .build()
-                        setPictureInPictureParams(params)
-                    }
-                }
-            }
             LaunchedEffect(fullscreenState, playerController.isPortraitVideo) {
                 if (fullscreenState) {
                     requestedOrientation = if (playerController.isPortraitVideo) {
@@ -500,13 +487,8 @@ class MainActivity : ComponentActivity() {
             builder.setSourceRectHint(rect)
         }
         val playing = playerController.isPlaying
-        val actions = listOf(
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_audio),
-                "Audio only",
-                "Audio only",
-                pipBroadcastIntent("audio", 2001)
-            ),
+        val maxActions = maxNumPictureInPictureActions.coerceAtLeast(3)
+        val coreActions = listOf(
             RemoteAction(
                 Icon.createWithResource(this, R.drawable.ic_pip_prev),
                 "Previous",
@@ -526,6 +508,18 @@ class MainActivity : ComponentActivity() {
                 pipBroadcastIntent("next", 2004)
             )
         )
+        val actions = if (maxActions >= 4) {
+            listOf(
+                RemoteAction(
+                    Icon.createWithResource(this, R.drawable.ic_pip_audio),
+                    "Audio only",
+                    "Audio only",
+                    pipBroadcastIntent("audio", 2001)
+                )
+            ) + coreActions
+        } else {
+            coreActions.take(maxActions.coerceAtLeast(1))
+        }
         builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(watchOpenState && playing)

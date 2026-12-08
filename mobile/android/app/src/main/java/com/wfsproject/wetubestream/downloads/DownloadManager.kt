@@ -124,6 +124,9 @@ class DownloadManager(context: Context) {
     var items by mutableStateOf<List<DownloadItem>>(emptyList())
         private set
 
+    var completedByVideoId by mutableStateOf<Map<String, DownloadItem>>(emptyMap())
+        private set
+
     var cachedStorageBytes by mutableLongStateOf(0L)
         private set
 
@@ -411,12 +414,7 @@ class DownloadManager(context: Context) {
     }
 
     fun findCompletedForVideo(videoId: String): DownloadItem? =
-        items.firstOrNull {
-            it.videoId == videoId &&
-                it.status == DownloadStatus.COMPLETED &&
-                it.localPlayPath.isNotBlank() &&
-                File(it.localPlayPath).exists()
-        }
+        completedByVideoId[videoId]
 
     fun findActiveForVideo(videoId: String): DownloadItem? =
         items.firstOrNull {
@@ -428,8 +426,16 @@ class DownloadManager(context: Context) {
         val snapshot = items.filter { it.status == DownloadStatus.COMPLETED }
         scope.launch {
             val total = snapshot.sumOf { dirSize(File(it.localDir)) }
+            val verifiedMap = buildMap {
+                snapshot.forEach { item ->
+                    if (item.localPlayPath.isNotBlank() && File(item.localPlayPath).exists()) {
+                        putIfAbsent(item.videoId, item)
+                    }
+                }
+            }
             withContext(Dispatchers.Main.immediate) {
                 cachedStorageBytes = total
+                completedByVideoId = verifiedMap
             }
         }
     }
@@ -447,9 +453,15 @@ class DownloadManager(context: Context) {
         val existingActive = findActiveForVideo(video.id)
         if (existingActive != null) return
 
+        val safeVid = video.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32).ifBlank { "video" }
         val label = if (audioOnly) "Audio" else "${if (quality > 0) quality else 720}p"
-        val id = "${video.id}_${UUID.randomUUID().toString().take(8)}"
-        val safeDir = File(rootDir, id).apply { mkdirs() }
+        val id = "${safeVid}_${UUID.randomUUID().toString().take(8)}"
+        val candidateDir = File(rootDir, id)
+        val safeDir = runCatching {
+            val rootCanon = rootDir.canonicalFile.path
+            val candCanon = candidateDir.canonicalFile.path
+            if (candCanon.startsWith(rootCanon + File.separator)) candidateDir else File(rootDir, "dl_${UUID.randomUUID().toString().take(8)}")
+        }.getOrElse { File(rootDir, "dl_${UUID.randomUUID().toString().take(8)}") }.apply { mkdirs() }
         if (wifiOnlyDownloads && !isOnWifi()) {
             val waitingItem = DownloadItem(
                 id = id,
@@ -612,6 +624,13 @@ class DownloadManager(context: Context) {
     }
 
     fun release() {
+        wifiCallback?.let { cb ->
+            runCatching {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+        }
+        wifiCallback = null
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         scope.cancel()

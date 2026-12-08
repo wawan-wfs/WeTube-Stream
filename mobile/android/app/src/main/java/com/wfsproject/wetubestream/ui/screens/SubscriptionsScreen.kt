@@ -19,8 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -109,6 +110,7 @@ fun SubscriptionsScreen(
     var editGroupChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember { mutableStateOf(!loadedOnce) }
     var refreshing by remember { mutableStateOf(false) }
+    var feedError by remember { mutableStateOf<String?>(null) }
 
     fun loadProfilesAndHistory() {
         scope.launch {
@@ -127,11 +129,15 @@ fun SubscriptionsScreen(
     fun load(refresh: Boolean) {
         scope.launch {
             if (refresh) refreshing = true else if (!loadedOnce) loading = true
+            feedError = null
             var latestSubs = subs
             var latestFeed = feed
             WeTubeRepository.getSubscriptions().onSuccess { latestSubs = it }
-            WeTubeRepository.getSubscriptionsFeed(refresh).onSuccess { latestFeed = it }
-            onUpdateSubsCache(latestSubs, latestFeed)
+            WeTubeRepository.getSubscriptionsFeed(refresh).fold(
+                onSuccess = { latestFeed = it.distinctBy { v -> v.id } },
+                onFailure = { feedError = it.message ?: "Failed to load" }
+            )
+            onUpdateSubsCache(latestSubs.distinctBy { it.channelId }, latestFeed)
             loading = false
             refreshing = false
         }
@@ -156,7 +162,7 @@ fun SubscriptionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(end = 8.dp)
                 ) {
-                    items(subs, key = { it.channelId }) { sub ->
+                    itemsIndexed(subs, key = { idx, s -> "sub_${s.channelId}_$idx" }) { _, sub ->
                         val active = selectedChannelId == sub.channelId
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -373,6 +379,17 @@ fun SubscriptionsScreen(
             ) {
                 items(3) { YouTubeVideoSkeletonCard() }
             }
+            feedError != null && visible.isEmpty() -> Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(feedError!!, color = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = { load(true) }) {
+                    Text(tr("common.retry"))
+                }
+            }
             visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
                     if (subs.isEmpty()) tr("mobile.no_subs_hint") else tr("mobile.no_uploads_hint"),
@@ -395,7 +412,7 @@ fun SubscriptionsScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
                         ) {
-                            items(visible, key = { it.id }) { v ->
+                            itemsIndexed(visible, key = { idx, v -> "sf_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,
@@ -425,7 +442,7 @@ fun SubscriptionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(visible, key = { it.id }) { v ->
+                            gridItemsIndexed(visible, key = { idx, v -> "sg_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,

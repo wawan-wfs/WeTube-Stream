@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -187,9 +188,9 @@ fun SearchScreen(
             error = null
             WeTubeRepository.searchVideosFilteredV2(clean, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask).fold(
                 onSuccess = {
-                    channels = it.channels
-                    playlists = it.playlists
-                    results = it.videos
+                    channels = it.channels.distinctBy { c -> c.id }
+                    playlists = it.playlists.distinctBy { p -> p.id }
+                    results = it.videos.distinctBy { v -> v.id }
                     continuation = it.continuation
                     loading = false
                     WeTubeRepository.getSearchHistory("").onSuccess { h -> searchHistory = h }
@@ -443,7 +444,7 @@ fun SearchScreen(
                             .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
                         contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
                     ) {
-                        items(channels, key = { "ch_${it.id}" }) { ch ->
+                        itemsIndexed(channels, key = { idx, ch -> "ch_${ch.id}_$idx" }) { _, ch ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 shape = RoundedCornerShape(12.dp),
@@ -471,7 +472,7 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        items(playlists, key = { "pl_${it.id}" }) { pl ->
+                        itemsIndexed(playlists, key = { idx, pl -> "pl_${pl.id}_$idx" }) { _, pl ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 shape = RoundedCornerShape(12.dp),
@@ -517,7 +518,7 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        items(visibleResults, key = { it.id }) { v ->
+                        itemsIndexed(visibleResults, key = { idx, v -> "sr_${v.id}_$idx" }) { _, v ->
                             if (isTabletSearch) {
                                 YouTubeHorizontalVideoCard(
                                     video = v,

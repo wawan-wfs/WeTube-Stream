@@ -233,6 +233,15 @@ fun WeTubeApp(
     LaunchedEffect(initialRouteEvent) {
         val route = initialRouteEvent ?: return@LaunchedEffect
         when {
+            route == "watch" -> {
+                if (playerController.activeBundle != null) {
+                    musicGalleryOpen = false
+                    onWatchOpenChange(true)
+                } else if (playerController.activeMusicTrack != null) {
+                    onWatchOpenChange(false)
+                    musicGalleryOpen = true
+                }
+            }
             route == "search" -> {
                 onWatchOpenChange(false)
                 settingsOpen = false
@@ -384,7 +393,8 @@ fun WeTubeApp(
         }
     }
 
-    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+    val cfg = LocalConfiguration.current
+    val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
 
@@ -714,7 +724,9 @@ fun WeTubeApp(
                 if (isTablet) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.navigationBarsPadding()
+                        modifier = Modifier
+                            .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
+                            .navigationBarsPadding()
                     ) {
                         val navItems = buildList {
                             add(Triple(0, Icons.Default.Home to Icons.Outlined.Home, tr("nav.home")))
@@ -738,7 +750,7 @@ fun WeTubeApp(
                                     )
                                 },
                                 label = {
-                                    Text(lbl, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(lbl, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -878,7 +890,7 @@ fun WeTubeApp(
             onOpenMusicGallery = { musicGalleryOpen = true },
             onOpenRemote = { showRemoteControlSheet = true },
             modifier = Modifier
-                .align(if (isTablet) Alignment.BottomEnd else Alignment.BottomCenter)
+                .align(Alignment.BottomEnd)
         )
     }
     val density = LocalDensity.current
@@ -930,13 +942,13 @@ fun WeTubeApp(
     }
 
     val currentPhoneVideo = playerController.activeBundle?.video
-    val currentPhonePosSecs = playerController.positionMs / 1000.0
     val castFromPhone: (VideoItem, Double) -> Unit = { v, secs ->
         remoteController.castVideo(v, secs)
         if (playerController.isPlaying) playerController.pause()
     }
 
     if (showCastConnectSheet) {
+        val currentPhonePosSecs = playerController.positionMs / 1000.0
         CastConnectSheet(
             remoteController = remoteController,
             currentPhoneVideo = currentPhoneVideo,
@@ -949,6 +961,7 @@ fun WeTubeApp(
     }
 
     if (showRemoteControlSheet) {
+        val currentPhonePosSecs = playerController.positionMs / 1000.0
         DesktopRemoteControlSheet(
             remoteController = remoteController,
             currentPhoneVideo = currentPhoneVideo,
@@ -1366,9 +1379,9 @@ private fun PersistentMiniPlayerOverlay(
                 (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
             val pipScope = rememberCoroutineScope()
-            val pipX = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
-            val pipY = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
-            var tuckedSide by remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { mutableIntStateOf(0) }
+            val pipX = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
+            val pipY = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
+            var tuckedSide by remember(cfg.screenWidthDp, cfg.screenHeightDp) { mutableIntStateOf(0) }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = RoundedCornerShape(if (isTablet) 16.dp else 14.dp),
