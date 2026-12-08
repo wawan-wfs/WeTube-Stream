@@ -173,7 +173,8 @@ fun WeTubeApp(
     onSwitchLanguage: (String) -> Unit,
     initialRouteEvent: String? = null,
     onConsumeRouteEvent: () -> Unit = {},
-    onShortsActiveChange: (Boolean) -> Unit = {}
+    onShortsActiveChange: (Boolean) -> Unit = {},
+    onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -411,7 +412,8 @@ fun WeTubeApp(
             } else null,
             onQueueOnDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.queueAdd(v) }
-            } else null
+            } else null,
+            onPlayerBoundsChanged = onPlayerBoundsChanged
         )
     } else if (musicGalleryOpen) {
         MusicGalleryScreen(

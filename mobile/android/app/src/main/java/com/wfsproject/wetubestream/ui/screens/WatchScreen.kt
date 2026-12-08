@@ -138,6 +138,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -236,7 +238,8 @@ fun WatchScreen(
     isCastConnected: Boolean = false,
     onOpenCast: (() -> Unit)? = null,
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -444,7 +447,23 @@ fun WatchScreen(
     val isTabletWatch = !isFullscreen && !isInPip && (cfg.screenWidthDp >= 840 || foldState.posture == DevicePosture.Book)
 
     val playerBox: @Composable (Modifier) -> Unit = { frameWrapper ->
-        Box(modifier = frameWrapper) {
+        Box(
+            modifier = frameWrapper.onGloballyPositioned { coords ->
+                if (!isInPip) {
+                    val b = coords.boundsInWindow()
+                    if (b.width > 0f && b.height > 0f) {
+                        onPlayerBoundsChanged(
+                            android.graphics.Rect(
+                                b.left.toInt(),
+                                b.top.toInt(),
+                                b.right.toInt(),
+                                b.bottom.toInt()
+                            )
+                        )
+                    }
+                }
+            }
+        ) {
                 if (controller.playerReady) {
                     val resizeModeTarget = if (controller.zoomToFill && isFullscreen) {
                         AspectRatioFrameLayout.RESIZE_MODE_ZOOM

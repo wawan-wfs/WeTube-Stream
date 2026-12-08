@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private var coreReadyState by mutableStateOf(false)
     private var pendingDeepLinkVideoId: String? = null
     private var routeEventState by mutableStateOf<String?>(null)
+    private var playerSourceRect: android.graphics.Rect? = null
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -312,7 +313,13 @@ class MainActivity : ComponentActivity() {
                         },
                         onShortsActiveChange = { shortsActiveState = it },
                         initialRouteEvent = routeEventState,
-                        onConsumeRouteEvent = { routeEventState = null }
+                        onConsumeRouteEvent = { routeEventState = null },
+                        onPlayerBoundsChanged = { rect ->
+                            if (playerSourceRect != rect) {
+                                playerSourceRect = rect
+                                updatePipParams()
+                            }
+                        }
                     )
                     LaunchedEffect(watchOpenState, playerController.isPlaying, playerController.isPortraitVideo) {
                         updatePipParams()
@@ -444,6 +451,9 @@ class MainActivity : ComponentActivity() {
     private fun buildPipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
+        playerSourceRect?.takeIf { !it.isEmpty }?.let { rect ->
+            builder.setSourceRectHint(rect)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
         }
