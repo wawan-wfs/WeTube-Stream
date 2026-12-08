@@ -77,7 +77,8 @@ fun PlaylistScreen(
     onShareVideo: (VideoItem) -> Unit,
     onBlockChannel: (channelId: String, channelName: String) -> Unit,
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var payload by remember(playlistId) { mutableStateOf<OnlinePlaylistPayload?>(null) }
@@ -333,6 +334,7 @@ fun PlaylistScreen(
                                 video = v,
                                 tr = tr,
                                 isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                hideViewCounts = hideViewCounts,
                                 onClick = {
                                     onPlayQueue(pl.videos, idx, false)
                                 },

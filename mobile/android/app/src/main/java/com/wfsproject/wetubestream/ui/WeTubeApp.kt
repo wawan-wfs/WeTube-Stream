@@ -280,6 +280,12 @@ fun WeTubeApp(
         onConsumeRouteEvent()
     }
 
+    LaunchedEffect(settings.hideShorts) {
+        if (settings.hideShorts && navIndex == 1) {
+            navIndex = 0
+        }
+    }
+
     // Hoisted tab caches so switching tabs is instant with zero re-fetch
     var homeSelectedTab by remember { mutableIntStateOf(0) }
     val homeVideosByTab = remember { mutableStateMapOf<Int, List<VideoItem>>() }
@@ -442,7 +448,8 @@ fun WeTubeApp(
             } else null,
             onQueueOnDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.queueAdd(v) }
-            } else null
+            } else null,
+            hideViewCounts = settings.hideViewCounts
         )
     } else if (activeChannelId != null) {
         ChannelScreen(
@@ -464,7 +471,9 @@ fun WeTubeApp(
             } else null,
             onQueueOnDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.queueAdd(v) }
-            } else null
+            } else null,
+            hideViewCounts = settings.hideViewCounts,
+            hideShorts = settings.hideShorts
         )
     } else if (searchOpen) {
         SearchScreen(
@@ -485,7 +494,9 @@ fun WeTubeApp(
             } else null,
             onQueueOnDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.queueAdd(v) }
-            } else null
+            } else null,
+            hideViewCounts = settings.hideViewCounts,
+            hideShorts = settings.hideShorts
         )
     } else if (settingsOpen) {
         SettingsScreen(
@@ -513,10 +524,10 @@ fun WeTubeApp(
                                 .fillMaxWidth()
                                 .statusBarsPadding()
                                 .height(54.dp)
-                                .padding(start = 14.dp, end = 4.dp),
+                                .padding(start = 12.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            YouTubeBrandLogo(accentHex = settings.accent)
+                            YouTubeBrandLogo(accentHex = settings.accent, compact = !isTablet)
                             if (isTablet) {
                                 Spacer(Modifier.width(16.dp))
                                 Box(
@@ -584,11 +595,12 @@ fun WeTubeApp(
                                     }
                                 }
                             }
+                            val topIconMod = if (isTablet) Modifier else Modifier.size(40.dp)
                             IconButton(
                                 onClick = {
                                     if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
                                 },
-                                modifier = Modifier.testTag("top_cast_btn")
+                                modifier = topIconMod.testTag("top_cast_btn")
                             ) {
                                 Icon(
                                     if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
@@ -599,13 +611,16 @@ fun WeTubeApp(
                             if (!isTablet) {
                                 IconButton(
                                     onClick = { searchOpen = true },
-                                    modifier = Modifier.testTag("top_search_btn")
+                                    modifier = Modifier.size(40.dp).testTag("top_search_btn")
                                 ) {
                                     Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                                 }
                             }
                             Box {
-                                IconButton(onClick = { langMenuOpen = true }) {
+                                IconButton(
+                                    onClick = { langMenuOpen = true },
+                                    modifier = topIconMod
+                                ) {
                                     Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
                                 }
                                 DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
@@ -624,7 +639,7 @@ fun WeTubeApp(
                             }
                             IconButton(
                                 onClick = { settingsOpen = true },
-                                modifier = Modifier.testTag("top_settings_btn")
+                                modifier = topIconMod.testTag("top_settings_btn")
                             ) {
                                 Icon(Icons.Default.Settings, contentDescription = tr("nav.settings"))
                             }
@@ -656,14 +671,16 @@ fun WeTubeApp(
                                 onClick = { navIndex = 0 },
                                 modifier = Modifier.weight(1f)
                             )
-                            YouTubeNavItem(
-                                selected = navIndex == 1,
-                                selectedIcon = Icons.Default.PlayCircle,
-                                unselectedIcon = Icons.Outlined.PlayCircle,
-                                label = tr("nav.shorts"),
-                                onClick = { navIndex = 1 },
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (!settings.hideShorts) {
+                                YouTubeNavItem(
+                                    selected = navIndex == 1,
+                                    selectedIcon = Icons.Default.PlayCircle,
+                                    unselectedIcon = Icons.Outlined.PlayCircle,
+                                    label = tr("nav.shorts"),
+                                    onClick = { navIndex = 1 },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             YouTubeNavItem(
                                 selected = navIndex == 2,
                                 selectedIcon = Icons.Default.Subscriptions,
@@ -699,13 +716,15 @@ fun WeTubeApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.navigationBarsPadding()
                     ) {
-                        val navItems = listOf(
-                            Triple(0, Icons.Default.Home to Icons.Outlined.Home, tr("nav.home")),
-                            Triple(1, Icons.Default.PlayCircle to Icons.Outlined.PlayCircle, tr("nav.shorts")),
-                            Triple(2, Icons.Default.Subscriptions to Icons.Outlined.Subscriptions, tr("nav.subscriptions")),
-                            Triple(3, Icons.Default.Download to Icons.Outlined.Download, tr("nav.downloads")),
-                            Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")),
-                        )
+                        val navItems = buildList {
+                            add(Triple(0, Icons.Default.Home to Icons.Outlined.Home, tr("nav.home")))
+                            if (!settings.hideShorts) {
+                                add(Triple(1, Icons.Default.PlayCircle to Icons.Outlined.PlayCircle, tr("nav.shorts")))
+                            }
+                            add(Triple(2, Icons.Default.Subscriptions to Icons.Outlined.Subscriptions, tr("nav.subscriptions")))
+                            add(Triple(3, Icons.Default.Download to Icons.Outlined.Download, tr("nav.downloads")))
+                            add(Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")))
+                        }
                         Spacer(Modifier.height(8.dp))
                         navItems.forEach { (idx, icons, lbl) ->
                             val sel = navIndex == idx
@@ -797,7 +816,9 @@ fun WeTubeApp(
                         } else null,
                         onQueueOnDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.queueAdd(v) }
-                        } else null
+                        } else null,
+                        hideViewCounts = settings.hideViewCounts,
+                        hideShorts = settings.hideShorts
                     )
                     3 -> DownloadsScreen(
                         downloadManager = downloadManager,
@@ -834,7 +855,8 @@ fun WeTubeApp(
                         } else null,
                         onQueueOnDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.queueAdd(v) }
-                        } else null
+                        } else null,
+                        hideViewCounts = settings.hideViewCounts
                     )
                 }
                 }

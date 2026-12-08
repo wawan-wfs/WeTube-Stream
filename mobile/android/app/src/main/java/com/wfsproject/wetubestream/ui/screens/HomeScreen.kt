@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -138,7 +140,7 @@ fun HomeScreen(
             LazyRow(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(end = 8.dp)
+                contentPadding = PaddingValues(end = 10.dp)
             ) {
                 items(categories, key = { it.index }) { cat ->
                     YouTubeCategoryChip(
@@ -148,9 +150,16 @@ fun HomeScreen(
                     )
                 }
             }
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            )
             IconButton(
                 onClick = { load(selectedTab, forceRefresh = true) },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(40.dp)
             ) {
                 Icon(
                     Icons.Default.Refresh,

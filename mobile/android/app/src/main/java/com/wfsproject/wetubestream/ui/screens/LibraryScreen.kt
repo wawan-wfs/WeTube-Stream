@@ -113,7 +113,8 @@ fun LibraryScreen(
     onAddToQueue: (VideoItem) -> Unit = {},
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var history by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
@@ -256,6 +257,7 @@ fun LibraryScreen(
                             video = v,
                             tr = tr,
                             isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                            hideViewCounts = hideViewCounts,
                             onClick = { onPlayQueue(playlistVideos, idx.coerceAtLeast(0), false) },
                             onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                 { onOpenChannel(cid) }
@@ -411,6 +413,7 @@ fun LibraryScreen(
                                 tr = tr,
                                 isDownloaded = downloadManager.findCompletedForVideo(entry.video.id) != null,
                                 progressFraction = frac,
+                                hideViewCounts = hideViewCounts,
                                 onClick = { onPlayVideo(entry.video) },
                                 onChannelClick = entry.video.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                     { onOpenChannel(cid) }

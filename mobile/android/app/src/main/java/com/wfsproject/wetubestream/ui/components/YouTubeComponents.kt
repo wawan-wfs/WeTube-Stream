@@ -310,20 +310,21 @@ fun WeTubeLogoMark(
 @Composable
 fun YouTubeBrandLogo(
     modifier: Modifier = Modifier,
-    accentHex: Long = BRAND_ACCENT.toLong()
+    accentHex: Long = BRAND_ACCENT.toLong(),
+    compact: Boolean = false
 ) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        WeTubeLogoMark(accentHex = accentHex, size = 32.dp)
-        Spacer(Modifier.width(8.dp))
+        WeTubeLogoMark(accentHex = accentHex, size = if (compact) 28.dp else 32.dp)
+        Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "WeTube",
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp,
+                    fontSize = if (compact) 16.sp else 17.sp,
                     lineHeight = 18.sp,
                     letterSpacing = (-0.3).sp,
                     color = MaterialTheme.colorScheme.onBackground
@@ -332,18 +333,20 @@ fun YouTubeBrandLogo(
                 Text(
                     text = "Stream",
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 17.sp,
+                    fontSize = if (compact) 15.sp else 17.sp,
                     lineHeight = 18.sp,
                     letterSpacing = (-0.3).sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(
-                text = "by WFS Project",
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (!compact) {
+                Text(
+                    text = "by WFS Project",
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -444,8 +447,8 @@ fun YouTubeShortsShelf(
     shorts: List<VideoItem>,
     tr: (String) -> String,
     onPlayShort: (VideoItem) -> Unit,
-    hideViewCounts: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideViewCounts: Boolean = false
 ) {
     if (shorts.isEmpty()) return
     val shortsLabel = tr("nav.shorts").takeUnless { it == "nav.shorts" } ?: "Shorts"

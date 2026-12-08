@@ -139,7 +139,9 @@ fun SearchScreen(
     onAddToQueue: (VideoItem) -> Unit = {},
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false,
+    hideShorts: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -422,11 +424,15 @@ fun SearchScreen(
                         }
                     }
                 }
-            } else if (channels.isEmpty() && playlists.isEmpty() && results.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             } else {
+                val visibleResults = remember(results, hideShorts) {
+                    if (hideShorts) results.filterNot { it.isShort } else results
+                }
+                if (channels.isEmpty() && playlists.isEmpty() && visibleResults.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter
@@ -511,13 +517,14 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        items(results, key = { it.id }) { v ->
+                        items(visibleResults, key = { it.id }) { v ->
                             if (isTabletSearch) {
                                 YouTubeHorizontalVideoCard(
                                     video = v,
                                     tr = tr,
                                     thumbWidth = 252.dp,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    hideViewCounts = hideViewCounts,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
@@ -536,6 +543,7 @@ fun SearchScreen(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    hideViewCounts = hideViewCounts,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
@@ -568,6 +576,7 @@ fun SearchScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

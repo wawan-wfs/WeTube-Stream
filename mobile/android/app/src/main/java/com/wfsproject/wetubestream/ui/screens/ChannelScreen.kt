@@ -85,7 +85,9 @@ fun ChannelScreen(
     onAddToQueue: (VideoItem) -> Unit = {},
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false,
+    hideShorts: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var payload by remember(channelId) { mutableStateOf<ChannelPayload?>(null) }
@@ -263,6 +265,9 @@ fun ChannelScreen(
                 }
                 else -> {
                     val cp = payload!!
+                    val visibleVideos = remember(videos, hideShorts) {
+                        if (hideShorts) videos.filterNot { it.isShort } else videos
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                         contentPadding = PaddingValues(bottom = 104.dp)
@@ -349,16 +354,22 @@ fun ChannelScreen(
                                     )
                                 }
                             }
-                            if (cp.tabs.isNotEmpty() && !inSearchResults) {
+                            val visibleTabs = remember(cp.tabs, hideShorts) {
+                                cp.tabs.withIndex().filter { (_, tab) ->
+                                    !hideShorts || !tab.title.equals("Shorts", ignoreCase = true)
+                                }
+                            }
+                            if (visibleTabs.isNotEmpty() && !inSearchResults) {
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
-                                    itemsIndexed(cp.tabs) { idx, tab ->
+                                    items(visibleTabs.size, key = { i -> "tab_${visibleTabs[i].index}" }) { i ->
+                                        val (origIdx, tab) = visibleTabs[i]
                                         YouTubeCategoryChip(
                                             label = tab.title,
-                                            selected = idx == selectedTabIdx,
-                                            onClick = { loadTab(idx, tab.params) }
+                                            selected = origIdx == selectedTabIdx,
+                                            onClick = { loadTab(origIdx, tab.params) }
                                         )
                                     }
                                 }
@@ -371,7 +382,7 @@ fun ChannelScreen(
                                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                 }
                             }
-                        } else if (tabError != null && playlists.isEmpty() && videos.isEmpty()) {
+                        } else if (tabError != null && playlists.isEmpty() && visibleVideos.isEmpty()) {
                             item {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -387,7 +398,7 @@ fun ChannelScreen(
                                     }
                                 }
                             }
-                        } else if (playlists.isEmpty() && videos.isEmpty()) {
+                        } else if (playlists.isEmpty() && visibleVideos.isEmpty()) {
                             item {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().padding(32.dp),
@@ -443,11 +454,12 @@ fun ChannelScreen(
                                     }
                                 }
                             }
-                            itemsIndexed(videos, key = { idx, v -> "ch_${v.id}_$idx" }) { _, v ->
+                            itemsIndexed(visibleVideos, key = { idx, v -> "ch_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    hideViewCounts = hideViewCounts,
                                     onClick = { onPlayVideo(v) },
                                     onDownloadClick = { onDownloadVideo(v) },
                                     onSavePlaylistClick = { onSavePlaylistVideo(v) },

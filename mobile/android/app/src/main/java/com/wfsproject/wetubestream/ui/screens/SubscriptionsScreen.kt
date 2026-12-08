@@ -86,7 +86,9 @@ fun SubscriptionsScreen(
     onAddToQueue: (VideoItem) -> Unit = {},
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false,
+    hideShorts: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var selectedChannelId by remember { mutableStateOf<String?>(null) }
@@ -96,6 +98,7 @@ fun SubscriptionsScreen(
     var feedQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var watchedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var historyProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var profiles by remember { mutableStateOf<List<ProfileDto>>(emptyList()) }
     var selectedProfileId by remember { mutableStateOf<Long?>(null) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
@@ -112,6 +115,11 @@ fun SubscriptionsScreen(
             WeTubeRepository.getProfiles().onSuccess { profiles = it }
             WeTubeRepository.getHistory("", 250).onSuccess { entries ->
                 watchedIds = entries.map { it.video.id }.toHashSet()
+                historyProgress = entries.mapNotNull { e ->
+                    if (e.duration > 1.0 && e.progress > 0.0) {
+                        e.video.id to (e.progress / e.duration).toFloat().coerceIn(0f, 1f)
+                    } else null
+                }.toMap()
             }
         }
     }
@@ -132,6 +140,9 @@ fun SubscriptionsScreen(
     LaunchedEffect(Unit) {
         if (!loadedOnce) load(false)
         loadProfilesAndHistory()
+    }
+    LaunchedEffect(hideShorts) {
+        if (hideShorts && typeFilter == 2) typeFilter = 0
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -211,6 +222,14 @@ fun SubscriptionsScreen(
             }
         }
 
+        val filters = remember(hideShorts, tr) {
+            buildList {
+                add(0 to tr("subs.all"))
+                add(1 to tr("mobile.videos"))
+                if (!hideShorts) add(2 to tr("nav.shorts"))
+                add(3 to tr("mobile.live"))
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -219,7 +238,6 @@ fun SubscriptionsScreen(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val filters = listOf(0 to tr("subs.all"), 1 to tr("mobile.videos"), 2 to tr("nav.shorts"), 3 to tr("mobile.live"))
                 items(filters, key = { "t_${it.first}" }) { (idx, label) ->
                     YouTubeCategoryChip(
                         label = label,
@@ -321,11 +339,12 @@ fun SubscriptionsScreen(
             profiles.firstOrNull { it.id == selectedProfileId }?.channels?.toHashSet()
         }
 
-        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels) {
+        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels, hideShorts) {
             val q = feedQuery.trim()
             feed.filter { v ->
                 val chMatch = selectedChannelId == null || v.channelId == selectedChannelId
                 val grpMatch = selectedGroupChannels == null || (v.channelId != null && selectedGroupChannels.contains(v.channelId))
+                val shortsMatch = !hideShorts || !v.isShort
                 val typeMatch = when (typeFilter) {
                     1 -> !v.isShort && !v.isLive
                     2 -> v.isShort
@@ -343,7 +362,7 @@ fun SubscriptionsScreen(
                 val qMatch = q.isEmpty() ||
                     v.title.contains(q, ignoreCase = true) ||
                     v.channelName.contains(q, ignoreCase = true)
-                chMatch && grpMatch && typeMatch && watchMatch && durMatch && qMatch
+                chMatch && grpMatch && shortsMatch && typeMatch && watchMatch && durMatch && qMatch
             }
         }
 
@@ -381,6 +400,8 @@ fun SubscriptionsScreen(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    progressFraction = historyProgress[v.id],
+                                    hideViewCounts = hideViewCounts,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
@@ -409,7 +430,9 @@ fun SubscriptionsScreen(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    progressFraction = historyProgress[v.id],
                                     roundedCorners = true,
+                                    hideViewCounts = hideViewCounts,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
