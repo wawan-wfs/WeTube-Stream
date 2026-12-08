@@ -2192,7 +2192,7 @@ impl Render for WatchPage {
         let player_h = if ui.theater {
             (vp.width * (9. / 16.)).min((vp.height - px(64. + 120. * scale)).max(px(180.)))
         } else if ui.zen {
-            (primary_w * (9. / 16.)).min((vp.height - px(64. + 100. * scale)).max(px(180.)))
+            (primary_w * (9. / 16.)).min((vp.height - px(36. * scale)).max(px(180.)))
         } else {
             (primary_w * (9. / 16.)).min((vp.height - px(64. + 100. * scale)).max(px(180.)))
         };

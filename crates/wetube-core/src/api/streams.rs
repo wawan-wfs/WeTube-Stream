@@ -720,7 +720,7 @@ pub fn parse_storyboard(spec: &str) -> Option<Storyboard> {
     let base = parts.next()?;
     let levels: Vec<&str> = parts.collect();
     // pick the highest-resolution level (last)
-    let (li, lvl) = levels.iter().enumerate().last()?;
+    let (li, lvl) = levels.iter().enumerate().next_back()?;
     let f: Vec<&str> = lvl.split('#').collect();
     if f.len() < 8 {
         return None;

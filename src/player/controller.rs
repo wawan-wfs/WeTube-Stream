@@ -1727,9 +1727,7 @@ impl Player {
 
     pub fn set_caption(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
         self.caption = idx;
-        if idx.is_none() {
-            self.secondary_caption = None;
-        } else if self.secondary_caption == idx {
+        if idx.is_none() || self.secondary_caption == idx {
             self.secondary_caption = None;
         }
         self.apply_caption();

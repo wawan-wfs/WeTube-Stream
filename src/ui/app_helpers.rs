@@ -113,7 +113,7 @@ pub(crate) fn strip_download_section(notes: &str) -> String {
 
 /// Keeps the mini player (right, bottom, width) inside a vw x vh window while clearing the topbar.
 pub(crate) fn clamp_mini((right, bottom, w): (f32, f32, f32), vw: f32, vh: f32) -> (f32, f32, f32) {
-    let max_h_fit_w = (((vh - 80.0 - 52.0) * 16.0 / 9.0).max(160.0)).min(MINI_MAX_W);
+    let max_h_fit_w = ((vh - 80.0 - 52.0) * 16.0 / 9.0).clamp(160.0, MINI_MAX_W);
     let w = w.clamp(MINI_MIN_W, MINI_MAX_W).min((vw - 16.0).max(MINI_MIN_W)).min(max_h_fit_w.max(MINI_MIN_W));
     // video plus the title strip
     let h = w * 9.0 / 16.0 + 52.0;

@@ -8,7 +8,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
@@ -477,28 +477,47 @@ fn clear_pin_failures(ip: IpAddr) {
     pin_failures().lock().remove(&ip);
 }
 
-fn is_authorized(headers: &HashMap<String, String>, require_pin: bool, active_pin: &str, tokens: &HashSet<String>) -> bool {
-    if !require_pin {
-        return true;
-    }
-    if let Some(tok) = headers.get("x-wetube-token")
-        && tokens.contains(tok.trim())
-    {
-        return true;
-    }
-    if let Some(pin) = headers.get("x-wetube-pin")
-        && constant_time_eq(pin.trim(), active_pin)
-    {
-        return true;
-    }
-    false
+#[derive(Debug, PartialEq, Eq)]
+enum AuthResult {
+    Allowed,
+    Unauthorized,
+    RateLimited,
 }
 
-fn check_auth(headers: &HashMap<String, String>) -> bool {
+fn authorize_request(
+    headers: &HashMap<String, String>,
+    require_pin: bool,
+    active_pin: &str,
+    tokens: &[String],
+    peer_ip: IpAddr,
+) -> AuthResult {
+    if !require_pin {
+        return AuthResult::Allowed;
+    }
+    if let Some(tok) = headers.get("x-wetube-token") {
+        let trimmed = tok.trim();
+        if tokens.iter().any(|t| constant_time_eq(trimmed, t)) {
+            return AuthResult::Allowed;
+        }
+    }
+    if let Some(pin) = headers.get("x-wetube-pin") {
+        if is_rate_limited(peer_ip) {
+            return AuthResult::RateLimited;
+        }
+        if constant_time_eq(pin.trim(), active_pin) {
+            clear_pin_failures(peer_ip);
+            return AuthResult::Allowed;
+        }
+        record_pin_failure(peer_ip);
+    }
+    AuthResult::Unauthorized
+}
+
+fn check_auth(headers: &HashMap<String, String>, peer_ip: IpAddr) -> AuthResult {
     let s = store::settings_snapshot();
     let active_pin = store::remote_pin();
-    let tokens: HashSet<String> = paired_tokens().lock().iter().cloned().collect();
-    is_authorized(headers, s.remote_require_pin, &active_pin, &tokens)
+    let tokens: Vec<String> = paired_tokens().lock().iter().cloned().collect();
+    authorize_request(headers, s.remote_require_pin, &active_pin, &tokens, peer_ip)
 }
 
 fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
@@ -515,6 +534,9 @@ fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>)
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     let peer_ip = stream.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    if !is_lan_or_local_ip(peer_ip) {
+        return write_json_response(&mut stream, "403 Forbidden", r#"{"ok":false,"error":"Non-LAN remote access denied"}"#);
+    }
 
     let req = match parse_http_request(stream.try_clone()?) {
         Ok(r) => r,
@@ -568,16 +590,28 @@ fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>)
             write_json_response(&mut stream, "200 OK", &resp)
         }
         ("GET", "/api/state") => {
-            if !check_auth(&req.headers) {
-                return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+            match check_auth(&req.headers, peer_ip) {
+                AuthResult::Allowed => {}
+                AuthResult::RateLimited => {
+                    return write_json_response(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#);
+                }
+                AuthResult::Unauthorized => {
+                    return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+                }
             }
             let st = shared_state().read().clone();
             let payload = serde_json::to_string(&st).unwrap_or_else(|_| "{}".into());
             write_json_response(&mut stream, "200 OK", &payload)
         }
         ("POST", "/api/command") => {
-            if !check_auth(&req.headers) {
-                return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+            match check_auth(&req.headers, peer_ip) {
+                AuthResult::Allowed => {}
+                AuthResult::RateLimited => {
+                    return write_json_response(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#);
+                }
+                AuthResult::Unauthorized => {
+                    return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+                }
             }
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 return write_json_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Invalid JSON"}"#);
@@ -732,19 +766,37 @@ mod tests {
 
     #[test]
     fn verify_pin_and_token_authorization_logic() {
-        let mut tokens = HashSet::new();
-        tokens.insert("tok-secret".to_string());
+        let tokens = vec!["tok-secret".to_string()];
+        let test_ip: IpAddr = "192.0.2.99".parse().unwrap();
+        clear_pin_failures(test_ip);
         let empty_headers = HashMap::new();
-        assert!(is_authorized(&empty_headers, false, "123456", &tokens));
-        assert!(!is_authorized(&empty_headers, true, "123456", &tokens));
+        assert_eq!(authorize_request(&empty_headers, false, "123456", &tokens, test_ip), AuthResult::Allowed);
+        assert_eq!(authorize_request(&empty_headers, true, "123456", &tokens, test_ip), AuthResult::Unauthorized);
 
         let mut pin_hdr = HashMap::new();
         pin_hdr.insert("x-wetube-pin".to_string(), "123456".to_string());
-        assert!(is_authorized(&pin_hdr, true, "123456", &tokens));
+        assert_eq!(authorize_request(&pin_hdr, true, "123456", &tokens, test_ip), AuthResult::Allowed);
+
+        let mut bad_pin_hdr = HashMap::new();
+        bad_pin_hdr.insert("x-wetube-pin".to_string(), "000000".to_string());
+        for _ in 0..5 {
+            assert_eq!(authorize_request(&bad_pin_hdr, true, "123456", &tokens, test_ip), AuthResult::Unauthorized);
+        }
+        assert_eq!(authorize_request(&pin_hdr, true, "123456", &tokens, test_ip), AuthResult::RateLimited);
+        clear_pin_failures(test_ip);
 
         let mut tok_hdr = HashMap::new();
         tok_hdr.insert("x-wetube-token".to_string(), "tok-secret".to_string());
-        assert!(is_authorized(&tok_hdr, true, "654321", &tokens));
+        assert_eq!(authorize_request(&tok_hdr, true, "654321", &tokens, test_ip), AuthResult::Allowed);
+    }
+
+    #[test]
+    fn lan_guard_allows_local_and_rejects_public_ips() {
+        assert!(is_lan_or_local_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_lan_or_local_ip("192.168.1.50".parse().unwrap()));
+        assert!(is_lan_or_local_ip("10.0.2.2".parse().unwrap()));
+        assert!(!is_lan_or_local_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_lan_or_local_ip("1.1.1.1".parse().unwrap()));
     }
 
     #[test]
