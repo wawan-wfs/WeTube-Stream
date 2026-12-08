@@ -354,6 +354,7 @@ pub struct Player {
     stall_since: Option<std::time::Instant>,
     stall_task: Option<Task<()>>,
     pub local_file: Option<String>,
+    pub local_lyrics: Vec<(f64, String)>,
     session_watch_secs: f64,
     last_break_tick: Option<std::time::Instant>,
     break_reminded_count: u32,
@@ -485,6 +486,7 @@ impl Player {
             stall_since: None,
             stall_task: None,
             local_file: None,
+            local_lyrics: Vec::new(),
             session_watch_secs: 0.0,
             last_break_tick: None,
             break_reminded_count: 0,
@@ -973,6 +975,7 @@ impl Player {
         };
         self.load_serial += 1;
         self.local_file = None;
+        self.local_lyrics.clear();
         self.fallback_tried = false;
         self.auto_cap = 0;
         self.stall_since = None;
@@ -1327,6 +1330,11 @@ impl Player {
         self.video_pan_y = 0.0;
         self.prefetched_next_id = None;
         self.local_file = Some(path.clone());
+        let lrc_path = std::path::Path::new(&path).with_extension("lrc");
+        self.local_lyrics = std::fs::read_to_string(&lrc_path)
+            .ok()
+            .map(|raw| parse_lrc(&raw))
+            .unwrap_or_default();
         self.video = Some(video.clone());
         self.streams = None;
         self.chapters.clear();
@@ -2077,6 +2085,7 @@ impl Player {
         }
         self.video = None;
         self.local_file = None;
+        self.local_lyrics.clear();
         self.streams = None;
         self.loading = false;
         self.auto_cap = 0;
@@ -2112,6 +2121,54 @@ impl Player {
     pub fn highlight(&self) -> Option<&Segment> {
         self.segments.iter().find(|s| s.action == "poi" || s.category == "poi_highlight")
     }
+}
+
+fn parse_lrc_tag_secs(tag: &str) -> Option<f64> {
+    let (m_str, s_str) = tag.split_once(':')?;
+    let mins: f64 = m_str.trim().parse().ok()?;
+    let secs: f64 = s_str.trim().replace(':', ".").parse().ok()?;
+    if mins.is_finite() && secs.is_finite() && mins >= 0.0 && secs >= 0.0 && secs < 60.0 {
+        Some(mins * 60.0 + secs)
+    } else {
+        None
+    }
+}
+
+/// Parses `.lrc` synced lyric timestamps into ascending `(seconds, line)` pairs.
+pub fn parse_lrc(text: &str) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        let mut stamps = Vec::new();
+        while let Some(after_open) = rest.strip_prefix('[') {
+            let Some(close_idx) = after_open.find(']') else { break };
+            let inner = &after_open[..close_idx];
+            if let Some(ts) = parse_lrc_tag_secs(inner) {
+                stamps.push(ts);
+                rest = after_open[close_idx + 1..].trim_start();
+            } else {
+                rest = "";
+                break;
+            }
+        }
+        let lyric = rest.trim();
+        if !stamps.is_empty() && !lyric.is_empty() {
+            for ts in stamps {
+                out.push((ts, lyric.to_string()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// Returns the active lyric index for `time_secs`, or `None` before the first cue.
+pub fn active_lrc_index(lines: &[(f64, String)], time_secs: f64) -> Option<usize> {
+    if lines.is_empty() || !time_secs.is_finite() {
+        return None;
+    }
+    let idx = lines.partition_point(|(t, _)| *t <= time_secs + 0.05);
+    idx.checked_sub(1)
 }
 
 /// Applies changed settings to the running player.
@@ -2356,5 +2413,20 @@ mod studio_tests {
             super::build_video_filter(true, "crisp"),
             "hflip,lavfi=[unsharp=5:5:0.9:5:5:0.0]"
         );
+    }
+
+    #[test]
+    fn parse_lrc_and_active_index_handle_multi_tags_and_metadata() {
+        let raw = "[ar:Artist]\n[00:12.50][01:05.00]Chorus line\n[00:05]First line\n[00:20:25]Final line";
+        let parsed = super::parse_lrc(raw);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0], (5.0, "First line".to_string()));
+        assert_eq!(parsed[1], (12.5, "Chorus line".to_string()));
+        assert!((parsed[2].0 - 20.25).abs() < 1e-6);
+        assert_eq!(parsed[3], (65.0, "Chorus line".to_string()));
+        assert_eq!(super::active_lrc_index(&parsed, 1.0), None);
+        assert_eq!(super::active_lrc_index(&parsed, 5.0), Some(0));
+        assert_eq!(super::active_lrc_index(&parsed, 15.0), Some(1));
+        assert_eq!(super::active_lrc_index(&parsed, 70.0), Some(3));
     }
 }

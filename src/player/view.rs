@@ -375,6 +375,47 @@ impl Render for PlayerView {
                                         }),
                                 )
                             })
+                            .when_some(
+                                super::controller::active_lrc_index(&pl.local_lyrics, time).map(|idx| {
+                                    (
+                                        pl.local_lyrics[idx].1.clone(),
+                                        pl.local_lyrics.get(idx + 1).map(|(_, l)| l.clone()),
+                                    )
+                                }),
+                                |d, (cur_line, next_line)| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap_1()
+                                            .max_w(px(560.))
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .bg(hsla(0., 0., 1., 0.06))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(white())
+                                                    .text_center()
+                                                    .line_clamp(2)
+                                                    .child(cur_line),
+                                            )
+                                            .when_some(next_line, |d, nxt| {
+                                                d.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(hsla(0., 0., 1., 0.58))
+                                                        .text_center()
+                                                        .truncate()
+                                                        .child(nxt),
+                                                )
+                                            }),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .flex()
