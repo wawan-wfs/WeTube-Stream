@@ -9,10 +9,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -24,6 +26,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,8 +45,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -388,7 +394,8 @@ fun ChannelAvatar(
     name: String,
     avatarUrl: String?,
     size: Dp = 36.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLive: Boolean = false
 ) {
     val fallbackPalette = listOf(
         Color(0xFFD32F2F),
@@ -404,6 +411,13 @@ fun ChannelAvatar(
     Box(
         modifier = modifier
             .size(size)
+            .then(
+                if (isLive) {
+                    Modifier
+                        .border(2.dp, YouTubeColors.LiveRed, CircleShape)
+                        .padding(2.dp)
+                } else Modifier
+            )
             .clip(CircleShape)
             .background(bgColor),
         contentAlignment = Alignment.Center
@@ -421,6 +435,112 @@ fun ChannelAvatar(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+    }
+}
+
+@Composable
+fun YouTubeShortsShelf(
+    shorts: List<VideoItem>,
+    tr: (String) -> String,
+    onPlayShort: (VideoItem) -> Unit,
+    hideViewCounts: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    if (shorts.isEmpty()) return
+    val shortsLabel = tr("nav.shorts").takeUnless { it == "nav.shorts" } ?: "Shorts"
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 22.dp, height = 26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFFFF0033)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = shortsLabel,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(shorts, key = { "short_${it.id}" }) { shortItem ->
+                Box(
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(238.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onPlayShort(shortItem) }
+                ) {
+                    AsyncImage(
+                        model = shortItem.thumbnail,
+                        contentDescription = shortItem.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color(0xD9000000))
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = shortItem.title,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val views = if (!hideViewCounts) shortItem.viewsText?.takeIf { it.isNotBlank() } else null
+                        if (views != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = views,
+                                color = Color(0xFFDCDCDC),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -532,18 +652,39 @@ fun YouTubeVideoCard(
             if (badge != null) {
                 Surface(
                     color = if (video.isLive) YouTubeColors.LiveRed else Color(0xDE0F0F0F),
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(if (video.isLive) 4.dp else 6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
                 ) {
-                    Text(
-                        text = if (video.isLive) "● $badge" else badge,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    if (video.isLive) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sensors,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = badge,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = badge,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
             if (isDownloaded) {
@@ -592,6 +733,7 @@ fun YouTubeVideoCard(
                 name = video.channelName,
                 avatarUrl = video.channelAvatar,
                 size = 38.dp,
+                isLive = video.isLive,
                 modifier = if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
                     Modifier.clickable(onClick = onChannelClick)
                 } else Modifier

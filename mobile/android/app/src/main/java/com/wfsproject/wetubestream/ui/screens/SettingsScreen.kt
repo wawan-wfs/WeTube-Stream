@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,14 +24,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +87,6 @@ import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.WeTubeLogoMark
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.AccentPresets
-import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +95,21 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+private enum class SettingsCategory(
+    val titleKey: String,
+    val icon: ImageVector,
+    val group: Int
+) {
+    General("sec.general", Icons.Default.Tune, 0),
+    Playback("sec.player", Icons.Default.PlayCircle, 1),
+    Captions("mobile.caption_styling", Icons.Default.ClosedCaption, 1),
+    Downloads("sec.downloads", Icons.Default.Download, 1),
+    SponsorBlock("sec.sponsorblock", Icons.Default.Shield, 2),
+    ContentFilters("mobile.content_filters", Icons.Default.FilterAlt, 2),
+    PrivacyData("sec.privacy", Icons.Default.Lock, 2),
+    About("sec.about", Icons.Default.Info, 3)
+}
 
 @kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -95,10 +122,16 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
     onSettingsUpdated: (AppSettings) -> Unit = {},
-    onSwitchLanguage: (String) -> Unit
+    onSwitchLanguage: (String) -> Unit,
+    onOpenCast: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+
+    var selectedTabletCategory by remember { mutableStateOf(SettingsCategory.General) }
+    var selectedPhoneCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+
     var showLangDialog by remember { mutableStateOf(false) }
     var localeOptions by remember { mutableStateOf(LocaleOptionsPayload()) }
     var localePickerMode by remember { mutableStateOf<String?>(null) } // "region" | "content_language"
@@ -110,6 +143,10 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         WeTubeRepository.getLocaleOptions().onSuccess { localeOptions = it }
         WeTubeRepository.getDbStats().onSuccess { dbStats = it }
+    }
+
+    if (!isTablet && selectedPhoneCategory != null) {
+        BackHandler { selectedPhoneCategory = null }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -160,13 +197,658 @@ fun SettingsScreen(
         }
     }
 
+    fun categorySubtitle(cat: SettingsCategory): String = when (cat) {
+        SettingsCategory.General -> {
+            val langName = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
+            "$langName • ${settings.region} • ${settings.theme}"
+        }
+        SettingsCategory.Playback -> {
+            val q = if (settings.defaultQuality == 0) tr("player.quality_auto") else "${settings.defaultQuality}p"
+            "$q • ${settings.defaultSpeed}x"
+        }
+        SettingsCategory.Captions -> {
+            val state = if (settings.captionsEnabled) settings.captionsLang.uppercase() else tr("common.off")
+            "$state • ${settings.captionSize}%"
+        }
+        SettingsCategory.Downloads -> DownloadManager.formatBytes(downloadManager.totalStorageBytes())
+        SettingsCategory.SponsorBlock -> if (settings.sponsorblock) "SponsorBlock ON" else "SponsorBlock OFF"
+        SettingsCategory.ContentFilters -> {
+            val blocked = settings.blockedKeywords.size + settings.blockedChannels.size
+            if (blocked > 0) "$blocked blocked" else tr("mobile.distraction_free")
+        }
+        SettingsCategory.PrivacyData -> "${if (settings.incognito) tr("privacy.incognito") else tr("mobile.save_history")} • ${dbStats.dbSizeLabel}"
+        SettingsCategory.About -> "v${settings.version} (${appUpdater.devicePrimaryAbi})"
+    }
+
+    @Composable
+    fun renderCategoryContent(cat: SettingsCategory, modifier: Modifier = Modifier) {
+        LazyColumn(
+            modifier = modifier.fillMaxHeight(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (cat) {
+                SettingsCategory.General -> {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { showLangDialog = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(tr("set.ui_lang"), fontWeight = FontWeight.SemiBold)
+                                    Text(tr("set.ui_lang_desc"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                OutlinedButton(onClick = { showLangDialog = true }) {
+                                    val name = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
+                                    Text(name)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    localeSearch = ""
+                                    localePickerMode = "region"
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("${tr("set.region")}: ${settings.region}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    localeSearch = ""
+                                    localePickerMode = "content_language"
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("${tr("set.content_lang")}: ${settings.contentLanguage}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    item {
+                        Column {
+                            Text(tr("set.theme"), fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("dark" to tr("theme.dark"), "light" to tr("theme.light"), "system" to tr("theme.system")).forEach { (key, label) ->
+                                    YouTubeCategoryChip(
+                                        label = label,
+                                        selected = settings.theme == key,
+                                        onClick = { onPatchSettings { put("theme", key) } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        ToggleSettingRow(tr("theme.oled"), settings.oledBlack) { v ->
+                            onPatchSettings { put("oled_black", v) }
+                        }
+                        ToggleSettingRow(tr("theme.high_contrast"), settings.highContrast) { v ->
+                            onPatchSettings { put("high_contrast", v) }
+                        }
+                    }
+                    item {
+                        Column {
+                            Text(tr("set.accent"), fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AccentPresets.forEach { (hex, _) ->
+                                    val active = settings.accent == hex
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(Color((0xFF000000L or hex).toInt()))
+                                            .then(
+                                                if (active) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                                                else Modifier
+                                            )
+                                            .clickable { onPatchSettings { put("accent", hex) } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.Playback -> {
+                    item {
+                        Text(tr("player.quality"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to tr("player.quality_auto"),
+                                2160 to "4K",
+                                1440 to "1440p",
+                                1080 to "1080p",
+                                720 to "720p",
+                                480 to "480p",
+                                360 to "360p",
+                                240 to "240p",
+                                144 to "144p"
+                            ).forEach { (q, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = settings.defaultQuality == q,
+                                    onClick = { onPatchSettings { put("default_quality", q) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ToggleSettingRow(tr("mobile.bg_play"), settings.backgroundPlay) { v ->
+                            onPatchSettings { put("background_play", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.resume_playback"), settings.resumePlayback) { v ->
+                            onPatchSettings { put("resume_playback", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.ambient_mode"), settings.ambientMode) { v ->
+                            onPatchSettings { put("ambient_mode", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.remember_channel_speed"), settings.rememberSpeedPerChannel) { v ->
+                            onPatchSettings { put("remember_speed_per_channel", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.jump_ahead"), settings.jumpAhead) { v ->
+                            onPatchSettings { put("jump_ahead", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.show_storyboard"), settings.showStoryboard) { v ->
+                            onPatchSettings { put("show_storyboard", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.heatmap"), settings.showHeatmap) { v ->
+                            onPatchSettings { put("show_heatmap", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.auto_advance"), settings.shortsAutoadvance) { v ->
+                            onPatchSettings { put("shorts_autoadvance", v) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.default_speed"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0).forEach { spd ->
+                                YouTubeCategoryChip(
+                                    label = "${spd}x",
+                                    selected = kotlin.math.abs(settings.defaultSpeed - spd) < 0.05,
+                                    onClick = { onPatchSettings { put("default_speed", spd) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.seek_step"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(5.0 to "5s", 10.0 to "10s", 15.0 to "15s", 30.0 to "30s").forEach { (sec, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = kotlin.math.abs(settings.seekStep - sec) < 0.5,
+                                    onClick = { onPatchSettings { put("seek_step", sec) } }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.Captions -> {
+                    item {
+                        ToggleSettingRow(tr("player.captions"), settings.captionsEnabled) { v ->
+                            onPatchSettings { put("captions_enabled", v) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("${tr("mobile.caption_size")}: ${settings.captionSize}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(75, 100, 125, 150, 200).forEach { sz ->
+                                YouTubeCategoryChip(
+                                    label = "${sz}%",
+                                    selected = settings.captionSize == sz,
+                                    onClick = { onPatchSettings { put("caption_size", sz) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("sans" to "Sans", "serif" to "Serif", "mono" to "Mono").forEach { (key, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = settings.captionFont == key,
+                                    onClick = { onPatchSettings { put("caption_font", key) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0xFFFFFFL, 0xFFE066L, 0x80F0FFL, 0xA6FF96L).forEach { col ->
+                                val selected = settings.captionColor == col
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color((0xFF000000L or col).toInt()))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        )
+                                        .clickable { onPatchSettings { put("caption_color", col) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("${tr("mobile.caption_bg_opacity")}: ${settings.captionBgOpacity}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0, 50, 75, 100).forEach { op ->
+                                YouTubeCategoryChip(
+                                    label = "${op}%",
+                                    selected = settings.captionBgOpacity == op,
+                                    onClick = { onPatchSettings { put("caption_bg_opacity", op) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "outline-shadow" to "Outline + Shadow",
+                                "outline" to "Outline",
+                                "shadow" to "Shadow",
+                                "none" to "Plain"
+                            ).forEach { (edge, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = settings.captionEdge == edge,
+                                    onClick = { onPatchSettings { put("caption_edge", edge) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("en" to "EN", "id" to "ID", "ja" to "JA", "ko" to "KO", "zh" to "ZH", "es" to "ES").forEach { (langCode, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = settings.captionsLang.equals(langCode, ignoreCase = true),
+                                    onClick = { onPatchSettings { put("captions_lang", langCode) } }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.Downloads -> {
+                    item {
+                        Text(
+                            "${tr("nav.downloads")}: ${DownloadManager.formatBytes(downloadManager.totalStorageBytes())}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        ToggleSettingRow(tr("mobile.wifi_only_downloads"), downloadManager.wifiOnlyDownloads) { v ->
+                            downloadManager.updateWifiOnly(v)
+                        }
+                        ToggleSettingRow(tr("mobile.smart_downloads"), downloadManager.smartDownloadsEnabled) { v ->
+                            downloadManager.updateSmartDownloads(v)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            tr("mobile.smart_downloads_limit"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(512 to "512 MB", 1024 to "1 GB", 2048 to "2 GB", 4096 to "4 GB").forEach { (mb, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = downloadManager.smartDownloadsLimitMb == mb,
+                                    onClick = { downloadManager.updateSmartDownloadsLimitMb(mb) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val subVideos = WeTubeRepository.getSubscriptionsFeed(false).getOrDefault(emptyList())
+                                val candidates = if (subVideos.isNotEmpty()) {
+                                    subVideos
+                                } else {
+                                    WeTubeRepository.getHomeFeed(0).getOrNull()?.videos.orEmpty()
+                                }
+                                if (!downloadManager.smartDownloadsEnabled) {
+                                    downloadManager.updateSmartDownloads(true)
+                                }
+                                val queued = downloadManager.runSmartDownloads(candidates, 720)
+                                statusMessage = if (downloadManager.wifiOnlyDownloads && !downloadManager.isOnWifi()) {
+                                    "Connect to Wi-Fi to run Smart Downloads"
+                                } else {
+                                    "Smart Downloads queued $queued video(s)"
+                                }
+                            }
+                        }) {
+                            Text(tr("mobile.run_smart_downloads"))
+                        }
+                        statusMessage?.let { msg ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                SettingsCategory.SponsorBlock -> {
+                    item {
+                        ToggleSettingRow(tr("mobile.sb_autoskip"), settings.sponsorblock) { v ->
+                            onPatchSettings { put("sponsorblock", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.dearrow_titles"), settings.dearrowTitles) { v ->
+                            onPatchSettings { put("dearrow_titles", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.dearrow_thumbnails"), settings.dearrowThumbnails) { v ->
+                            onPatchSettings { put("dearrow_thumbnails", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.ryd_toggle"), settings.ryd) { v ->
+                            onPatchSettings { put("ryd", v) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "sponsor" to "Sponsor",
+                                "selfpromo" to "Self Promo",
+                                "interaction" to "Interaction",
+                                "intro" to "Intro",
+                                "outro" to "Outro",
+                                "music_offtopic" to "Off-Topic",
+                                "poi_highlight" to "Highlight"
+                            ).forEach { (catKey, label) ->
+                                val curAction = settings.sbActions[catKey] ?: "show"
+                                val nextAction = when (curAction) {
+                                    "skip" -> "show"
+                                    "show" -> "off"
+                                    else -> "skip"
+                                }
+                                YouTubeCategoryChip(
+                                    label = "$label: ${curAction.uppercase()}",
+                                    selected = curAction == "skip",
+                                    onClick = {
+                                        val updated = settings.sbActions.toMutableMap().apply { put(catKey, nextAction) }
+                                        onPatchSettings {
+                                            put("sb_actions", buildJsonObject {
+                                                updated.forEach { (k, v) -> put(k, v) }
+                                            })
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.ContentFilters -> {
+                    item {
+                        ToggleSettingRow(tr("mobile.hide_shorts"), settings.hideShorts) { v ->
+                            onPatchSettings { put("hide_shorts", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_live"), settings.hideLive) { v ->
+                            onPatchSettings { put("hide_live", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_watched_feed"), settings.hideWatchedInFeed) { v ->
+                            onPatchSettings { put("hide_watched_in_feed", v) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(tr("mobile.distraction_free"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        ToggleSettingRow(tr("mobile.hide_related"), settings.hideRelated) { v ->
+                            onPatchSettings { put("hide_related", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_comments"), settings.hideComments) { v ->
+                            onPatchSettings { put("hide_comments", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_view_counts"), settings.hideViewCounts) { v ->
+                            onPatchSettings { put("hide_view_counts", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_description"), settings.hideDescription) { v ->
+                            onPatchSettings { put("hide_description", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_chapters"), settings.hideChapters) { v ->
+                            onPatchSettings { put("hide_chapters", v) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(tr("mobile.blocked_keywords"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = keywordDraft,
+                                onValueChange = { keywordDraft = it },
+                                placeholder = { Text(tr("mobile.blocked_keywords")) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = {
+                                val kw = keywordDraft.trim()
+                                keywordDraft = ""
+                                if (kw.isNotEmpty() && settings.blockedKeywords.none { it.equals(kw, ignoreCase = true) }) {
+                                    val nextList = settings.blockedKeywords + kw
+                                    onPatchSettings {
+                                        put("blocked_keywords", buildJsonArray { nextList.forEach { add(it) } })
+                                    }
+                                }
+                            }) {
+                                Text(tr("watch.add"))
+                            }
+                        }
+                        if (settings.blockedKeywords.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                settings.blockedKeywords.forEach { kw ->
+                                    InputChip(
+                                        selected = false,
+                                        onClick = {
+                                            val nextList = settings.blockedKeywords.filterNot { it == kw }
+                                            onPatchSettings {
+                                                put("blocked_keywords", buildJsonArray { nextList.forEach { add(it) } })
+                                            }
+                                        },
+                                        label = { Text(kw) },
+                                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp)) }
+                                    )
+                                }
+                            }
+                        }
+                        if (settings.blockedChannels.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(tr("mobile.blocked_channels"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            settings.blockedChannels.forEach { ch ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(ch.name, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            WeTubeRepository.unblockChannel(ch.id).onSuccess { updated ->
+                                                onSettingsUpdated(updated)
+                                            }
+                                        }
+                                    }) {
+                                        Text(tr("common.delete"), color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsCategory.PrivacyData -> {
+                    item {
+                        ToggleSettingRow(tr("privacy.incognito"), settings.incognito) { v ->
+                            onPatchSettings { put("incognito", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.save_history"), settings.historyEnabled) { v ->
+                            onPatchSettings { put("history_enabled", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.ipv4_only"), settings.ipv4Only) { v ->
+                            onPatchSettings { put("ipv4_only", v) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.backup_restore"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { exportLauncher.launch("wetube-backup.json") },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("mobile.export_backup"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "application/xml", "*/*")) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("mobile.import_backup"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${tr("mobile.db_size")}: ${dbStats.dbSizeLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.trimOldHistory(30L).onSuccess { rem ->
+                                            statusMessage = "Trimmed ${rem.removed} old history items"
+                                            WeTubeRepository.getDbStats().onSuccess { dbStats = it }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("mobile.trim_history_30d"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.optimizeDatabase().onSuccess { msg ->
+                                            statusMessage = msg
+                                            WeTubeRepository.getDbStats().onSuccess { dbStats = it }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("mobile.optimize_db"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                        }
+                        statusMessage?.let { msg ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                SettingsCategory.About -> {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            WeTubeLogoMark(accentHex = settings.accent, size = 36.dp)
+                            Column {
+                                Text("WeTube Stream Android v${settings.version} (${appUpdater.devicePrimaryAbi}) • by WFS Project", style = MaterialTheme.typography.bodyMedium)
+                                Text("Shared Rust Core (`wetube-core`) + Jetpack Compose + Media3 ExoPlayer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val updStatus = appUpdater.status
+                        val (updText, isOutdated) = when (updStatus) {
+                            AndroidUpdateStatus.Idle -> "v${settings.version} • ${AppUpdater.REPO}" to false
+                            AndroidUpdateStatus.Checking -> "${tr("mobile.check_updates")}…" to false
+                            is AndroidUpdateStatus.UpToDate -> {
+                                val tag = updStatus.latestTag
+                                (if (tag != null) "${tr("mobile.up_to_date")} ($tag)" else "${tr("mobile.up_to_date")} (v${settings.version})") to false
+                            }
+                            is AndroidUpdateStatus.Available -> "${tr("mobile.outdated")}: ${updStatus.release.tag}" to true
+                            is AndroidUpdateStatus.Downloading -> "Downloading ${updStatus.release.tag} (${(updStatus.progress * 100f).toInt()}%)" to true
+                            is AndroidUpdateStatus.Error -> updStatus.message to false
+                        }
+                        Surface(
+                            color = if (isOutdated) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = updText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isOutdated) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        ToggleSettingRow(tr("mobile.auto_check_updates"), settings.checkUpdates) { v ->
+                            onPatchSettings { put("check_updates", v) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                enabled = updStatus !is AndroidUpdateStatus.Checking && updStatus !is AndroidUpdateStatus.Downloading,
+                                onClick = { appUpdater.checkForUpdates(settings.version, manual = true) }
+                            ) {
+                                Text(tr("mobile.check_updates"), maxLines = 1)
+                            }
+                            if (updStatus is AndroidUpdateStatus.Available) {
+                                Button(
+                                    onClick = { appUpdater.showUpdateDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                ) {
+                                    Text(tr("mobile.update_now"), maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(onClick = { appUpdater.openReleasesPage() }) {
+                                Text("GitHub Releases", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-            if (onBack != null) {
+            val activePhoneCat = if (!isTablet) selectedPhoneCategory else null
+            if (onBack != null || activePhoneCat != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -174,11 +856,13 @@ fun SettingsScreen(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = {
+                        if (activePhoneCat != null) selectedPhoneCategory = null else onBack?.invoke()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Text(
-                        tr("nav.settings"),
+                        text = if (activePhoneCat != null) tr(activePhoneCat.titleKey) else tr("nav.settings"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -186,657 +870,89 @@ fun SettingsScreen(
                 HorizontalDivider()
             }
 
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                LazyColumn(
-                    modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                item {
-                    Text(tr("sec.general"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                }
-
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { showLangDialog = true }
+            if (isTablet) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        modifier = Modifier.weight(0.36f).fillMaxHeight(),
+                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(tr("set.ui_lang"), fontWeight = FontWeight.SemiBold)
-                                Text(tr("set.ui_lang_desc"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            OutlinedButton(onClick = { showLangDialog = true }) {
-                                val name = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
-                                Text(name)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                localeSearch = ""
-                                localePickerMode = "region"
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("${tr("set.region")}: ${settings.region}")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                localeSearch = ""
-                                localePickerMode = "content_language"
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("${tr("set.content_lang")}: ${settings.contentLanguage}")
-                        }
-                    }
-                }
-
-                item {
-                    Column {
-                        Text(tr("set.theme"), fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("dark" to tr("theme.dark"), "light" to tr("theme.light"), "system" to tr("theme.system")).forEach { (key, label) ->
-                                YouTubeCategoryChip(
-                                    label = label,
-                                    selected = settings.theme == key,
-                                    onClick = { onPatchSettings { put("theme", key) } }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    ToggleSettingRow(tr("theme.oled"), settings.oledBlack) { v ->
-                        onPatchSettings { put("oled_black", v) }
-                    }
-                    ToggleSettingRow(tr("theme.high_contrast"), settings.highContrast) { v ->
-                        onPatchSettings { put("high_contrast", v) }
-                    }
-                }
-
-                item {
-                    Column {
-                        Text(tr("set.accent"), fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AccentPresets.forEach { (hex, _) ->
-                                val active = settings.accent == hex
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color((0xFF000000L or hex).toInt()))
-                                        .then(
-                                            if (active) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                            else Modifier
-                                        )
-                                        .clickable { onPatchSettings { put("accent", hex) } }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("sec.player"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            0 to tr("player.quality_auto"),
-                            2160 to "4K",
-                            1440 to "1440p",
-                            1080 to "1080p",
-                            720 to "720p",
-                            480 to "480p",
-                            360 to "360p",
-                            240 to "240p",
-                            144 to "144p"
-                        ).forEach { (q, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = settings.defaultQuality == q,
-                                onClick = { onPatchSettings { put("default_quality", q) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ToggleSettingRow(tr("mobile.bg_play"), settings.backgroundPlay) { v ->
-                        onPatchSettings { put("background_play", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.resume_playback"), settings.resumePlayback) { v ->
-                        onPatchSettings { put("resume_playback", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.ipv4_only"), settings.ipv4Only) { v ->
-                        onPatchSettings { put("ipv4_only", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.remember_channel_speed"), settings.rememberSpeedPerChannel) { v ->
-                        onPatchSettings { put("remember_speed_per_channel", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.jump_ahead"), settings.jumpAhead) { v ->
-                        onPatchSettings { put("jump_ahead", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.show_storyboard"), settings.showStoryboard) { v ->
-                        onPatchSettings { put("show_storyboard", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.heatmap"), settings.showHeatmap) { v ->
-                        onPatchSettings { put("show_heatmap", v) }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("mobile.default_speed"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0).forEach { spd ->
-                            YouTubeCategoryChip(
-                                label = "${spd}x",
-                                selected = kotlin.math.abs(settings.defaultSpeed - spd) < 0.05,
-                                onClick = { onPatchSettings { put("default_speed", spd) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("mobile.seek_step"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(5.0 to "5s", 10.0 to "10s", 15.0 to "15s", 30.0 to "30s").forEach { (sec, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = kotlin.math.abs(settings.seekStep - sec) < 0.5,
-                                onClick = { onPatchSettings { put("seek_step", sec) } }
-                            )
-                        }
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("mobile.caption_styling"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    ToggleSettingRow(tr("player.captions"), settings.captionsEnabled) { v ->
-                        onPatchSettings { put("captions_enabled", v) }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("${tr("mobile.caption_size")}: ${settings.captionSize}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(75, 100, 125, 150, 200).forEach { sz ->
-                            YouTubeCategoryChip(
-                                label = "${sz}%",
-                                selected = settings.captionSize == sz,
-                                onClick = { onPatchSettings { put("caption_size", sz) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("sans" to "Sans", "serif" to "Serif", "mono" to "Mono").forEach { (key, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = settings.captionFont == key,
-                                onClick = { onPatchSettings { put("caption_font", key) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0xFFFFFFL, 0xFFE066L, 0x80F0FFL, 0xA6FF96L).forEach { col ->
-                            val selected = settings.captionColor == col
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(Color((0xFF000000L or col).toInt()))
-                                    .border(
-                                        width = if (selected) 2.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { onPatchSettings { put("caption_color", col) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("${tr("mobile.caption_bg_opacity")}: ${settings.captionBgOpacity}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0, 50, 75, 100).forEach { op ->
-                            YouTubeCategoryChip(
-                                label = "${op}%",
-                                selected = settings.captionBgOpacity == op,
-                                onClick = { onPatchSettings { put("caption_bg_opacity", op) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "outline-shadow" to "Outline + Shadow",
-                            "outline" to "Outline",
-                            "shadow" to "Shadow",
-                            "none" to "Plain"
-                        ).forEach { (edge, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = settings.captionEdge == edge,
-                                onClick = { onPatchSettings { put("caption_edge", edge) } }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("en" to "EN", "id" to "ID", "ja" to "JA", "ko" to "KO", "zh" to "ZH", "es" to "ES").forEach { (langCode, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = settings.captionsLang.equals(langCode, ignoreCase = true),
-                                onClick = { onPatchSettings { put("captions_lang", langCode) } }
-                            )
-                        }
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("sec.downloads"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${tr("nav.downloads")}: ${DownloadManager.formatBytes(downloadManager.totalStorageBytes())}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    ToggleSettingRow(tr("mobile.wifi_only_downloads"), downloadManager.wifiOnlyDownloads) { v ->
-                        downloadManager.updateWifiOnly(v)
-                    }
-                    ToggleSettingRow(tr("mobile.smart_downloads"), downloadManager.smartDownloadsEnabled) { v ->
-                        downloadManager.updateSmartDownloads(v)
-                    }
-                    Text(
-                        tr("mobile.smart_downloads_limit"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(512 to "512 MB", 1024 to "1 GB", 2048 to "2 GB", 4096 to "4 GB").forEach { (mb, lbl) ->
-                            YouTubeCategoryChip(
-                                label = lbl,
-                                selected = downloadManager.smartDownloadsLimitMb == mb,
-                                onClick = { downloadManager.updateSmartDownloadsLimitMb(mb) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            val subVideos = WeTubeRepository.getSubscriptionsFeed(false).getOrDefault(emptyList())
-                            val candidates = if (subVideos.isNotEmpty()) {
-                                subVideos
-                            } else {
-                                WeTubeRepository.getHomeFeed(0).getOrNull()?.videos.orEmpty()
-                            }
-                            if (!downloadManager.smartDownloadsEnabled) {
-                                downloadManager.updateSmartDownloads(true)
-                            }
-                            val queued = downloadManager.runSmartDownloads(candidates, 720)
-                            statusMessage = if (downloadManager.wifiOnlyDownloads && !downloadManager.isOnWifi()) {
-                                "Connect to Wi-Fi to run Smart Downloads"
-                            } else {
-                                "Smart Downloads queued $queued video(s)"
-                            }
-                        }
-                    }) {
-                        Text(tr("mobile.run_smart_downloads"))
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("mobile.content_filters"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    ToggleSettingRow(tr("mobile.hide_shorts"), settings.hideShorts) { v ->
-                        onPatchSettings { put("hide_shorts", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_live"), settings.hideLive) { v ->
-                        onPatchSettings { put("hide_live", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_watched_feed"), settings.hideWatchedInFeed) { v ->
-                        onPatchSettings { put("hide_watched_in_feed", v) }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("mobile.distraction_free"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    ToggleSettingRow(tr("mobile.hide_related"), settings.hideRelated) { v ->
-                        onPatchSettings { put("hide_related", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_comments"), settings.hideComments) { v ->
-                        onPatchSettings { put("hide_comments", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_view_counts"), settings.hideViewCounts) { v ->
-                        onPatchSettings { put("hide_view_counts", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_description"), settings.hideDescription) { v ->
-                        onPatchSettings { put("hide_description", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.hide_chapters"), settings.hideChapters) { v ->
-                        onPatchSettings { put("hide_chapters", v) }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(tr("mobile.blocked_keywords"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = keywordDraft,
-                            onValueChange = { keywordDraft = it },
-                            placeholder = { Text(tr("mobile.blocked_keywords")) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = {
-                            val kw = keywordDraft.trim()
-                            keywordDraft = ""
-                            if (kw.isNotEmpty() && settings.blockedKeywords.none { it.equals(kw, ignoreCase = true) }) {
-                                val nextList = settings.blockedKeywords + kw
-                                onPatchSettings {
-                                    put(
-                                        "blocked_keywords",
-                                        buildJsonArray { nextList.forEach { add(it) } }
+                        val categories = SettingsCategory.entries
+                        categories.forEachIndexed { idx, cat ->
+                            val showGroupHeader = idx == 0 || categories[idx - 1].group != cat.group
+                            if (showGroupHeader && cat.group > 0) {
+                                item(key = "grp_div_${cat.group}") {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                                     )
                                 }
                             }
-                        }) {
-                            Text(tr("watch.add"))
+                            item(key = cat.name) {
+                                val selected = selectedTabletCategory == cat
+                                SettingsCategoryRow(
+                                    icon = cat.icon,
+                                    title = tr(cat.titleKey),
+                                    subtitle = null,
+                                    selected = selected,
+                                    onClick = { selectedTabletCategory = cat }
+                                )
+                            }
                         }
-                    }
-                    if (settings.blockedKeywords.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            settings.blockedKeywords.forEach { kw ->
-                                InputChip(
+                        if (onOpenCast != null) {
+                            item(key = "watch_on_tv") {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                )
+                                SettingsCategoryRow(
+                                    icon = Icons.Default.Cast,
+                                    title = tr("mobile.cast_remote"),
+                                    subtitle = null,
                                     selected = false,
-                                    onClick = {
-                                        val nextList = settings.blockedKeywords.filterNot { it == kw }
-                                        onPatchSettings {
-                                            put(
-                                                "blocked_keywords",
-                                                buildJsonArray { nextList.forEach { add(it) } }
-                                            )
-                                        }
-                                    },
-                                    label = { Text(kw) },
-                                    trailingIcon = { Icon(Icons.Default.Close, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp)) }
+                                    onClick = onOpenCast
                                 )
                             }
                         }
                     }
-                    if (settings.blockedChannels.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(tr("mobile.blocked_channels"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        settings.blockedChannels.forEach { ch ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(ch.name, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        WeTubeRepository.unblockChannel(ch.id).onSuccess { updated ->
-                                            onSettingsUpdated(updated)
-                                        }
-                                    }
-                                }) {
-                                    Text(tr("common.delete"), color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("mobile.backup_restore"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { exportLauncher.launch("wetube-backup.json") },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                tr("mobile.export_backup"),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "application/xml", "*/*")) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                tr("mobile.import_backup"),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "${tr("mobile.db_size")}: ${dbStats.dbSizeLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    renderCategoryContent(
+                        cat = selectedTabletCategory,
+                        modifier = Modifier.weight(0.64f)
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    WeTubeRepository.trimOldHistory(30L).onSuccess { rem ->
-                                        statusMessage = "Trimmed ${rem.removed} old history items"
-                                        WeTubeRepository.getDbStats().onSuccess { dbStats = it }
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                tr("mobile.trim_history_30d"),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    WeTubeRepository.optimizeDatabase().onSuccess { msg ->
-                                        statusMessage = msg
-                                        WeTubeRepository.getDbStats().onSuccess { dbStats = it }
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                tr("mobile.optimize_db"),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    statusMessage?.let { msg ->
-                        Spacer(Modifier.height(6.dp))
-                        Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-                    }
                 }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("sec.sponsorblock"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    ToggleSettingRow(tr("mobile.sb_autoskip"), settings.sponsorblock) { v ->
-                        onPatchSettings { put("sponsorblock", v) }
+            } else if (selectedPhoneCategory != null) {
+                renderCategoryContent(
+                    cat = selectedPhoneCategory!!,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
+                ) {
+                    SettingsCategory.entries.forEach { cat ->
+                        item(key = cat.name) {
+                            SettingsCategoryRow(
+                                icon = cat.icon,
+                                title = tr(cat.titleKey),
+                                subtitle = categorySubtitle(cat),
+                                selected = false,
+                                onClick = { selectedPhoneCategory = cat }
+                            )
+                        }
                     }
-                    ToggleSettingRow(tr("mobile.dearrow_titles"), settings.dearrowTitles) { v ->
-                        onPatchSettings { put("dearrow_titles", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.dearrow_thumbnails"), settings.dearrowThumbnails) { v ->
-                        onPatchSettings { put("dearrow_thumbnails", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.ryd_toggle"), settings.ryd) { v ->
-                        onPatchSettings { put("ryd", v) }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "sponsor" to "Sponsor",
-                            "selfpromo" to "Self Promo",
-                            "interaction" to "Interaction",
-                            "intro" to "Intro",
-                            "outro" to "Outro",
-                            "music_offtopic" to "Off-Topic",
-                            "poi_highlight" to "Highlight"
-                        ).forEach { (cat, label) ->
-                            val curAction = settings.sbActions[cat] ?: "show"
-                            val nextAction = when (curAction) {
-                                "skip" -> "show"
-                                "show" -> "off"
-                                else -> "skip"
-                            }
-                            YouTubeCategoryChip(
-                                label = "$label: ${curAction.uppercase()}",
-                                selected = curAction == "skip",
-                                onClick = {
-                                    val updated = settings.sbActions.toMutableMap().apply { put(cat, nextAction) }
-                                    onPatchSettings {
-                                        put("sb_actions", buildJsonObject {
-                                            updated.forEach { (k, v) -> put(k, v) }
-                                        })
-                                    }
-                                }
+                    if (onOpenCast != null) {
+                        item(key = "watch_on_tv") {
+                            SettingsCategoryRow(
+                                icon = Icons.Default.Cast,
+                                title = tr("mobile.cast_remote"),
+                                subtitle = null,
+                                selected = false,
+                                onClick = onOpenCast
                             )
                         }
                     }
                 }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("sec.privacy"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    ToggleSettingRow(tr("privacy.incognito"), settings.incognito) { v ->
-                        onPatchSettings { put("incognito", v) }
-                    }
-                    ToggleSettingRow(tr("mobile.save_history"), settings.historyEnabled) { v ->
-                        onPatchSettings { put("history_enabled", v) }
-                    }
-                }
-
-                item { HorizontalDivider() }
-
-                item {
-                    Text(tr("sec.about"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        WeTubeLogoMark(accentHex = settings.accent, size = 36.dp)
-                        Column {
-                            Text("WeTube Stream Android v${settings.version} (${appUpdater.devicePrimaryAbi}) • by WFS Project", style = MaterialTheme.typography.bodyMedium)
-                            Text("Shared Rust Core (`wetube-core`) + Jetpack Compose + Media3 ExoPlayer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    val updStatus = appUpdater.status
-                    val (updText, isOutdated) = when (updStatus) {
-                        AndroidUpdateStatus.Idle -> "v${settings.version} • ${AppUpdater.REPO}" to false
-                        AndroidUpdateStatus.Checking -> "${tr("mobile.check_updates")}…" to false
-                        is AndroidUpdateStatus.UpToDate -> {
-                            val tag = updStatus.latestTag
-                            (if (tag != null) "${tr("mobile.up_to_date")} ($tag)" else "${tr("mobile.up_to_date")} (v${settings.version})") to false
-                        }
-                        is AndroidUpdateStatus.Available -> "${tr("mobile.outdated")}: ${updStatus.release.tag}" to true
-                        is AndroidUpdateStatus.Downloading -> "Downloading ${updStatus.release.tag} (${(updStatus.progress * 100f).toInt()}%)" to true
-                        is AndroidUpdateStatus.Error -> updStatus.message to false
-                    }
-                    Surface(
-                        color = if (isOutdated) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = updText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isOutdated) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ToggleSettingRow(tr("mobile.auto_check_updates"), settings.checkUpdates) { v ->
-                        onPatchSettings { put("check_updates", v) }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            enabled = updStatus !is AndroidUpdateStatus.Checking && updStatus !is AndroidUpdateStatus.Downloading,
-                            onClick = { appUpdater.checkForUpdates(settings.version, manual = true) }
-                        ) {
-                            Text(tr("mobile.check_updates"), maxLines = 1)
-                        }
-                        if (updStatus is AndroidUpdateStatus.Available) {
-                            Button(
-                                onClick = { appUpdater.showUpdateDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            ) {
-                                Text(tr("mobile.update_now"), maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(onClick = { appUpdater.openReleasesPage() }) {
-                            Text("GitHub Releases", maxLines = 1)
-                        }
-                    }
-                }
-            }
             }
         }
     }
@@ -919,6 +1035,57 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(18.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

@@ -47,6 +47,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
+import com.wfsproject.wetubestream.ui.components.YouTubeShortsShelf
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoSkeletonCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -72,7 +73,9 @@ fun HomeScreen(
     onAddToQueue: (VideoItem) -> Unit = {},
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
-    onQueueOnDesktop: ((VideoItem) -> Unit)? = null
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    hideViewCounts: Boolean = false,
+    hideShorts: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -186,24 +189,59 @@ fun HomeScreen(
                         maxWidth >= 600.dp -> 2
                         else -> 1
                     }
+                    val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
+                    val shortVideos = remember(videos, hideShorts) {
+                        if (hideShorts) emptyList() else videos.filter { it.isShort }
+                    }
                     if (cols == 1) {
+                        val topVideos = if (shortVideos.isNotEmpty()) regularVideos.take(1) else regularVideos
+                        val restVideos = if (shortVideos.isNotEmpty()) regularVideos.drop(1) else emptyList()
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
                         ) {
-                            items(videos, key = { it.id }) { v ->
-                                YouTubeVideoCard(
+                            items(topVideos, key = { it.id }) { v ->
+                                HomeFeedCard(
                                     video = v,
+                                    roundedCorners = false,
+                                    hideViewCounts = hideViewCounts,
+                                    downloadManager = downloadManager,
                                     tr = tr,
-                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                                    onClick = { onPlayVideo(v) },
-                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                        { onOpenChannel(cid) }
-                                    },
-                                    onDownloadClick = { onDownloadVideo(v) },
-                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                                    onShareClick = { onShareVideo(v) },
+                                    onPlayVideo = onPlayVideo,
+                                    onOpenChannel = onOpenChannel,
+                                    onDownloadVideo = onDownloadVideo,
+                                    onSavePlaylistVideo = onSavePlaylistVideo,
+                                    onShareVideo = onShareVideo,
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                            if (shortVideos.isNotEmpty()) {
+                                item(key = "home_shorts_shelf") {
+                                    YouTubeShortsShelf(
+                                        shorts = shortVideos,
+                                        tr = tr,
+                                        onPlayShort = onPlayVideo,
+                                        hideViewCounts = hideViewCounts
+                                    )
+                                }
+                            }
+                            items(restVideos, key = { it.id }) { v ->
+                                HomeFeedCard(
+                                    video = v,
+                                    roundedCorners = false,
+                                    hideViewCounts = hideViewCounts,
+                                    downloadManager = downloadManager,
+                                    tr = tr,
+                                    onPlayVideo = onPlayVideo,
+                                    onOpenChannel = onOpenChannel,
+                                    onDownloadVideo = onDownloadVideo,
+                                    onSavePlaylistVideo = onSavePlaylistVideo,
+                                    onShareVideo = onShareVideo,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
                                     onBlockChannel = onBlockChannel,
@@ -229,6 +267,8 @@ fun HomeScreen(
                             }
                         }
                     } else {
+                        val topVideos = if (shortVideos.isNotEmpty()) regularVideos.take(cols) else regularVideos
+                        val restVideos = if (shortVideos.isNotEmpty()) regularVideos.drop(cols) else emptyList()
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
                             modifier = Modifier.fillMaxSize(),
@@ -236,19 +276,47 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(videos, key = { it.id }) { v ->
-                                YouTubeVideoCard(
+                            items(topVideos, key = { it.id }) { v ->
+                                HomeFeedCard(
                                     video = v,
-                                    tr = tr,
-                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
                                     roundedCorners = true,
-                                    onClick = { onPlayVideo(v) },
-                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                        { onOpenChannel(cid) }
-                                    },
-                                    onDownloadClick = { onDownloadVideo(v) },
-                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                                    onShareClick = { onShareVideo(v) },
+                                    hideViewCounts = hideViewCounts,
+                                    downloadManager = downloadManager,
+                                    tr = tr,
+                                    onPlayVideo = onPlayVideo,
+                                    onOpenChannel = onOpenChannel,
+                                    onDownloadVideo = onDownloadVideo,
+                                    onSavePlaylistVideo = onSavePlaylistVideo,
+                                    onShareVideo = onShareVideo,
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                            if (shortVideos.isNotEmpty()) {
+                                item(key = "home_shorts_shelf", span = { GridItemSpan(cols) }) {
+                                    YouTubeShortsShelf(
+                                        shorts = shortVideos,
+                                        tr = tr,
+                                        onPlayShort = onPlayVideo,
+                                        hideViewCounts = hideViewCounts
+                                    )
+                                }
+                            }
+                            items(restVideos, key = { it.id }) { v ->
+                                HomeFeedCard(
+                                    video = v,
+                                    roundedCorners = true,
+                                    hideViewCounts = hideViewCounts,
+                                    downloadManager = downloadManager,
+                                    tr = tr,
+                                    onPlayVideo = onPlayVideo,
+                                    onOpenChannel = onOpenChannel,
+                                    onDownloadVideo = onDownloadVideo,
+                                    onSavePlaylistVideo = onSavePlaylistVideo,
+                                    onShareVideo = onShareVideo,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
                                     onBlockChannel = onBlockChannel,
@@ -278,4 +346,43 @@ fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun HomeFeedCard(
+    video: VideoItem,
+    roundedCorners: Boolean,
+    hideViewCounts: Boolean,
+    downloadManager: DownloadManager,
+    tr: (String) -> String,
+    onPlayVideo: (VideoItem) -> Unit,
+    onOpenChannel: (String) -> Unit,
+    onDownloadVideo: (VideoItem) -> Unit,
+    onSavePlaylistVideo: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
+    onPlayNext: (VideoItem) -> Unit,
+    onAddToQueue: (VideoItem) -> Unit,
+    onBlockChannel: (channelId: String, channelName: String) -> Unit,
+    onCastToDesktop: ((VideoItem) -> Unit)?,
+    onQueueOnDesktop: ((VideoItem) -> Unit)?
+) {
+    YouTubeVideoCard(
+        video = video,
+        tr = tr,
+        isDownloaded = downloadManager.findCompletedForVideo(video.id) != null,
+        roundedCorners = roundedCorners,
+        hideViewCounts = hideViewCounts,
+        onClick = { onPlayVideo(video) },
+        onChannelClick = video.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+            { onOpenChannel(cid) }
+        },
+        onDownloadClick = { onDownloadVideo(video) },
+        onSavePlaylistClick = { onSavePlaylistVideo(video) },
+        onShareClick = { onShareVideo(video) },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onBlockChannel = onBlockChannel,
+        onCastToDesktop = onCastToDesktop,
+        onQueueOnDesktop = onQueueOnDesktop
+    )
 }

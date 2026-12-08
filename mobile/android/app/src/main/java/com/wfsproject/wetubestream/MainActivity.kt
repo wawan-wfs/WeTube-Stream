@@ -2,12 +2,18 @@ package com.wfsproject.wetubestream
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -79,6 +85,19 @@ class MainActivity : ComponentActivity() {
     private var routeEventState by mutableStateOf<String?>(null)
     private var playerSourceRect: android.graphics.Rect? = null
 
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_CONTROL) return
+            when (intent.getStringExtra(EXTRA_PIP_CMD)) {
+                "toggle" -> playerController.togglePlayPause()
+                "prev" -> playerController.playPrevious()
+                "next" -> playerController.playNext()
+                "audio" -> playerController.toggleAudioOnly()
+            }
+            updatePipParams()
+        }
+    }
+
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -95,6 +114,12 @@ class MainActivity : ComponentActivity() {
         playerController = app.playerController
         downloadManager = app.downloadManager
         remoteController = app.remoteController
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            IntentFilter(ACTION_PIP_CONTROL),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         handleIncomingIntent(intent)
 
         setContent {
@@ -321,7 +346,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
-                    LaunchedEffect(watchOpenState, playerController.isPlaying, playerController.isPortraitVideo) {
+                    LaunchedEffect(
+                        watchOpenState,
+                        playerController.isPlaying,
+                        playerController.isPortraitVideo,
+                        playerController.audioOnly
+                    ) {
                         updatePipParams()
                     }
                 }
@@ -448,14 +478,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        super.onDestroy()
+    }
+
+    private fun pipBroadcastIntent(cmd: String, reqCode: Int): PendingIntent {
+        val intent = Intent(ACTION_PIP_CONTROL).setPackage(packageName).putExtra(EXTRA_PIP_CMD, cmd)
+        return PendingIntent.getBroadcast(
+            this,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun buildPipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
         playerSourceRect?.takeIf { !it.isEmpty }?.let { rect ->
             builder.setSourceRectHint(rect)
         }
+        val playing = playerController.isPlaying
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_audio),
+                "Audio only",
+                "Audio only",
+                pipBroadcastIntent("audio", 2001)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_prev),
+                "Previous",
+                "Previous",
+                pipBroadcastIntent("prev", 2002)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, if (playing) R.drawable.ic_pip_pause else R.drawable.ic_pip_play),
+                if (playing) "Pause" else "Play",
+                if (playing) "Pause" else "Play",
+                pipBroadcastIntent("toggle", 2003)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_next),
+                "Next",
+                "Next",
+                pipBroadcastIntent("next", 2004)
+            )
+        )
+        builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
+            builder.setAutoEnterEnabled(watchOpenState && playing)
         }
         return builder.build()
     }
@@ -534,6 +607,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val ACTION_PIP_CONTROL = "com.wfsproject.wetubestream.PIP_CONTROL"
+        private const val EXTRA_PIP_CMD = "cmd"
         private val YT_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private val YT_PLAYLIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{2,64}$")
     }

@@ -2129,25 +2129,66 @@ fun WatchScreen(
                     item {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                     }
-                    itemsIndexed(bundle.related, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
-                        YouTubeVideoCard(
-                            video = rel,
-                            tr = tr,
-                            isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
-                            onClick = { onPlayVideo(rel) },
-                            onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                { onOpenChannel(cid) }
-                            },
-                            onDownloadClick = { onDownloadVideo(rel) },
-                            onSavePlaylistClick = { onSavePlaylistVideo(rel) },
-                            onShareClick = { shareVideoLink(context, rel.id, rel.title) },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onBlockChannel = onBlockChannel,
-                            onCastToDesktop = onCastToDesktop,
-                            onQueueOnDesktop = onQueueOnDesktop,
-                            hideViewCounts = settings.hideViewCounts
-                        )
+                    if (!isTabletop && cfg.screenWidthDp >= 600) {
+                        val relatedRows = bundle.related.chunked(2)
+                        itemsIndexed(
+                            relatedRows,
+                            key = { idx, pair -> "rel_row_${idx}_${pair.first().id}" }
+                        ) { _, rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                rowItems.forEach { rel ->
+                                    YouTubeVideoCard(
+                                        video = rel,
+                                        tr = tr,
+                                        modifier = Modifier.weight(1f),
+                                        isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
+                                        roundedCorners = true,
+                                        onClick = { onPlayVideo(rel) },
+                                        onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                            { onOpenChannel(cid) }
+                                        },
+                                        onDownloadClick = { onDownloadVideo(rel) },
+                                        onSavePlaylistClick = { onSavePlaylistVideo(rel) },
+                                        onShareClick = { shareVideoLink(context, rel.id, rel.title) },
+                                        onPlayNext = onPlayNext,
+                                        onAddToQueue = onAddToQueue,
+                                        onBlockChannel = onBlockChannel,
+                                        onCastToDesktop = onCastToDesktop,
+                                        onQueueOnDesktop = onQueueOnDesktop,
+                                        hideViewCounts = settings.hideViewCounts
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(bundle.related, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
+                            YouTubeVideoCard(
+                                video = rel,
+                                tr = tr,
+                                isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
+                                onClick = { onPlayVideo(rel) },
+                                onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                    { onOpenChannel(cid) }
+                                },
+                                onDownloadClick = { onDownloadVideo(rel) },
+                                onSavePlaylistClick = { onSavePlaylistVideo(rel) },
+                                onShareClick = { shareVideoLink(context, rel.id, rel.title) },
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onBlockChannel = onBlockChannel,
+                                onCastToDesktop = onCastToDesktop,
+                                onQueueOnDesktop = onQueueOnDesktop,
+                                hideViewCounts = settings.hideViewCounts
+                            )
+                        }
                     }
                 }
             }

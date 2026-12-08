@@ -497,7 +497,10 @@ fun WeTubeApp(
             onBack = { settingsOpen = false },
             onPatchSettings = onPatchSettings,
             onSettingsUpdated = onSettingsUpdated,
-            onSwitchLanguage = onSwitchLanguage
+            onSwitchLanguage = onSwitchLanguage,
+            onOpenCast = {
+                if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
+            }
         )
     } else {
         Scaffold(
@@ -755,7 +758,9 @@ fun WeTubeApp(
                         } else null,
                         onQueueOnDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.queueAdd(v) }
-                        } else null
+                        } else null,
+                        hideViewCounts = settings.hideViewCounts,
+                        hideShorts = settings.hideShorts
                     )
                     1 -> ShortsScreen(
                         controller = playerController,
@@ -1179,9 +1184,18 @@ private fun PersistentMiniPlayerOverlay(
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val horizDismissPx = with(density) { 112.dp.toPx() }
     val railPx = if (isTablet && inMainTabsShell) with(density) { 80.dp.toPx() } else 0f
-    val pipWidthDp = 336.dp
-    val maxLeftDragPx = with(density) { (cfg.screenWidthDp.dp - pipWidthDp - 32.dp).toPx() }.let { (it - railPx).coerceAtLeast(80f) }
-    val maxUpDragPx = with(density) { (cfg.screenHeightDp.dp - 240.dp).toPx().coerceAtLeast(120f) }
+    val pipWidthDp = if (isTablet) 308.dp else 192.dp
+    val pipVideoHeightDp = if (isTablet) 173.dp else 108.dp
+    val horizPadDp = if (isTablet) 16.dp else 8.dp
+    val pipWidthPx = with(density) { pipWidthDp.toPx() }
+    val edgePeekPx = with(density) { 28.dp.toPx() }
+    val horizPadPx = with(density) { horizPadDp.toPx() }
+    val maxLeftDragPx = with(density) { (cfg.screenWidthDp.dp - pipWidthDp - horizPadDp * 2).toPx() }.let { (it - railPx).coerceAtLeast(60f) }
+    val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
+    val tuckLeftX = -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
+    val maxUpDragPx = with(density) {
+        (cfg.screenHeightDp.dp - pipVideoHeightDp - (if (isTablet) 96.dp else 88.dp)).toPx().coerceAtLeast(100f)
+    }
     val pipDismissDownPx = with(density) { 64.dp.toPx() }
 
     Column(
@@ -1189,8 +1203,8 @@ private fun PersistentMiniPlayerOverlay(
             .navigationBarsPadding()
             .imePadding()
             .padding(
-                start = if (isTablet) 16.dp else 8.dp,
-                end = if (isTablet) 16.dp else 8.dp,
+                start = horizPadDp,
+                end = horizPadDp,
                 bottom = bottomClearance
             ),
         horizontalAlignment = Alignment.End,
@@ -1332,135 +1346,176 @@ private fun PersistentMiniPlayerOverlay(
             val pipScope = rememberCoroutineScope()
             val pipX = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
             val pipY = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
-            var dragDx by remember { mutableFloatStateOf(0f) }
-            var dragDy by remember { mutableFloatStateOf(0f) }
-            if (isTablet) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(16.dp),
-                    shadowElevation = 14.dp,
-                    tonalElevation = 6.dp,
-                    modifier = Modifier
-                        .width(pipWidthDp)
-                        .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx) {
-                            detectDragGestures(
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    pipScope.launch {
-                                        pipX.snapTo((pipX.value + amount.x).coerceIn(-maxLeftDragPx, 0f))
-                                        pipY.snapTo((pipY.value + amount.y).coerceIn(-maxUpDragPx, pipDismissDownPx * 1.4f))
-                                    }
-                                },
-                                onDragEnd = {
-                                    pipScope.launch {
-                                        if (pipY.value > pipDismissDownPx) {
-                                            playerController.stopAndClear()
-                                            pipX.snapTo(0f)
-                                            pipY.snapTo(0f)
-                                        } else {
-                                            val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
-                                            val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
-                                            launch { pipX.animateTo(snapX, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                            launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    pipScope.launch {
-                                        launch { pipX.animateTo(0f) }
-                                        launch { pipY.animateTo(0f) }
+            var tuckedSide by remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { mutableIntStateOf(0) }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(if (isTablet) 16.dp else 14.dp),
+                shadowElevation = 14.dp,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .width(pipWidthDp)
+                    .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx, tuckLeftX, tuckRightX) {
+                        detectDragGestures(
+                            onDrag = { change, amount ->
+                                change.consume()
+                                pipScope.launch {
+                                    pipX.snapTo((pipX.value + amount.x).coerceIn(tuckLeftX, tuckRightX))
+                                    pipY.snapTo((pipY.value + amount.y).coerceIn(-maxUpDragPx, pipDismissDownPx * 1.4f))
+                                }
+                            },
+                            onDragEnd = {
+                                pipScope.launch {
+                                    if (pipY.value > pipDismissDownPx && tuckedSide == 0) {
+                                        playerController.stopAndClear()
+                                        pipX.snapTo(0f)
+                                        pipY.snapTo(0f)
+                                    } else if (pipX.value > pipWidthPx * 0.36f) {
+                                        tuckedSide = 1
+                                        launch { pipX.animateTo(tuckRightX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
+                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                    } else if (pipX.value < -maxLeftDragPx - pipWidthPx * 0.36f) {
+                                        tuckedSide = -1
+                                        launch { pipX.animateTo(tuckLeftX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
+                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                    } else {
+                                        tuckedSide = 0
+                                        val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
+                                        val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
+                                        launch { pipX.animateTo(snapX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
                                     }
                                 }
+                            },
+                            onDragCancel = {
+                                pipScope.launch {
+                                    val targetX = when (tuckedSide) {
+                                        1 -> tuckRightX
+                                        -1 -> tuckLeftX
+                                        else -> if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
+                                    }
+                                    val targetY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
+                                    launch { pipX.animateTo(targetX) }
+                                    launch { pipY.animateTo(targetY) }
+                                }
+                            }
+                        )
+                    }
+                    .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
+                    .clip(RoundedCornerShape(if (isTablet) 16.dp else 14.dp))
+                    .clickable {
+                        if (tuckedSide != 0) {
+                            val returnX = if (tuckedSide < 0) -maxLeftDragPx else 0f
+                            tuckedSide = 0
+                            pipScope.launch {
+                                pipX.animateTo(returnX, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                        } else {
+                            onOpenWatch()
+                        }
+                    }
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(pipVideoHeightDp)
+                            .background(Color.Black)
+                    ) {
+                        if (playerController.playerReady && !playerController.audioOnly) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    val parent = android.widget.FrameLayout(ctx)
+                                    (LayoutInflater.from(ctx).inflate(R.layout.pip_texture_player_view, parent, false) as PlayerView).apply {
+                                        useController = false
+                                        subtitleView?.visibility = View.GONE
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        player = playerController.exoPlayer
+                                    }
+                                },
+                                update = { pv ->
+                                    pv.subtitleView?.visibility = View.GONE
+                                    if (pv.player !== playerController.exoPlayer) {
+                                        pv.player = playerController.exoPlayer
+                                    }
+                                },
+                                onRelease = { pv -> pv.player = null },
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
-                        .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenWatch)
-                ) {
-                    Column {
-                        Box(
+                        if (!playerController.hasRenderedFirstFrame || playerController.audioOnly || playerController.loading) {
+                            AsyncImage(
+                                model = active.video.thumbnail,
+                                contentDescription = active.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Surface(
+                            color = Color(0x99000000),
+                            shape = CircleShape,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(189.dp)
-                                .background(Color.Black)
+                                .align(Alignment.TopStart)
+                                .padding(if (isTablet) 8.dp else 6.dp)
+                                .size(if (isTablet) 36.dp else 30.dp)
+                                .clickable { playerController.togglePlayPause() }
                         ) {
-                            if (playerController.playerReady && !playerController.audioOnly) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        val parent = android.widget.FrameLayout(ctx)
-                                        (LayoutInflater.from(ctx).inflate(R.layout.pip_texture_player_view, parent, false) as PlayerView).apply {
-                                            useController = false
-                                            subtitleView?.visibility = View.GONE
-                                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                            player = playerController.exoPlayer
-                                        }
-                                    },
-                                    update = { pv ->
-                                        pv.subtitleView?.visibility = View.GONE
-                                        if (pv.player !== playerController.exoPlayer) {
-                                            pv.player = playerController.exoPlayer
-                                        }
-                                    },
-                                    onRelease = { pv -> pv.player = null },
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            if (!playerController.hasRenderedFirstFrame || playerController.audioOnly || playerController.loading) {
-                                AsyncImage(
-                                    model = active.video.thumbnail,
-                                    contentDescription = active.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Surface(
-                                color = Color(0x99000000),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp)
-                                    .size(36.dp)
-                                    .clickable { playerController.togglePlayPause() }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = Color(0x99000000),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .size(36.dp)
-                                    .clickable { playerController.stopAndClear() }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(Color(0x55FFFFFF))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(frac)
-                                        .height(3.dp)
-                                        .background(MaterialTheme.colorScheme.primary)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
                                 )
                             }
                         }
+                        Surface(
+                            color = Color(0x99000000),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(if (isTablet) 8.dp else 6.dp)
+                                .size(if (isTablet) 36.dp else 30.dp)
+                                .clickable { playerController.stopAndClear() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = tr("common.cancel"),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
+                                )
+                            }
+                        }
+                        if (tuckedSide != 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(if (tuckedSide > 0) Alignment.CenterStart else Alignment.CenterEnd)
+                                    .padding(horizontal = 6.dp)
+                                    .size(width = 4.dp, height = 36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.85f))
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color(0x55FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac)
+                                    .height(3.dp)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    }
+                    if (isTablet) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -1477,109 +1532,6 @@ private fun PersistentMiniPlayerOverlay(
                                     Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(18.dp))
                                 }
                             }
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = 10.dp,
-                    tonalElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(active.video.id) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    dragDx = 0f
-                                    dragDy = 0f
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragDx += amount.x
-                                    dragDy += amount.y
-                                },
-                                onDragEnd = {
-                                    when {
-                                        dragDy < -vertSwipeThresholdPx -> onOpenWatch()
-                                        dragDy > vertSwipeThresholdPx || kotlin.math.abs(dragDx) > horizDismissPx -> playerController.stopAndClear()
-                                    }
-                                    dragDx = 0f
-                                    dragDy = 0f
-                                },
-                                onDragCancel = {
-                                    dragDx = 0f
-                                    dragDy = 0f
-                                }
-                            )
-                        }
-                        .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenWatch)
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(56.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = active.video.thumbnail,
-                                contentDescription = active.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(width = 96.dp, height = 56.dp)
-                                    .background(Color.Black)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    active.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    active.channelName,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (playerController.queueIndex > 0) {
-                                IconButton(onClick = { playerController.playPrevious() }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            IconButton(onClick = { playerController.togglePlayPause() }, modifier = Modifier.size(36.dp)) {
-                                Icon(
-                                    if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause"
-                                )
-                            }
-                            if (playerController.queue.size > 1 || active.related.isNotEmpty()) {
-                                IconButton(onClick = { playerController.playNext() }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            IconButton(onClick = { playerController.stopAndClear() }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(2.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp)
-                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(frac)
-                                    .height(2.5.dp)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
                         }
                     }
                 }
