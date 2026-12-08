@@ -58,9 +58,10 @@ jobs:
           cargo clippy -p wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
 
       - name: Build native Rust libraries (arm64-v8a, armeabi-v7a, x86_64)
-        env:
-          NDK_BIN: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin
         run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_BIN="$SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -d "$NDK_BIN"
           export PATH="$NDK_BIN:$PATH"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang"
