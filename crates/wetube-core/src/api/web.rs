@@ -33,17 +33,24 @@ struct Session {
 fn session() -> &'static Mutex<Option<Session>> {
     static S: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
     S.get_or_init(|| {
-        let s: Option<Session> = crate::store::kv_get("web_session").and_then(|s| serde_json::from_str(&s).ok());
+        let s: Option<Session> =
+            crate::store::kv_get("web_session").and_then(|s| serde_json::from_str(&s).ok());
         Mutex::new(s.filter(|s| has_login(&s.cookies)))
     })
 }
 
 fn save(s: &Option<Session>) {
-    crate::store::kv_set("web_session", &s.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()).unwrap_or_default());
+    crate::store::kv_set(
+        "web_session",
+        &s.as_ref()
+            .map(|s| serde_json::to_string(s).unwrap_or_default())
+            .unwrap_or_default(),
+    );
 }
 
 fn has_login(c: &BTreeMap<String, String>) -> bool {
-    (c.contains_key("SAPISID") || c.contains_key("__Secure-3PAPISID")) && (c.contains_key("SID") || c.contains_key("__Secure-3PSID"))
+    (c.contains_key("SAPISID") || c.contains_key("__Secure-3PAPISID"))
+        && (c.contains_key("SID") || c.contains_key("__Secure-3PSID"))
 }
 
 /// Whether the browser sign-in is connected.
@@ -65,11 +72,16 @@ pub fn disconnect() {
 /// Stores a set of youtube.com cookies and checks they belong to a signed-in account.
 fn connect(cookies: BTreeMap<String, String>) -> Result<String> {
     if !has_login(&cookies) {
-        return Err(anyhow!("These cookies aren't from a signed-in YouTube session."));
+        return Err(anyhow!(
+            "These cookies aren't from a signed-in YouTube session."
+        ));
     }
     {
         let mut s = session().lock();
-        *s = Some(Session { cookies, account: None });
+        *s = Some(Session {
+            cookies,
+            account: None,
+        });
     }
     let name = match fetch_account_name() {
         Ok(n) => n,
@@ -89,12 +101,21 @@ fn connect(cookies: BTreeMap<String, String>) -> Result<String> {
 fn cookie_header() -> Option<String> {
     let s = session().lock();
     let s = s.as_ref()?;
-    Some(s.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+    Some(
+        s.cookies
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }
 
 fn sha1_hex(s: &str) -> String {
     use sha1::{Digest, Sha1};
-    Sha1::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha1::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The `Authorization` header youtube.com sends with its API calls.
@@ -102,13 +123,26 @@ fn sapisid_auth() -> Option<String> {
     let s = session().lock();
     let c = &s.as_ref()?.cookies;
     let ts = chrono::Utc::now().timestamp();
-    let parts: Vec<String> = [("SAPISIDHASH", "SAPISID"), ("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")]
-        .iter()
-        .filter_map(|(scheme, name)| {
-            let v = c.get(*name).or_else(|| if *name == "SAPISID" { c.get("__Secure-3PAPISID") } else { None })?;
-            Some(format!("{scheme} {ts}_{}", sha1_hex(&format!("{ts} {v} {ORIGIN}"))))
-        })
-        .collect();
+    let parts: Vec<String> = [
+        ("SAPISIDHASH", "SAPISID"),
+        ("SAPISID1PHASH", "__Secure-1PAPISID"),
+        ("SAPISID3PHASH", "__Secure-3PAPISID"),
+    ]
+    .iter()
+    .filter_map(|(scheme, name)| {
+        let v = c.get(*name).or_else(|| {
+            if *name == "SAPISID" {
+                c.get("__Secure-3PAPISID")
+            } else {
+                None
+            }
+        })?;
+        Some(format!(
+            "{scheme} {ts}_{}",
+            sha1_hex(&format!("{ts} {v} {ORIGIN}"))
+        ))
+    })
+    .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -134,7 +168,9 @@ pub fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
         ],
     )?;
     if status == 401 || status == 403 {
-        return Err(anyhow!("YouTube refused the browser session (HTTP {status}). Connect it again."));
+        return Err(anyhow!(
+            "YouTube refused the browser session (HTTP {status}). Connect it again."
+        ));
     }
     if status >= 400 {
         return Err(anyhow!("HTTP {status}"));
@@ -144,9 +180,16 @@ pub fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
 
 fn fetch_account_name() -> Result<String> {
     let r = web_call("account/account_menu", json!({}))?;
-    let header = crate::api::json::find(&r, "activeAccountHeaderRenderer").ok_or_else(|| anyhow!("not signed in"))?;
-    let name = header.get("accountName").map(crate::api::json::text).filter(|s| !s.is_empty());
-    let handle = header.get("channelHandle").map(crate::api::json::text).filter(|s| !s.is_empty());
+    let header = crate::api::json::find(&r, "activeAccountHeaderRenderer")
+        .ok_or_else(|| anyhow!("not signed in"))?;
+    let name = header
+        .get("accountName")
+        .map(crate::api::json::text)
+        .filter(|s| !s.is_empty());
+    let handle = header
+        .get("channelHandle")
+        .map(crate::api::json::text)
+        .filter(|s| !s.is_empty());
     name.or(handle).ok_or_else(|| anyhow!("not signed in"))
 }
 
@@ -179,19 +222,47 @@ fn find_browser() -> Option<(String, PathBuf)> {
     #[cfg(windows)]
     {
         let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+        let pf86 =
+            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let candidates = [
-            ("Google Chrome", format!(r"{pf}\Google\Chrome\Application\chrome.exe")),
-            ("Google Chrome", format!(r"{pf86}\Google\Chrome\Application\chrome.exe")),
-            ("Google Chrome", format!(r"{local}\Google\Chrome\Application\chrome.exe")),
-            ("Microsoft Edge", format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe")),
-            ("Microsoft Edge", format!(r"{pf}\Microsoft\Edge\Application\msedge.exe")),
-            ("Brave", format!(r"{pf}\BraveSoftware\Brave-Browser\Application\brave.exe")),
-            ("Brave", format!(r"{local}\BraveSoftware\Brave-Browser\Application\brave.exe")),
-            ("Chromium", format!(r"{local}\Chromium\Application\chrome.exe")),
+            (
+                "Google Chrome",
+                format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
+            ),
+            (
+                "Google Chrome",
+                format!(r"{pf86}\Google\Chrome\Application\chrome.exe"),
+            ),
+            (
+                "Google Chrome",
+                format!(r"{local}\Google\Chrome\Application\chrome.exe"),
+            ),
+            (
+                "Microsoft Edge",
+                format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+            ),
+            (
+                "Microsoft Edge",
+                format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"),
+            ),
+            (
+                "Brave",
+                format!(r"{pf}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ),
+            (
+                "Brave",
+                format!(r"{local}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ),
+            (
+                "Chromium",
+                format!(r"{local}\Chromium\Application\chrome.exe"),
+            ),
         ];
-        candidates.into_iter().map(|(n, p)| (n.to_string(), PathBuf::from(p))).find(|(_, p)| p.is_file())
+        candidates
+            .into_iter()
+            .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
+            .find(|(_, p)| p.is_file())
     }
     #[cfg(not(windows))]
     {
@@ -225,37 +296,69 @@ pub fn browser_name() -> Option<String> {
 }
 
 fn local_agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build().into()
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .http_status_as_error(false)
+        .build()
+        .into()
 }
 
 /// Asks the browser for its cookies over the DevTools protocol.
 fn cdp_cookies(port: u16) -> Result<Vec<Value>> {
-    let mut resp = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call()?;
+    let mut resp = local_agent()
+        .get(&format!("http://127.0.0.1:{port}/json/version"))
+        .call()?;
     let v: Value = serde_json::from_str(&resp.body_mut().read_to_string()?)?;
-    let ws = v.get("webSocketDebuggerUrl").and_then(Value::as_str).ok_or_else(|| anyhow!("no debugger url"))?.to_string();
+    let ws = v
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("no debugger url"))?
+        .to_string();
     let stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let (mut sock, _) = tungstenite::client(ws.as_str(), stream).map_err(|e| anyhow!("devtools: {e}"))?;
-    sock.send(tungstenite::Message::text(json!({ "id": 1, "method": "Storage.getCookies" }).to_string()))?;
+    let (mut sock, _) =
+        tungstenite::client(ws.as_str(), stream).map_err(|e| anyhow!("devtools: {e}"))?;
+    sock.send(tungstenite::Message::text(
+        json!({ "id": 1, "method": "Storage.getCookies" }).to_string(),
+    ))?;
     loop {
         let msg = sock.read()?;
         if let tungstenite::Message::Text(t) = msg {
             let v: Value = serde_json::from_str(t.as_str())?;
             if v.get("id").and_then(Value::as_i64) == Some(1) {
                 let _ = sock.close(None);
-                return Ok(v.pointer("/result/cookies").and_then(Value::as_array).cloned().unwrap_or_default());
+                return Ok(v
+                    .pointer("/result/cookies")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default());
             }
         }
     }
 }
 
 fn cdp_close(port: u16) {
-    let Ok(mut resp) = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call() else { return };
-    let Ok(v) = serde_json::from_str::<Value>(&resp.body_mut().read_to_string().unwrap_or_default()) else { return };
-    let Some(ws) = v.get("webSocketDebuggerUrl").and_then(Value::as_str) else { return };
-    let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return };
+    let Ok(mut resp) = local_agent()
+        .get(&format!("http://127.0.0.1:{port}/json/version"))
+        .call()
+    else {
+        return;
+    };
+    let Ok(v) =
+        serde_json::from_str::<Value>(&resp.body_mut().read_to_string().unwrap_or_default())
+    else {
+        return;
+    };
+    let Some(ws) = v.get("webSocketDebuggerUrl").and_then(Value::as_str) else {
+        return;
+    };
+    let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return;
+    };
     if let Ok((mut sock, _)) = tungstenite::client(ws, stream) {
-        let _ = sock.send(tungstenite::Message::text(json!({ "id": 2, "method": "Browser.close" }).to_string()));
+        let _ = sock.send(tungstenite::Message::text(
+            json!({ "id": 2, "method": "Browser.close" }).to_string(),
+        ));
         let _ = sock.flush();
     }
 }
@@ -267,7 +370,10 @@ fn youtube_cookies(list: &[Value]) -> BTreeMap<String, String> {
         if !(domain == "youtube.com" || domain.ends_with(".youtube.com")) {
             continue;
         }
-        if let (Some(n), Some(v)) = (c.get("name").and_then(Value::as_str), c.get("value").and_then(Value::as_str)) {
+        if let (Some(n), Some(v)) = (
+            c.get("name").and_then(Value::as_str),
+            c.get("value").and_then(Value::as_str),
+        ) {
             out.insert(n.to_string(), v.to_string());
         }
     }
@@ -283,12 +389,19 @@ pub fn browser_sign_in(cancel: Arc<AtomicBool>) -> Result<String> {
     let profile = crate::store::data_dir().join("signin-browser");
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile)?;
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--remote-debugging-port={port}"))
         .arg("--remote-allow-origins=http://127.0.0.1")
-        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--new-window",
+        ])
         .arg(SIGN_IN_URL);
     if let Some(p) = crate::store::proxy_setting() {
         cmd.arg(format!("--proxy-server={p}"));
@@ -308,7 +421,9 @@ pub fn browser_sign_in(cancel: Arc<AtomicBool>) -> Result<String> {
         if started.elapsed() > Duration::from_secs(20 * 60) {
             break Err(anyhow!("Sign-in timed out."));
         }
-        let Ok(list) = cdp_cookies(port) else { continue };
+        let Ok(list) = cdp_cookies(port) else {
+            continue;
+        };
         let cookies = youtube_cookies(&list);
         if has_login(&cookies) && cookies.contains_key("LOGIN_INFO") {
             break Ok(cookies);
@@ -361,12 +476,13 @@ pub fn import_cookies_txt(path: &std::path::Path) -> Result<String> {
 
 fn sts() -> Option<u64> {
     static STS: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
-    if let Some((v, at)) = *STS.lock() {
-        if at.elapsed() < Duration::from_secs(6 * 3600) {
-            return Some(v);
-        }
+    if let Some((v, at)) = *STS.lock()
+        && at.elapsed() < Duration::from_secs(6 * 3600)
+    {
+        return Some(v);
     }
-    let api = String::from_utf8(http::get_bytes("https://www.youtube.com/iframe_api", &[]).ok()?).ok()?;
+    let api =
+        String::from_utf8(http::get_bytes("https://www.youtube.com/iframe_api", &[]).ok()?).ok()?;
     let id: String = api
         .split("/s/player/")
         .nth(1)
@@ -374,10 +490,23 @@ fn sts() -> Option<u64> {
         .chars()
         .take_while(|c| c.is_ascii_hexdigit())
         .collect();
-    let js = String::from_utf8(http::get_bytes(&format!("https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js"), &[]).ok()?).ok()?;
-    let v: u64 = ["signatureTimestamp:", "sts:"]
-        .iter()
-        .find_map(|k| js.split(k).nth(1).and_then(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()))?;
+    let js = String::from_utf8(
+        http::get_bytes(
+            &format!("https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js"),
+            &[],
+        )
+        .ok()?,
+    )
+    .ok()?;
+    let v: u64 = ["signatureTimestamp:", "sts:"].iter().find_map(|k| {
+        js.split(k).nth(1).and_then(|t| {
+            t.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .ok()
+        })
+    })?;
     *STS.lock() = Some((v, Instant::now()));
     Some(v)
 }
@@ -402,9 +531,15 @@ impl Watch {
             body["playbackContext"] = json!({ "contentPlaybackContext": { "signatureTimestamp": sts, "html5Preference": "HTML5_PREF_WANTS" } });
         }
         let r = web_call("player", body)?;
-        let url = |k: &str| r.pointer(&format!("/playbackTracking/{k}/baseUrl")).and_then(Value::as_str).map(str::to_string);
-        let playback = url("videostatsPlaybackUrl").ok_or_else(|| anyhow!("no playback tracking"))?;
-        let watchtime = url("videostatsWatchtimeUrl").ok_or_else(|| anyhow!("no watchtime tracking"))?;
+        let url = |k: &str| {
+            r.pointer(&format!("/playbackTracking/{k}/baseUrl"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let playback =
+            url("videostatsPlaybackUrl").ok_or_else(|| anyhow!("no playback tracking"))?;
+        let watchtime =
+            url("videostatsWatchtimeUrl").ok_or_else(|| anyhow!("no watchtime tracking"))?;
         let len = r
             .pointer("/videoDetails/lengthSeconds")
             .and_then(Value::as_str)
@@ -415,10 +550,30 @@ impl Watch {
             use rand::Rng;
             const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
             let mut rng = rand::rng();
-            (0..16).map(|_| A[rng.random_range(0..A.len())] as char).collect()
+            (0..16)
+                .map(|_| A[rng.random_range(0..A.len())] as char)
+                .collect()
         };
-        let w = Watch { id: id.to_string(), playback, watchtime, cpn, len, started: Instant::now(), last_ping: Instant::now(), last_cmt: 0.0, pings: 0, playing: true };
-        w.get(&w.playback, &[("cmt", "0".into()), ("rtn", "0".into()), ("state", "playing".into())])?;
+        let w = Watch {
+            id: id.to_string(),
+            playback,
+            watchtime,
+            cpn,
+            len,
+            started: Instant::now(),
+            last_ping: Instant::now(),
+            last_cmt: 0.0,
+            pings: 0,
+            playing: true,
+        };
+        w.get(
+            &w.playback,
+            &[
+                ("cmt", "0".into()),
+                ("rtn", "0".into()),
+                ("state", "playing".into()),
+            ],
+        )?;
         Ok(w)
     }
 
@@ -465,22 +620,43 @@ impl Watch {
                 None => pairs.push((k.to_string(), v)),
             }
         }
-        let url = format!("{path}?{}", pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"));
+        let url = format!(
+            "{path}?{}",
+            pairs
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&")
+        );
         let cookie = cookie_header().unwrap_or_default();
         let referer = format!("https://www.youtube.com/watch?v={}", self.id);
-        http::get_bytes(&url, &[("Cookie", &cookie), ("Referer", &referer), ("Origin", ORIGIN)])?;
+        http::get_bytes(
+            &url,
+            &[
+                ("Cookie", &cookie),
+                ("Referer", &referer),
+                ("Origin", ORIGIN),
+            ],
+        )?;
         Ok(())
     }
 
     /// Reports the stretch watched since the last report, ending at `cmt`.
     fn report(&mut self, cmt: f64, playing: bool, last: bool) {
-        let st = if cmt >= self.last_cmt && cmt - self.last_cmt < 120.0 { self.last_cmt } else { cmt };
+        let st = if cmt >= self.last_cmt && cmt - self.last_cmt < 120.0 {
+            self.last_cmt
+        } else {
+            cmt
+        };
         let rtn = self.started.elapsed().as_secs_f64();
         let mut fields = vec![
             ("cmt", format!("{cmt:.3}")),
             ("st", format!("{st:.3}")),
             ("et", format!("{cmt:.3}")),
-            ("state", if playing { "playing" } else { "paused" }.to_string()),
+            (
+                "state",
+                if playing { "playing" } else { "paused" }.to_string(),
+            ),
             ("rtn", format!("{:.0}", rtn.max(1.0))),
             ("rti", format!("{:.0}", rtn.max(1.0))),
             ("idpj", "-1".into()),
@@ -489,10 +665,10 @@ impl Watch {
         if last {
             fields.push(("final", "1".into()));
         }
-        if let Err(e) = self.get(&self.watchtime, &fields) {
-            if cfg!(test) {
-                eprintln!("watchtime ping failed: {e}");
-            }
+        if let Err(e) = self.get(&self.watchtime, &fields)
+            && cfg!(test)
+        {
+            eprintln!("watchtime ping failed: {e}");
         }
         self.last_cmt = cmt;
         self.last_ping = Instant::now();
@@ -531,10 +707,10 @@ fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
                             cur = Watch::begin(&id, len).ok();
                         }
                         Event::Progress { id, t, playing } => {
-                            if let Some(w) = cur.as_mut().filter(|w| w.id == id) {
-                                if w.due() || playing != w.playing {
-                                    w.report(t, playing, false);
-                                }
+                            if let Some(w) = cur.as_mut().filter(|w| w.id == id)
+                                && (w.due() || playing != w.playing)
+                            {
+                                w.report(t, playing, false);
                             }
                         }
                         Event::Stop { id, t } => {
@@ -556,28 +732,49 @@ fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
 
 /// A video started playing.
 pub fn report_start(id: &str, len: f64) {
-    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
-        let _ = reporter().lock().send(Event::Start { id: id.to_string(), len });
+    if connected()
+        && !crate::store::incognito()
+        && crate::store::settings_snapshot().history_enabled
+    {
+        let _ = reporter().lock().send(Event::Start {
+            id: id.to_string(),
+            len,
+        });
     }
 }
 
 /// Playback position update; cheap to call often.
 pub fn report_progress(id: &str, t: f64, playing: bool) {
-    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
-        let _ = reporter().lock().send(Event::Progress { id: id.to_string(), t, playing });
+    if connected()
+        && !crate::store::incognito()
+        && crate::store::settings_snapshot().history_enabled
+    {
+        let _ = reporter().lock().send(Event::Progress {
+            id: id.to_string(),
+            t,
+            playing,
+        });
     }
 }
 
 /// The video was closed or replaced at position `t`.
 pub fn report_stop(id: &str, t: f64) {
-    if connected() && !crate::store::incognito() && crate::store::settings_snapshot().history_enabled {
-        let _ = reporter().lock().send(Event::Stop { id: id.to_string(), t });
+    if connected()
+        && !crate::store::incognito()
+        && crate::store::settings_snapshot().history_enabled
+    {
+        let _ = reporter().lock().send(Event::Stop {
+            id: id.to_string(),
+            t,
+        });
     }
 }
 
 /// `https://youtube.com/...` or `https://<anything>.youtube.com/...`, nothing else.
 fn is_youtube_https(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     // no user info or port tricks ("youtube.com@evil.example")
     !host.contains(['@', ':']) && (host == "youtube.com" || host.ends_with(".youtube.com"))
@@ -589,11 +786,17 @@ mod host_tests {
 
     #[::core::prelude::v1::test]
     fn only_youtube() {
-        assert!(is_youtube_https("https://s.youtube.com/api/stats/playback?x=1"));
-        assert!(is_youtube_https("https://www.youtube.com/api/stats/watchtime"));
+        assert!(is_youtube_https(
+            "https://s.youtube.com/api/stats/playback?x=1"
+        ));
+        assert!(is_youtube_https(
+            "https://www.youtube.com/api/stats/watchtime"
+        ));
         assert!(!is_youtube_https("http://s.youtube.com/api"));
         assert!(!is_youtube_https("https://youtube.com.evil.example/api"));
-        assert!(!is_youtube_https("https://www.youtube.com@evil.example/api"));
+        assert!(!is_youtube_https(
+            "https://www.youtube.com@evil.example/api"
+        ));
         assert!(!is_youtube_https("https://evilyoutube.com/api"));
     }
 }

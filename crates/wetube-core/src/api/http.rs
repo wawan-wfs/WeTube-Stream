@@ -4,8 +4,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
 
-pub const BROWSER_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 fn build_agent_with(
     global_timeout: Option<Duration>,
@@ -34,7 +33,12 @@ fn build_agent_with(
 }
 
 fn build_agent_for(ipv4_only: bool, proxy: &str) -> ureq::Agent {
-    build_agent_with(Some(Duration::from_secs(30)), Some(Duration::from_secs(60)), ipv4_only, proxy)
+    build_agent_with(
+        Some(Duration::from_secs(30)),
+        Some(Duration::from_secs(60)),
+        ipv4_only,
+        proxy,
+    )
 }
 
 fn build_agent() -> ureq::Agent {
@@ -44,7 +48,8 @@ fn build_agent() -> ureq::Agent {
 }
 
 fn agent() -> ureq::Agent {
-    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> = std::sync::OnceLock::new();
+    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> =
+        std::sync::OnceLock::new();
     let ipv4 = crate::store::settings_snapshot().ipv4_only;
     let proxy = crate::store::proxy_setting().unwrap_or_default();
     let mut guard = AGENT.get_or_init(|| Mutex::new(None)).lock();
@@ -105,7 +110,9 @@ pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
     }
     Err(anyhow!(
         "GET {url}: {}",
-        last_err.map(|e| e.to_string()).unwrap_or_else(|| "network error".into())
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "network error".into())
     ))
 }
 
@@ -120,7 +127,10 @@ pub fn get_json(url: &str) -> Result<Value> {
 
 /// Returns (status, json)
 pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
-    let mut resp = agent().get(url).header("Accept", "application/json").call()?;
+    let mut resp = agent()
+        .get(url)
+        .header("Accept", "application/json")
+        .call()?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -137,7 +147,9 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
             Some(build_agent())
         };
         let active_agent = client.unwrap_or_else(agent);
-        let mut req = active_agent.post(url).header("Content-Type", "application/json");
+        let mut req = active_agent
+            .post(url)
+            .header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -150,7 +162,10 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
                     .limit(64 * 1024 * 1024)
                     .read_to_string()?;
                 if status >= 400 {
-                    return Err(anyhow!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+                    return Err(anyhow!(
+                        "HTTP {status}: {}",
+                        text.chars().take(300).collect::<String>()
+                    ));
                 }
                 return serde_json::from_str(&text).context("invalid json");
             }
@@ -162,7 +177,9 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
     }
     Err(anyhow!(
         "POST {url}: {}",
-        last_err.map(|e| e.to_string()).unwrap_or_else(|| "network error".into())
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "network error".into())
     ))
 }
 
@@ -172,7 +189,9 @@ pub fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Re
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let mut resp = req.send(serde_json::to_vec(body)?).with_context(|| format!("POST {url}"))?;
+    let mut resp = req
+        .send(serde_json::to_vec(body)?)
+        .with_context(|| format!("POST {url}"))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -217,7 +236,9 @@ pub fn urlencode(s: &str) -> String {
     let mut o = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
             _ => o.push_str(&format!("%{b:02X}")),
         }
     }
@@ -232,7 +253,8 @@ pub fn urldecode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+                {
                     Ok(v) => {
                         out.push(v);
                         i += 3;

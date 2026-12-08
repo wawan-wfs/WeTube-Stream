@@ -46,6 +46,8 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "home.for_you",
     "home.popular",
     "home.continue_watching",
+    "watch.like",
+    "watch.dislike",
     "watch.share",
     "watch.save",
     "watch.chapters",
@@ -438,10 +440,15 @@ pub fn init_core(data_dir: &str) -> String {
         index: 0,
         title: i18n::t_for(&settings.ui_language, "home.all").to_string(),
     })
-    .chain(innertube::EXPLORE.iter().enumerate().map(|(i, (name, _))| CategoryDto {
-        index: i + 1,
-        title: (*name).to_string(),
-    }))
+    .chain(
+        innertube::EXPLORE
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| CategoryDto {
+                index: i + 1,
+                title: (*name).to_string(),
+            }),
+    )
     .collect();
     ok_json(json!({
         "settings": settings,
@@ -466,7 +473,10 @@ fn android_pct_to_core_pts(pct: u32) -> u32 {
     (((pct.clamp(50, 300) as f32) / 100.0) * 40.0).round() as u32
 }
 
-fn is_watched_completed(v: &VideoItem, watched: &std::collections::HashMap<String, (f64, f64)>) -> bool {
+fn is_watched_completed(
+    v: &VideoItem,
+    watched: &std::collections::HashMap<String, (f64, f64)>,
+) -> bool {
     watched
         .get(&v.id)
         .is_some_and(|&(prog, dur)| dur > 0.0 && (prog / dur) >= 0.90)
@@ -483,7 +493,10 @@ fn filter_feed_videos(videos: Vec<VideoItem>, s: &store::Settings) -> Vec<VideoI
         .collect()
 }
 
-fn split_items(items: Vec<Item>, s: &store::Settings) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
+fn split_items(
+    items: Vec<Item>,
+    s: &store::Settings,
+) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
     let watched = if s.hide_watched_in_feed {
         Some(store::progress_map())
     } else {
@@ -571,7 +584,10 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
                 .into_iter()
                 .filter(|v| !store::is_filtered(v, &s))
                 .collect();
-            let videos: Vec<VideoItem> = filter_feed_videos(filtered, &s).into_iter().take(80).collect();
+            let videos: Vec<VideoItem> = filter_feed_videos(filtered, &s)
+                .into_iter()
+                .take(80)
+                .collect();
             return ok_json(FeedPayload {
                 videos,
                 channels: Vec::new(),
@@ -585,17 +601,23 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
         let hs: Vec<_> = innertube::EXPLORE
             .iter()
             .take(4)
-            .map(|(_, id)| sc.spawn(move || innertube::explore(id).map(|p| p.items).unwrap_or_default()))
+            .map(|(_, id)| {
+                sc.spawn(move || innertube::explore(id).map(|p| p.items).unwrap_or_default())
+            })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        hs.into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     let mut videos = Vec::new();
     let mut iters: Vec<_> = lists
         .into_iter()
-        .map(|l| l.into_iter().filter_map(|i| match i {
-            Item::Video(v) => Some(v),
-            _ => None,
-        }))
+        .map(|l| {
+            l.into_iter().filter_map(|i| match i {
+                Item::Video(v) => Some(v),
+                _ => None,
+            })
+        })
         .collect();
     let mut seen = std::collections::HashSet::new();
     loop {
@@ -809,13 +831,22 @@ pub fn get_watch_bundle(video_id: &str, quality: i32, audio_only: bool) -> Strin
     get_watch_bundle_inner(video_id, quality, audio_only, true)
 }
 
-pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, record_history: bool) -> String {
+pub fn get_watch_bundle_inner(
+    video_id: &str,
+    quality: i32,
+    audio_only: bool,
+    record_history: bool,
+) -> String {
     let vid = video_id.trim();
     if vid.is_empty() {
         return err_json("Empty video ID");
     }
     let s = store::settings_snapshot();
-    let target_q: u32 = if quality < 0 { s.default_quality } else { quality as u32 };
+    let target_q: u32 = if quality < 0 {
+        s.default_quality
+    } else {
+        quality as u32
+    };
 
     let (watch_res, stream_res, sb_res, ryd_res, dearrow_res) = std::thread::scope(|sc| {
         let h_watch = sc.spawn(|| innertube::watch_next(vid, None));
@@ -847,8 +878,12 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
             }
         });
         (
-            h_watch.join().unwrap_or_else(|_| Err(anyhow::anyhow!("watch thread failed"))),
-            h_stream.join().unwrap_or_else(|_| Err(anyhow::anyhow!("stream thread failed"))),
+            h_watch
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("watch thread failed"))),
+            h_stream
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("stream thread failed"))),
             h_sb.join().unwrap_or_default(),
             h_ryd.join().unwrap_or(None),
             h_da.join().unwrap_or(None),
@@ -878,18 +913,13 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
     let best_muxed = stream_info.muxed.iter().max_by_key(|m| m.height);
     let muxed_height = best_muxed.map(|m| m.height).filter(|&h| h > 0);
     let muxed_url = best_muxed.map(|m| proxy::local_url(&m.url, m.content_length, &m.mime));
-    let use_hls = hls_only_mode || stream_info.is_live || (video_url.is_none() && muxed_url.is_none());
+    let use_hls =
+        hls_only_mode || stream_info.is_live || (video_url.is_none() && muxed_url.is_none());
     let hls_url = if use_hls {
         stream_info
             .hls_url
             .as_deref()
-            .map(|u| {
-                if hls_only_mode {
-                    proxy::local_hls(u, target_q, None)
-                } else {
-                    u.to_string()
-                }
-            })
+            .map(|u| proxy::local_hls(u, target_q, None))
     } else {
         stream_info.hls_url.clone()
     };
@@ -913,7 +943,11 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
         stream_info.title.clone()
     };
     let (final_title, dearrow_applied) = if s.dearrow_titles {
-        if let Some(title) = dearrow_res.as_ref().and_then(|b| b.title.as_ref()).filter(|t| !t.is_empty()) {
+        if let Some(title) = dearrow_res
+            .as_ref()
+            .and_then(|b| b.title.as_ref())
+            .filter(|t| !t.is_empty())
+        {
             (title.clone(), true)
         } else {
             (raw_title, false)
@@ -949,7 +983,9 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
         channel_id: (!channel_id.is_empty()).then_some(channel_id.clone()),
         channel_avatar: watch.channel.avatar.clone(),
         thumbnail: thumb,
-        duration_text: Some(wetube_core::api::json::format_duration(stream_info.length_secs)),
+        duration_text: Some(wetube_core::api::json::format_duration(
+            stream_info.length_secs,
+        )),
         duration_secs: Some(stream_info.length_secs),
         views_text: (!watch.views_text.is_empty()).then_some(watch.views_text.clone()),
         published_text: (!watch.date_text.is_empty()).then_some(watch.date_text.clone()),
@@ -1248,7 +1284,11 @@ pub fn remove_history_item(video_id: &str) -> String {
 
 pub fn get_channel_speed(channel_id: &str) -> String {
     let cid = channel_id.trim();
-    ok_json(if cid.is_empty() { None } else { store::channel_speed(cid) })
+    ok_json(if cid.is_empty() {
+        None
+    } else {
+        store::channel_speed(cid)
+    })
 }
 
 pub fn set_channel_speed(channel_id: &str, speed: f64) -> String {
@@ -1839,10 +1879,15 @@ pub fn block_channel(channel_id: &str, name: &str) -> String {
     if cid.is_empty() {
         return err_json("Empty channel ID");
     }
-    let cname = if name.trim().is_empty() { cid } else { name.trim() };
+    let cname = if name.trim().is_empty() {
+        cid
+    } else {
+        name.trim()
+    };
     store::update_settings(|s| {
         if !s.blocked_channels.iter().any(|(id, _)| id == cid) {
-            s.blocked_channels.push((cid.to_string(), cname.to_string()));
+            s.blocked_channels
+                .push((cid.to_string(), cname.to_string()));
         }
     });
     ok_json(current_settings_dto())
@@ -1949,7 +1994,15 @@ pub fn get_shorts_feed(continuation: Option<&str>) -> String {
         Ok((items, cont)) if !items.is_empty() => {
             let videos: Vec<VideoItem> = items
                 .into_iter()
-                .filter(|v| !store::is_filtered(&VideoItem { is_short: false, ..v.clone() }, &s))
+                .filter(|v| {
+                    !store::is_filtered(
+                        &VideoItem {
+                            is_short: false,
+                            ..v.clone()
+                        },
+                        &s,
+                    )
+                })
                 .collect();
             ok_json(FeedPayload {
                 videos,
@@ -2057,7 +2110,13 @@ mod tests {
         let note: Value = serde_json::from_str(&add_note(&vj, 42.0, "Chorus hook")).unwrap();
         let nid = note["data"]["id"].as_i64().unwrap();
         let notes: Value = serde_json::from_str(&get_notes("dQw4w9WgXcQ")).unwrap();
-        assert!(notes["data"].as_array().unwrap().iter().any(|n| n["id"] == nid));
+        assert!(
+            notes["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == nid)
+        );
         delete_note(nid);
     }
 
@@ -2066,7 +2125,10 @@ mod tests {
         for &key in super::MOBILE_I18N_KEYS {
             let en = i18n::t_for("en", key);
             assert_ne!(en, key, "Missing English translation for mobile key {key}");
-            assert!(!i18n::t_for("id", key).is_empty(), "Empty Indonesian translation for {key}");
+            assert!(
+                !i18n::t_for("id", key).is_empty(),
+                "Empty Indonesian translation for {key}"
+            );
         }
     }
 
@@ -2078,7 +2140,13 @@ mod tests {
         let renamed: Value = serde_json::from_str(&rename_profile(pid, "Pro Gaming")).unwrap();
         assert_eq!(renamed["ok"], true);
         let list: Value = serde_json::from_str(&get_profiles()).unwrap();
-        assert!(list["data"].as_array().unwrap().iter().any(|p| p["id"] == pid && p["name"] == "Pro Gaming"));
+        assert!(
+            list["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == pid && p["name"] == "Pro Gaming")
+        );
         delete_profile(pid);
 
         let spd: Value = serde_json::from_str(&set_channel_speed("UCtestSpd1", 1.75)).unwrap();
@@ -2104,15 +2172,23 @@ mod tests {
         ensure_test_dir();
         // Simulates Kotlin Json(encodeDefaults = false) omitting default booleans
         let minimal_json = r#"{"id":"partVid1234","title":"Partial Video","channel_name":"Chan"}"#;
-        let prog: Value = serde_json::from_str(&record_progress(minimal_json, 95.0, 100.0)).unwrap();
+        let prog: Value =
+            serde_json::from_str(&record_progress(minimal_json, 95.0, 100.0)).unwrap();
         assert_eq!(prog["ok"], true);
-        let note: Value = serde_json::from_str(&add_note(minimal_json, 12.0, "Check point")).unwrap();
+        let note: Value =
+            serde_json::from_str(&add_note(minimal_json, 12.0, "Check point")).unwrap();
         assert_eq!(note["ok"], true);
         let nid = note["data"]["id"].as_i64().unwrap();
         delete_note(nid);
 
-        assert_eq!(super::core_pts_to_android_pct(super::android_pct_to_core_pts(100)), 100);
-        assert_eq!(super::core_pts_to_android_pct(super::android_pct_to_core_pts(140)), 140);
+        assert_eq!(
+            super::core_pts_to_android_pct(super::android_pct_to_core_pts(100)),
+            100
+        );
+        assert_eq!(
+            super::core_pts_to_android_pct(super::android_pct_to_core_pts(140)),
+            140
+        );
 
         let mut s = store::settings_snapshot().as_ref().clone();
         s.hide_watched_in_feed = true;
@@ -2131,6 +2207,12 @@ mod tests {
         assert_eq!(kept[0].id, "freshVid999");
 
         let pls: Value = serde_json::from_str(&get_playlists()).unwrap();
-        assert!(pls["data"].as_array().unwrap().iter().any(|p| p["protected"].is_boolean()));
+        assert!(
+            pls["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["protected"].is_boolean())
+        );
     }
 }

@@ -13,7 +13,8 @@ const VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U
 const ANDROID_SDK_VERSION: &str = "20.10.38";
 const ANDROID_SDK_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip";
 
-static VISITOR_DATA: parking_lot::Mutex<Option<(String, std::time::Instant)>> = parking_lot::Mutex::new(None);
+static VISITOR_DATA: parking_lot::Mutex<Option<(String, std::time::Instant)>> =
+    parking_lot::Mutex::new(None);
 static IOS_VISITOR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 
 pub fn reset_visitor_data() {
@@ -23,7 +24,10 @@ pub fn reset_visitor_data() {
 
 fn is_bot_or_login_err(err: &anyhow::Error) -> bool {
     let msg = err.to_string().to_lowercase();
-    msg.contains("bot") || msg.contains("sign in") || msg.contains("login_required") || msg.contains("confirm")
+    msg.contains("bot")
+        || msg.contains("sign in")
+        || msg.contains("login_required")
+        || msg.contains("confirm")
 }
 
 /// yt-dlp extractor arguments for the iOS client, including the formats yt-dlp
@@ -33,7 +37,11 @@ pub const YTDLP_IOS: &str = "youtube:player_client=ios;formats=missing_pot";
 /// Whether a failed yt-dlp run is worth retrying through the iOS client.
 pub fn retry_with_ios(err: &str) -> bool {
     let e = err.to_lowercase();
-    !e.contains("cancelled") && (e.contains("not available") || e.contains("unavailable") || e.contains("requested format") || e.contains("reloaded"))
+    !e.contains("cancelled")
+        && (e.contains("not available")
+            || e.contains("unavailable")
+            || e.contains("requested format")
+            || e.contains("reloaded"))
 }
 
 /// Resolves playable streams for a video (cached for a few hours).
@@ -91,7 +99,8 @@ fn resolve(video_id: &str) -> Result<StreamInfo> {
 
 fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
     let mode = crate::store::settings_snapshot().stream_backend.clone();
-    let has_playable = |i: &StreamInfo| !i.video.is_empty() || !i.muxed.is_empty() || i.hls_url.is_some();
+    let has_playable =
+        |i: &StreamInfo| !i.video.is_empty() || !i.muxed.is_empty() || i.hls_url.is_some();
     match mode.as_str() {
         "ytdlp" if !cfg!(target_os = "android") => ytdlp_streams(video_id),
         // a chosen client first, the other built-in ones if it fails
@@ -99,12 +108,24 @@ fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
             .or_else(|e| ios(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
             .or_else(|e| {
                 android_vr(video_id)
-                    .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+                    .and_then(|i| {
+                        if has_playable(&i) {
+                            Ok(i)
+                        } else {
+                            Err(anyhow!("Android VR returned no playable formats"))
+                        }
+                    })
                     .map_err(|e2| anyhow!("{e}\n{e2}"))
             })
             .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\n{e2}"))),
         "android_vr" => android_vr(video_id)
-            .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+            .and_then(|i| {
+                if has_playable(&i) {
+                    Ok(i)
+                } else {
+                    Err(anyhow!("Android VR returned no playable formats"))
+                }
+            })
             .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
             .or_else(|e| visionos(video_id).map_err(|e2| anyhow!("{e}\n{e2}")))
             .or_else(|e| ios(video_id).map_err(|e2| anyhow!("{e}\n{e2}"))),
@@ -115,7 +136,14 @@ fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
             let vision = visionos(video_id);
             if crate::perf::on() {
                 match &vision {
-                    Ok(i) => eprintln!("[streams] visionos ok in {:?}: {} variants, hls={:?}", t.elapsed(), i.video.len(), i.hls_url.as_deref().map(|u| &u[..u.len().min(80)])),
+                    Ok(i) => eprintln!(
+                        "[streams] visionos ok in {:?}: {} variants, hls={:?}",
+                        t.elapsed(),
+                        i.video.len(),
+                        i.hls_url
+                            .as_deref()
+                            .map(|u| u.chars().take(80).collect::<String>())
+                    ),
                     Err(e) => eprintln!("[streams] visionos failed in {:?}: {e}", t.elapsed()),
                 }
             }
@@ -131,14 +159,24 @@ fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
             };
             if cfg!(target_os = "android") {
                 return android_vr(video_id)
-                    .and_then(|i| if has_playable(&i) { Ok(i) } else { Err(anyhow!("Android VR returned no playable formats")) })
+                    .and_then(|i| {
+                        if has_playable(&i) {
+                            Ok(i)
+                        } else {
+                            Err(anyhow!("Android VR returned no playable formats"))
+                        }
+                    })
                     .map_err(|e| anyhow!("{vision_err}\nAndroid VR: {e}"))
-                    .or_else(|e| android_sdk(video_id).map_err(|e2| anyhow!("{e}\nAndroid: {e2}")));
+                    .or_else(|e| {
+                        android_sdk(video_id).map_err(|e2| anyhow!("{e}\nAndroid: {e2}"))
+                    });
             }
             let id = video_id.to_string();
             let vr = std::thread::spawn(move || android_vr(&id));
             let yd = ytdlp_streams(video_id);
-            let vr = vr.join().unwrap_or_else(|_| Err(anyhow!("innertube thread panicked")));
+            let vr = vr
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("innertube thread panicked")));
             match (yd, vr) {
                 (Ok(mut y), Ok(v)) => {
                     if y.storyboard.is_none() {
@@ -152,8 +190,11 @@ fn resolve_inner(video_id: &str) -> Result<StreamInfo> {
                 (Ok(y), Err(_)) => Ok(y),
                 // without yt-dlp, Innertube formats are the best we have
                 (Err(_), Ok(v)) if has_playable(&v) => Ok(v),
-                (Err(e1), Ok(_)) => android_sdk(video_id).map_err(|e3| anyhow!("{vision_err}\nyt-dlp: {e1}\nAndroid: {e3}")),
-                (Err(e1), Err(e2)) => android_sdk(video_id).map_err(|e3| anyhow!("{vision_err}\nyt-dlp: {e1}\nInnertube: {e2}\nAndroid: {e3}")),
+                (Err(e1), Ok(_)) => android_sdk(video_id)
+                    .map_err(|e3| anyhow!("{vision_err}\nyt-dlp: {e1}\nAndroid: {e3}")),
+                (Err(e1), Err(e2)) => android_sdk(video_id).map_err(|e3| {
+                    anyhow!("{vision_err}\nyt-dlp: {e1}\nInnertube: {e2}\nAndroid: {e3}")
+                }),
             }
         }
     }
@@ -185,11 +226,13 @@ fn extract_url_expire_secs(url: &str) -> Option<i64> {
 
 fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
     let mut earliest = now_unix + CACHE_TTL_SECS;
-    for url in info
-        .hls_url
-        .iter()
-        .chain(info.video.iter().chain(info.audio.iter()).chain(info.muxed.iter()).map(|f| &f.url))
-    {
+    for url in info.hls_url.iter().chain(
+        info.video
+            .iter()
+            .chain(info.audio.iter())
+            .chain(info.muxed.iter())
+            .map(|f| &f.url),
+    ) {
         if let Some(exp) = extract_url_expire_secs(url) {
             earliest = earliest.min(exp - 300);
         }
@@ -200,7 +243,9 @@ fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
 fn cache_get(id: &str) -> Option<StreamInfo> {
     let now = crate::api::json::now();
     let c = cache().lock();
-    c.get(id).filter(|(_, expires_at)| now < *expires_at).map(|(i, _)| i.clone())
+    c.get(id)
+        .filter(|(_, expires_at)| now < *expires_at)
+        .map(|(i, _)| i.clone())
 }
 
 fn cache_put(id: &str, info: &StreamInfo) {
@@ -226,8 +271,11 @@ pub fn invalidate(id: &str) {
 }
 
 fn inflight_lock(id: &str) -> std::sync::Arc<parking_lot::Mutex<()>> {
-    static L: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, std::sync::Arc<parking_lot::Mutex<()>>>>> =
-        std::sync::OnceLock::new();
+    static L: std::sync::OnceLock<
+        parking_lot::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<parking_lot::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
     let mut m = L.get_or_init(Default::default).lock();
     if m.len() > 200 {
         m.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
@@ -244,8 +292,16 @@ pub fn visitor_data() -> Option<String> {
         return Some(v);
     }
     let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": crate::api::innertube::WEB_VERSION, "hl": "en", "gl": "US" } } });
-    let r = http::post_json("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false", &body, &[]).ok()?;
-    let v = r.pointer("/responseContext/visitorData")?.as_str()?.to_string();
+    let r = http::post_json(
+        "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+        &body,
+        &[],
+    )
+    .ok()?;
+    let v = r
+        .pointer("/responseContext/visitorData")?
+        .as_str()?
+        .to_string();
     *VISITOR_DATA.lock() = Some((v.clone(), std::time::Instant::now()));
     Some(v)
 }
@@ -254,7 +310,8 @@ const VISION_VERSION: &str = "1.02";
 const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 const IOS_VERSION: &str = "20.10.4";
-const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const IOS_UA: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 /// An Apple Innertube client whose player response carries a usable HLS manifest.
 struct HlsClient {
@@ -272,19 +329,22 @@ struct HlsClient {
 /// response, playback from its HLS manifest (variants up to 4K with separate
 /// audio renditions).
 fn visionos(video_id: &str) -> Result<StreamInfo> {
-    hls_client(video_id, HlsClient {
-        label: "visionOS",
-        source: "visionos",
-        id: "101",
-        version: VISION_VERSION,
-        ua: VISION_UA,
-        client: json!({
-            "clientName": "VISIONOS", "clientVersion": VISION_VERSION,
-            "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
-            "osName": "visionOS", "osVersion": "26.5.23O471",
-        }),
-        visitor: true,
-    })
+    hls_client(
+        video_id,
+        HlsClient {
+            label: "visionOS",
+            source: "visionos",
+            id: "101",
+            version: VISION_VERSION,
+            ua: VISION_UA,
+            client: json!({
+                "clientName": "VISIONOS", "clientVersion": VISION_VERSION,
+                "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+                "osName": "visionOS", "osVersion": "26.5.23O471",
+            }),
+            visitor: true,
+        },
+    )
 }
 
 /// iOS client: the same HLS playback as visionOS, and it also plays videos
@@ -292,23 +352,28 @@ fn visionos(video_id: &str) -> Result<StreamInfo> {
 /// The iOS client's HLS master playlist for a video (used to download videos
 /// made for kids, which yt-dlp gets no formats for).
 pub fn ios_hls_manifest(video_id: &str) -> Result<String> {
-    ios(video_id)?.hls_url.ok_or_else(|| anyhow!("iOS: no HLS manifest"))
+    ios(video_id)?
+        .hls_url
+        .ok_or_else(|| anyhow!("iOS: no HLS manifest"))
 }
 
 fn ios(video_id: &str) -> Result<StreamInfo> {
-    hls_client(video_id, HlsClient {
-        label: "iOS",
-        source: "ios",
-        id: "5",
-        version: IOS_VERSION,
-        ua: IOS_UA,
-        client: json!({
-            "clientName": "IOS", "clientVersion": IOS_VERSION,
-            "deviceMake": "Apple", "deviceModel": "iPhone16,2",
-            "osName": "iPhone", "osVersion": "18.3.2.22D82",
-        }),
-        visitor: false,
-    })
+    hls_client(
+        video_id,
+        HlsClient {
+            label: "iOS",
+            source: "ios",
+            id: "5",
+            version: IOS_VERSION,
+            ua: IOS_UA,
+            client: json!({
+                "clientName": "IOS", "clientVersion": IOS_VERSION,
+                "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                "osName": "iPhone", "osVersion": "18.3.2.22D82",
+            }),
+            visitor: false,
+        },
+    )
 }
 
 /// The visitor id that last got the iOS client an HLS manifest. YouTube puts
@@ -340,10 +405,20 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
         if !vd.is_empty() {
             headers.push(("X-Goog-Visitor-Id", vd));
         }
-        let r = http::post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body, &headers)?;
-        let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
+        let r = http::post_json(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            &body,
+            &headers,
+        )?;
+        let status = r
+            .pointer("/playabilityStatus/status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if status != "OK" {
-            let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
+            let reason = r
+                .pointer("/playabilityStatus/reason")
+                .and_then(Value::as_str)
+                .unwrap_or(status);
             return Err(anyhow!("{label}: {reason}"));
         }
         Ok(r)
@@ -356,7 +431,9 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
                 reset_visitor_data();
                 match call("") {
                     Ok(res) => res,
-                    Err(e2) if is_bot_or_login_err(&e2) => call(&visitor_data().unwrap_or_default())?,
+                    Err(e2) if is_bot_or_login_err(&e2) => {
+                        call(&visitor_data().unwrap_or_default())?
+                    }
                     Err(e2) => return Err(e2),
                 }
             }
@@ -367,11 +444,17 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
         let mut last: Option<Result<Value>> = None;
         for attempt in 0..4 {
             let kept = IOS_VISITOR.lock().clone();
-            let vd = if attempt % 2 == 0 { kept.clone() } else { String::new() };
+            let vd = if attempt % 2 == 0 {
+                kept.clone()
+            } else {
+                String::new()
+            };
             match call(&vd) {
                 Ok(r) if has_hls(&r) => {
                     if vd.is_empty()
-                        && let Some(v) = r.pointer("/responseContext/visitorData").and_then(Value::as_str)
+                        && let Some(v) = r
+                            .pointer("/responseContext/visitorData")
+                            .and_then(Value::as_str)
                     {
                         *IOS_VISITOR.lock() = v.to_string();
                     }
@@ -394,7 +477,10 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
         last.unwrap_or_else(|| Err(anyhow!("{label}: no response")))?
     };
     let mut info = parse_player(&r);
-    let hls = info.hls_url.clone().ok_or_else(|| anyhow!("{label}: no HLS manifest"))?;
+    let hls = info
+        .hls_url
+        .clone()
+        .ok_or_else(|| anyhow!("{label}: no HLS manifest"))?;
     // adaptive URLs from this client need a PO token; only the HLS path is usable
     info.audio.clear();
     info.muxed.clear();
@@ -413,25 +499,31 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
     let text = http::get_text(master_url)?;
     let attr = |l: &str, k: &str| -> Option<String> {
         let rest = l.split(&format!("{k}=")).nth(1)?;
-        Some(if let Some(q) = rest.strip_prefix('"') { q.split('"').next()?.to_string() } else { rest.split(',').next()?.to_string() })
+        Some(if let Some(q) = rest.strip_prefix('"') {
+            q.split('"').next()?.to_string()
+        } else {
+            rest.split(',').next()?.to_string()
+        })
     };
     let mut out: Vec<StreamFormat> = Vec::new();
     let mut audio: Vec<StreamFormat> = Vec::new();
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
         if l.starts_with("#EXT-X-MEDIA") && l.contains("TYPE=AUDIO") {
-            if let Some(name) = hls_media_name(l) {
-                if !audio.iter().any(|a| a.audio_language.as_deref() == Some(name.as_str())) {
-                    audio.push(StreamFormat {
-                        mime: "audio/hls".into(),
-                        is_audio: true,
-                        audio_default: name.to_lowercase().contains("original"),
-                        // the rendition's language code
-                        quality_label: attr(l, "LANGUAGE").unwrap_or_default(),
-                        audio_language: Some(name),
-                        ..Default::default()
-                    });
-                }
+            if let Some(name) = hls_media_name(l)
+                && !audio
+                    .iter()
+                    .any(|a| a.audio_language.as_deref() == Some(name.as_str()))
+            {
+                audio.push(StreamFormat {
+                    mime: "audio/hls".into(),
+                    is_audio: true,
+                    audio_default: name.to_lowercase().contains("original"),
+                    // the rendition's language code
+                    quality_label: attr(l, "LANGUAGE").unwrap_or_default(),
+                    audio_language: Some(name),
+                    ..Default::default()
+                });
             }
             continue;
         }
@@ -440,14 +532,24 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
         }
         let Some(url) = lines.next() else { break };
         let (w, h) = attr(l, "RESOLUTION")
-            .and_then(|r| r.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+            .and_then(|r| {
+                r.split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            })
             .unwrap_or((0, 0));
-        let fps = attr(l, "FRAME-RATE").and_then(|f| f.parse::<f64>().ok()).unwrap_or(0.0) as u32;
-        let bitrate = attr(l, "BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0);
+        let fps = attr(l, "FRAME-RATE")
+            .and_then(|f| f.parse::<f64>().ok())
+            .unwrap_or(0.0) as u32;
+        let bitrate = attr(l, "BANDWIDTH")
+            .and_then(|b| b.parse().ok())
+            .unwrap_or(0);
         let class = quality_class(w, h);
         let codecs = attr(l, "CODECS").unwrap_or_default();
         // one entry per quality: keep SDR over HDR, then the higher-bitrate variant
-        if let Some(e) = out.iter_mut().find(|e| quality_class(e.width, e.height) == class && e.fps == fps) {
+        if let Some(e) = out
+            .iter_mut()
+            .find(|e| quality_class(e.width, e.height) == class && e.fps == fps)
+        {
             let key = |c: &str, b: u64| (!is_hdr_codecs(c), b);
             if key(&codecs, bitrate) > key(&e.codecs, e.bitrate) {
                 e.bitrate = bitrate;
@@ -465,7 +567,14 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
             width: w,
             height: h,
             fps,
-            quality_label: format!("{class}p{}", if fps > 30 { fps.to_string() } else { String::new() }),
+            quality_label: format!(
+                "{class}p{}",
+                if fps > 30 {
+                    fps.to_string()
+                } else {
+                    String::new()
+                }
+            ),
             ..Default::default()
         });
     }
@@ -477,7 +586,10 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
 
 /// NAME="..." of an #EXT-X-MEDIA line.
 pub fn hls_media_name(l: &str) -> Option<String> {
-    let rest = l.split(",NAME=\"").nth(1).or_else(|| l.split(":NAME=\"").nth(1))?;
+    let rest = l
+        .split(",NAME=\"")
+        .nth(1)
+        .or_else(|| l.split(":NAME=\"").nth(1))?;
     Some(rest.split('"').next()?.to_string())
 }
 
@@ -491,7 +603,11 @@ pub fn hls_audio_choice(info: &StreamInfo, picked: Option<&str>) -> Option<Strin
         return Some(p.to_string());
     }
     let st = crate::store::settings_snapshot();
-    let original = info.audio.iter().find(|a| a.audio_default).and_then(|a| a.audio_language.clone());
+    let original = info
+        .audio
+        .iter()
+        .find(|a| a.audio_default)
+        .and_then(|a| a.audio_language.clone());
     if !st.original_audio {
         let lang = st.language.to_lowercase();
         if let Some(a) = info.audio.iter().find(|a| {
@@ -528,10 +644,20 @@ fn android_vr(video_id: &str) -> Result<StreamInfo> {
             "racyCheckOk": true,
             "context": { "client": client }
         });
-        let r = http::post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body, &headers)?;
-        let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
+        let r = http::post_json(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            &body,
+            &headers,
+        )?;
+        let status = r
+            .pointer("/playabilityStatus/status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if status != "OK" {
-            let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
+            let reason = r
+                .pointer("/playabilityStatus/reason")
+                .and_then(Value::as_str)
+                .unwrap_or(status);
             return Err(anyhow!("{reason}"));
         }
         let mut info = parse_player(&r);
@@ -612,9 +738,15 @@ fn android_sdk(video_id: &str) -> Result<StreamInfo> {
             ("X-YouTube-Client-Version", ANDROID_SDK_VERSION),
         ],
     )?;
-    let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
+    let status = r
+        .pointer("/playabilityStatus/status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if status != "OK" {
-        let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
+        let reason = r
+            .pointer("/playabilityStatus/reason")
+            .and_then(Value::as_str)
+            .unwrap_or(status);
         return Err(anyhow!("{reason}"));
     }
     let mut info = parse_player(&r);
@@ -631,7 +763,10 @@ fn parse_format(f: &Value) -> Option<StreamFormat> {
     let (mime, codecs) = match mime_full.split_once(';') {
         Some((m, c)) => (
             m.trim().to_string(),
-            c.trim().trim_start_matches("codecs=").trim_matches('"').to_string(),
+            c.trim()
+                .trim_start_matches("codecs=")
+                .trim_matches('"')
+                .to_string(),
         ),
         None => (mime_full.to_string(), String::new()),
     };
@@ -644,13 +779,23 @@ fn parse_format(f: &Value) -> Option<StreamFormat> {
         width: f.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
         height: f.get("height").and_then(Value::as_u64).unwrap_or(0) as u32,
         fps: f.get("fps").and_then(Value::as_u64).unwrap_or(0) as u32,
-        quality_label: f.get("qualityLabel").and_then(Value::as_str).unwrap_or("").to_string(),
+        quality_label: f
+            .get("qualityLabel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         audio_language: f
             .pointer("/audioTrack/displayName")
             .and_then(Value::as_str)
             .map(str::to_string),
-        audio_default: f.pointer("/audioTrack/audioIsDefault").and_then(Value::as_bool).unwrap_or(true),
-        content_length: f.get("contentLength").and_then(Value::as_str).and_then(|c| c.parse().ok()),
+        audio_default: f
+            .pointer("/audioTrack/audioIsDefault")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        content_length: f
+            .get("contentLength")
+            .and_then(Value::as_str)
+            .and_then(|c| c.parse().ok()),
         is_muxed: false,
         mime,
         codecs,
@@ -665,14 +810,21 @@ fn parse_player(r: &Value) -> StreamInfo {
         title: s(&vd, "/title").unwrap_or_default(),
         author: s(&vd, "/author").unwrap_or_default(),
         channel_id: s(&vd, "/channelId").unwrap_or_default(),
-        length_secs: s(&vd, "/lengthSeconds").and_then(|x| x.parse().ok()).unwrap_or(0),
+        length_secs: s(&vd, "/lengthSeconds")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0),
         view_count: s(&vd, "/viewCount").and_then(|x| x.parse().ok()),
         description: s(&vd, "/shortDescription").unwrap_or_default(),
         is_live: vd.get("isLive").and_then(Value::as_bool).unwrap_or(false),
         hls_url: s(&sd, "/hlsManifestUrl"),
         ..Default::default()
     };
-    for f in sd.get("adaptiveFormats").and_then(Value::as_array).into_iter().flatten() {
+    for f in sd
+        .get("adaptiveFormats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(sf) = parse_format(f) {
             if sf.is_audio {
                 info.audio.push(sf);
@@ -681,7 +833,12 @@ fn parse_player(r: &Value) -> StreamInfo {
             }
         }
     }
-    for f in sd.get("formats").and_then(Value::as_array).into_iter().flatten() {
+    for f in sd
+        .get("formats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(mut sf) = parse_format(f) {
             sf.is_muxed = true;
             info.muxed.push(sf);
@@ -725,10 +882,7 @@ pub fn parse_storyboard(spec: &str) -> Option<Storyboard> {
     if f.len() < 8 {
         return None;
     }
-    let url = base
-        .replace("$L", &li.to_string())
-        .replace("$N", f[6])
-        + &format!("&sigh={}", f[7]);
+    let url = base.replace("$L", &li.to_string()).replace("$N", f[6]) + &format!("&sigh={}", f[7]);
     Some(Storyboard {
         url_template: url,
         width: f[0].parse().ok()?,
@@ -741,11 +895,13 @@ pub fn parse_storyboard(spec: &str) -> Option<Storyboard> {
 }
 
 fn sort_formats(info: &mut StreamInfo) {
-    info.video.sort_by(|a, b| (b.height, b.fps, b.bitrate).cmp(&(a.height, a.fps, a.bitrate)));
-    info.audio.sort_by(|a, b| b.bitrate.cmp(&a.bitrate));
+    info.video
+        .sort_by_key(|a| std::cmp::Reverse((a.height, a.fps, a.bitrate)));
+    info.audio.sort_by_key(|a| std::cmp::Reverse(a.bitrate));
 }
 
-static YTDLP_CACHED: parking_lot::Mutex<Option<(String, Option<String>)>> = parking_lot::Mutex::new(None);
+static YTDLP_CACHED: parking_lot::Mutex<Option<(String, Option<String>)>> =
+    parking_lot::Mutex::new(None);
 
 /// Forget where yt-dlp was (or wasn't) found, e.g. after fetching it.
 pub fn reset_ytdlp_cache() {
@@ -755,10 +911,10 @@ pub fn reset_ytdlp_cache() {
 pub fn ytdlp_path() -> Option<String> {
     static CACHED: &parking_lot::Mutex<Option<(String, Option<String>)>> = &YTDLP_CACHED;
     let custom = crate::store::settings_snapshot().ytdlp_path.clone();
-    if let Some((key, found)) = CACHED.lock().clone() {
-        if key == custom {
-            return found;
-        }
+    if let Some((key, found)) = CACHED.lock().clone()
+        && key == custom
+    {
+        return found;
     }
     let found = find_ytdlp(&custom);
     *CACHED.lock() = Some((custom, found.clone()));
@@ -771,8 +927,15 @@ fn find_ytdlp(custom: &str) -> Option<String> {
         candidates.push(custom.to_string());
     }
     // bundled next to the app (installer) or kept in the data folder
-    let exe = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+    let exe = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
+    if let Some(d) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    {
         let p = d.join(exe);
         if p.is_file() {
             candidates.push(p.to_string_lossy().into_owned());
@@ -804,7 +967,8 @@ pub fn hide_window(cmd: &mut Command) {
 }
 
 pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
-    let bin = ytdlp_path().ok_or_else(|| anyhow!("yt-dlp not found (install it or set its path in Settings)"))?;
+    let bin = ytdlp_path()
+        .ok_or_else(|| anyhow!("yt-dlp not found (install it or set its path in Settings)"))?;
     let mut cmd = Command::new(bin);
     cmd.args(["-J", "--no-warnings", "--no-playlist"]);
     if let Some(p) = crate::store::proxy_setting() {
@@ -819,22 +983,33 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
     if !out.status.success() && retry_with_ios(&String::from_utf8_lossy(&out.stderr)) {
         // videos made for kids: yt-dlp's default clients refuse them, its iOS client doesn't
         let mut retry = Command::new(ytdlp_path().unwrap_or_default());
-        retry.args(cmd.get_args()).arg("--extractor-args").arg(YTDLP_IOS);
+        retry
+            .args(cmd.get_args())
+            .arg("--extractor-args")
+            .arg(YTDLP_IOS);
         hide_window(&mut retry);
-        if let Ok(o) = retry.output() {
-            if o.status.success() {
-                out = o;
-            }
+        if let Ok(o) = retry.output()
+            && o.status.success()
+        {
+            out = o;
         }
     }
     if !out.status.success() {
-        return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("yt-dlp failed")));
+        return Err(anyhow!(
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .last()
+                .unwrap_or("yt-dlp failed")
+        ));
     }
     let v: Value = serde_json::from_slice(&out.stdout)?;
     let mut info = StreamInfo {
         id: video_id.to_string(),
         title: s(&v, "/title").unwrap_or_default(),
-        author: s(&v, "/channel").or_else(|| s(&v, "/uploader")).unwrap_or_default(),
+        author: s(&v, "/channel")
+            .or_else(|| s(&v, "/uploader"))
+            .unwrap_or_default(),
         channel_id: s(&v, "/channel_id").unwrap_or_default(),
         length_secs: v.get("duration").and_then(Value::as_f64).unwrap_or(0.0) as u64,
         view_count: v.get("view_count").and_then(Value::as_u64),
@@ -843,7 +1018,12 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
         source: "yt-dlp",
         ..Default::default()
     };
-    for f in v.get("formats").and_then(Value::as_array).into_iter().flatten() {
+    for f in v
+        .get("formats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let Some(url) = s(f, "/url") else { continue };
         let proto = s(f, "/protocol").unwrap_or_default();
         let vcodec = s(f, "/vcodec").unwrap_or_else(|| "none".into());
@@ -859,17 +1039,35 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
         }
         let height = f.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
         let sf = StreamFormat {
-            itag: s(f, "/format_id").and_then(|x| x.split('-').next().and_then(|n| n.parse().ok())).unwrap_or(0),
+            itag: s(f, "/format_id")
+                .and_then(|x| x.split('-').next().and_then(|n| n.parse().ok()))
+                .unwrap_or(0),
             url,
-            mime: format!("{}/{}", if vcodec == "none" { "audio" } else { "video" }, s(f, "/ext").unwrap_or_default()),
-            codecs: if vcodec == "none" { acodec.clone() } else { vcodec.clone() },
+            mime: format!(
+                "{}/{}",
+                if vcodec == "none" { "audio" } else { "video" },
+                s(f, "/ext").unwrap_or_default()
+            ),
+            codecs: if vcodec == "none" {
+                acodec.clone()
+            } else {
+                vcodec.clone()
+            },
             bitrate: (f.get("tbr").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as u64,
             width: f.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
             height,
             fps: f.get("fps").and_then(Value::as_f64).unwrap_or(0.0) as u32,
-            quality_label: if height > 0 { format!("{height}p") } else { String::new() },
+            quality_label: if height > 0 {
+                format!("{height}p")
+            } else {
+                String::new()
+            },
             audio_language: s(f, "/language"),
-            audio_default: f.get("language_preference").and_then(Value::as_i64).unwrap_or(0) >= 0,
+            audio_default: f
+                .get("language_preference")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                >= 0,
             content_length: f.get("filesize").and_then(Value::as_u64),
             is_audio: vcodec == "none",
             is_muxed: vcodec != "none" && acodec != "none",
@@ -882,14 +1080,20 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
             info.video.push(sf);
         }
     }
-    for (lang, tracks, auto) in [("subtitles", &v["subtitles"], false), ("automatic_captions", &v["automatic_captions"], true)] {
+    for (lang, tracks, auto) in [
+        ("subtitles", &v["subtitles"], false),
+        ("automatic_captions", &v["automatic_captions"], true),
+    ] {
         let _ = lang;
         if let Some(m) = tracks.as_object() {
             for (code, list) in m {
                 if auto && !code.ends_with("-orig") && info.captions.iter().any(|c| c.auto) {
                     continue; // skip the huge list of auto-translations
                 }
-                if let Some(vtt) = list.as_array().and_then(|a| a.iter().find(|x| s(x, "/ext").as_deref() == Some("vtt"))) {
+                if let Some(vtt) = list
+                    .as_array()
+                    .and_then(|a| a.iter().find(|x| s(x, "/ext").as_deref() == Some("vtt")))
+                {
                     info.captions.push(CaptionTrack {
                         lang: code.clone(),
                         name: s(vtt, "/name").unwrap_or(code.clone()),
@@ -910,8 +1114,17 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
 pub fn quality_class(width: u32, height: u32) -> u32 {
     const LADDER: [u32; 9] = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320];
     let (short, long) = (width.min(height), width.max(height));
-    let eq = if width == 0 { height } else { short.max(long * 9 / 16) };
-    LADDER.iter().copied().min_by_key(|l| (*l as i64 - eq as i64).abs()).unwrap_or(eq)
+    let scaled_short = ((long as u64).saturating_mul(9) / 16).min(u32::MAX as u64) as u32;
+    let eq = if width == 0 {
+        height
+    } else {
+        short.max(scaled_short)
+    };
+    LADDER
+        .iter()
+        .copied()
+        .min_by_key(|l| (*l as i64 - eq as i64).abs())
+        .unwrap_or(eq)
 }
 
 pub fn fmt_class(f: &StreamFormat) -> u32 {
@@ -923,7 +1136,9 @@ pub fn fmt_class(f: &StreamFormat) -> u32 {
 /// render path converts them to RGB without tone mapping, so SDR is preferred.
 pub fn is_hdr_codecs(codecs: &str) -> bool {
     codecs.to_lowercase().split(',').map(str::trim).any(|c| {
-        c.starts_with("vp9.2") || c.starts_with("vp09.02") || (c.starts_with("av01") && c.split('.').nth(3) == Some("10"))
+        c.starts_with("vp9.2")
+            || c.starts_with("vp09.02")
+            || (c.starts_with("av01") && c.split('.').nth(3) == Some("10"))
     })
 }
 
@@ -935,7 +1150,13 @@ pub fn pick_formats<'a>(
 ) -> (Option<&'a StreamFormat>, Option<&'a StreamFormat>) {
     let codec_rank = |f: &StreamFormat| -> u32 {
         let c = f.codecs.to_lowercase();
-        let kind = if c.starts_with("av01") { "av1" } else if c.starts_with("vp9") || c.starts_with("vp09") { "vp9" } else { "h264" };
+        let kind = if c.starts_with("av01") {
+            "av1"
+        } else if c.starts_with("vp9") || c.starts_with("vp09") {
+            "vp9"
+        } else {
+            "h264"
+        };
         match (codec_pref, kind) {
             ("av1", "av1") | ("vp9", "vp9") | ("h264", "h264") => 3,
             (_, "vp9") => 2,
@@ -951,20 +1172,52 @@ pub fn pick_formats<'a>(
         .video
         .iter()
         .filter(|f| max_height == 0 || fmt_class(f) <= max_height)
-        .max_by_key(|f| if enhanced { (fmt_class(f), sdr(f), f.fps, f.bitrate as u32 / 1000, codec_rank(f)) } else { (fmt_class(f), sdr(f), f.fps, codec_rank(f), f.bitrate as u32 / 1000) })
+        .max_by_key(|f| {
+            if enhanced {
+                (
+                    fmt_class(f),
+                    sdr(f),
+                    f.fps,
+                    f.bitrate as u32 / 1000,
+                    codec_rank(f),
+                )
+            } else {
+                (
+                    fmt_class(f),
+                    sdr(f),
+                    f.fps,
+                    codec_rank(f),
+                    f.bitrate as u32 / 1000,
+                )
+            }
+        })
         .or_else(|| info.video.iter().min_by_key(|f| fmt_class(f)));
     let audio = {
         let mut cands: Vec<&StreamFormat> = info.audio.iter().collect();
         if let Some(lang) = audio_lang {
-            let l: Vec<&StreamFormat> = cands.iter().copied().filter(|a| a.audio_language.as_deref() == Some(lang)).collect();
+            let l: Vec<&StreamFormat> = cands
+                .iter()
+                .copied()
+                .filter(|a| a.audio_language.as_deref() == Some(lang))
+                .collect();
             if !l.is_empty() {
                 cands = l;
             }
         } else if !st.original_audio
-            && cands.iter().any(|a| a.audio_language.as_deref().map(|l| l.starts_with(&st.language)).unwrap_or(false))
+            && cands.iter().any(|a| {
+                a.audio_language
+                    .as_deref()
+                    .map(|l| l.starts_with(&st.language))
+                    .unwrap_or(false)
+            })
         {
             // dubbed track in the interface language when the original isn't forced
-            cands.retain(|a| a.audio_language.as_deref().map(|l| l.starts_with(&st.language)).unwrap_or(false));
+            cands.retain(|a| {
+                a.audio_language
+                    .as_deref()
+                    .map(|l| l.starts_with(&st.language))
+                    .unwrap_or(false)
+            });
         } else {
             let d: Vec<&StreamFormat> = cands.iter().copied().filter(|a| a.audio_default).collect();
             if !d.is_empty() {
@@ -972,13 +1225,19 @@ pub fn pick_formats<'a>(
             }
         }
         // prefer opus, then highest bitrate
-        cands.into_iter().max_by_key(|a| (a.codecs.contains("opus") as u8, a.bitrate))
+        cands
+            .into_iter()
+            .max_by_key(|a| (a.codecs.contains("opus") as u8, a.bitrate))
     };
     (video, audio)
 }
 
 /// Builds a URL mpv can play: EDL combining separate video & audio streams.
-pub fn mpv_source(video: Option<&StreamFormat>, audio: Option<&StreamFormat>, duration: u64) -> Option<String> {
+pub fn mpv_source(
+    video: Option<&StreamFormat>,
+    audio: Option<&StreamFormat>,
+    duration: u64,
+) -> Option<String> {
     let _ = duration;
     let edl_part = |u: &str| format!("%{}%{}", u.len(), u);
     let local = |f: &StreamFormat| crate::proxy::local_url(&f.url, f.content_length, &f.mime);
@@ -1005,10 +1264,25 @@ mod tests {
             println!("android_vr error: {e}");
         }
         let s = get_streams(&id).unwrap();
-        println!("heights: {:?}", s.video.iter().map(|v| v.height).collect::<Vec<_>>());
-        println!("{} via {} v={} a={} subs={} sb={:?}", s.title, s.source, s.video.len(), s.audio.len(), s.captions.len(), s.storyboard);
+        println!(
+            "heights: {:?}",
+            s.video.iter().map(|v| v.height).collect::<Vec<_>>()
+        );
+        println!(
+            "{} via {} v={} a={} subs={} sb={:?}",
+            s.title,
+            s.source,
+            s.video.len(),
+            s.audio.len(),
+            s.captions.len(),
+            s.storyboard
+        );
         let (v, a) = pick_formats(&s, 1080, "vp9", None);
-        println!("{:?} {:?}", v.map(|v| (&v.quality_label, &v.codecs)), a.map(|a| &a.codecs));
+        println!(
+            "{:?} {:?}",
+            v.map(|v| (&v.quality_label, &v.codecs)),
+            a.map(|a| &a.codecs)
+        );
         // HLS sources carry their audio in the manifest
         assert!(v.is_some() && (a.is_some() || s.hls_only));
     }
@@ -1016,10 +1290,22 @@ mod tests {
     #[test]
     fn hdr_codecs() {
         // yt-dlp names, Innertube/HLS names and HLS lists with audio
-        for hdr in ["vp9.2", "vp09.02.51.10.01.09.18.09.00", "av01.0.08M.10.0.110.09.18.09.0", "vp09.02.40.10.01.09.18.09.00,mp4a.40.2"] {
+        for hdr in [
+            "vp9.2",
+            "vp09.02.51.10.01.09.18.09.00",
+            "av01.0.08M.10.0.110.09.18.09.0",
+            "vp09.02.40.10.01.09.18.09.00,mp4a.40.2",
+        ] {
             assert!(is_hdr_codecs(hdr), "{hdr}");
         }
-        for sdr in ["vp9", "vp09.00.40.08", "av01.0.08M.08", "avc1.640028", "avc1.4D401F,mp4a.40.2", ""] {
+        for sdr in [
+            "vp9",
+            "vp09.00.40.08",
+            "av01.0.08M.08",
+            "avc1.640028",
+            "avc1.4D401F,mp4a.40.2",
+            "",
+        ] {
             assert!(!is_hdr_codecs(sdr), "{sdr}");
         }
     }
@@ -1035,7 +1321,13 @@ mod sb_tests {
         let sb = s.storyboard.expect("no storyboard");
         let (url, c, r) = sb.frame_at(60.0, s.length_secs as f64).unwrap();
         println!("{url} {c} {r}");
-        let (st, b) = match crate::api::http::get_bytes(&url, &[]) { Ok(b) => (200, b.len()), Err(e) => { println!("{e}"); (0, 0) } };
+        let (st, b) = match crate::api::http::get_bytes(&url, &[]) {
+            Ok(b) => (200, b.len()),
+            Err(e) => {
+                println!("{e}");
+                (0, 0)
+            }
+        };
         println!("status {st} bytes {b}");
         assert!(b > 1000);
     }
@@ -1049,12 +1341,43 @@ mod ua_tests {
     fn live_audio_formats() {
         let id = std::env::var("VID").unwrap_or_else(|_| "q0aFOxT6TNw".into());
         let s = android_vr(&id).unwrap();
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
-        for (a, rg) in s.audio.iter().flat_map(|a| ["bytes=0-1000", "bytes=0-524287", "bytes=0-1048575", "bytes=1048576-2097151"].into_iter().map(move |r| (a, r))) {
-            let r = agent.get(&a.url).header("User-Agent", http::BROWSER_UA).header("Range", rg).call().unwrap();
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        for (a, rg) in s.audio.iter().flat_map(|a| {
+            [
+                "bytes=0-1000",
+                "bytes=0-524287",
+                "bytes=0-1048575",
+                "bytes=1048576-2097151",
+            ]
+            .into_iter()
+            .map(move |r| (a, r))
+        }) {
+            let r = agent
+                .get(&a.url)
+                .header("User-Agent", http::BROWSER_UA)
+                .header("Range", rg)
+                .call()
+                .unwrap();
             print!("{rg} ");
-            let itag = a.url.split("itag=").nth(1).and_then(|x| x.split('&').next()).unwrap_or("?");
-            println!("itag {itag} {} {} br={} default={} lang={:?} drc={} -> {}", a.mime, a.codecs, a.bitrate, a.audio_default, a.audio_language, a.url.contains("drc"), r.status());
+            let itag = a
+                .url
+                .split("itag=")
+                .nth(1)
+                .and_then(|x| x.split('&').next())
+                .unwrap_or("?");
+            println!(
+                "itag {itag} {} {} br={} default={} lang={:?} drc={} -> {}",
+                a.mime,
+                a.codecs,
+                a.bitrate,
+                a.audio_default,
+                a.audio_language,
+                a.url.contains("drc"),
+                r.status()
+            );
         }
     }
 
@@ -1064,17 +1387,40 @@ mod ua_tests {
         let id = std::env::var("VID").unwrap_or_else(|_| "q0aFOxT6TNw".into());
         let s = android_vr(&id).unwrap();
         let (v, a) = pick_formats(&s, 1080, "vp9", None);
-        let urls = vec![v.unwrap().url.clone(), a.unwrap().url.clone(), v.unwrap().url.clone()];
-        let hs: Vec<_> = urls.into_iter().enumerate().map(|(k, u)| std::thread::spawn(move || {
-            let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
-            for i in 0..3u64 {
-                let r = agent.get(&u).header("User-Agent", http::BROWSER_UA).header("Range", &format!("bytes={}-{}", i * 1048576, i * 1048576 + 1048575)).call().unwrap();
-                let st = r.status();
-                let _ = r.into_body().with_config().limit(u64::MAX).read_to_vec();
-                println!("stream{k} #{i}: {st}");
-            }
-        })).collect();
-        for h in hs { h.join().unwrap(); }
+        let urls = vec![
+            v.unwrap().url.clone(),
+            a.unwrap().url.clone(),
+            v.unwrap().url.clone(),
+        ];
+        let hs: Vec<_> = urls
+            .into_iter()
+            .enumerate()
+            .map(|(k, u)| {
+                std::thread::spawn(move || {
+                    let agent = ureq::Agent::config_builder()
+                        .http_status_as_error(false)
+                        .build()
+                        .new_agent();
+                    for i in 0..3u64 {
+                        let r = agent
+                            .get(&u)
+                            .header("User-Agent", http::BROWSER_UA)
+                            .header(
+                                "Range",
+                                &format!("bytes={}-{}", i * 1048576, i * 1048576 + 1048575),
+                            )
+                            .call()
+                            .unwrap();
+                        let st = r.status();
+                        let _ = r.into_body().with_config().limit(u64::MAX).read_to_vec();
+                        println!("stream{k} #{i}: {st}");
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
     }
 
     #[test]
@@ -1087,9 +1433,20 @@ mod ua_tests {
         for (name, ua) in [("browser", http::BROWSER_UA), ("vr", VR_UA)] {
             let s = android_vr(&id).unwrap();
             let f = &s.video[0];
-            let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+            let agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .new_agent();
             for i in 0..4u64 {
-                let r = agent.get(&f.url).header("User-Agent", ua).header("Range", &format!("bytes={}-{}", i * 1048576, i * 1048576 + 1048575)).call().unwrap();
+                let r = agent
+                    .get(&f.url)
+                    .header("User-Agent", ua)
+                    .header(
+                        "Range",
+                        &format!("bytes={}-{}", i * 1048576, i * 1048576 + 1048575),
+                    )
+                    .call()
+                    .unwrap();
                 let st = r.status();
                 let _ = r.into_body().read_to_vec();
                 println!("{name} #{i}: {st}");
@@ -1098,7 +1455,6 @@ mod ua_tests {
     }
 }
 
-
 #[cfg(test)]
 mod kids_tests {
     /// A video made for kids (YouTube Kids) resolves and its HLS segments download.
@@ -1106,12 +1462,20 @@ mod kids_tests {
     #[ignore]
     fn live_made_for_kids() {
         let info = super::resolve("e_04ZrNroTo").unwrap();
-        println!("source={} variants={} hls={}", info.source, info.video.len(), info.hls_url.is_some());
+        println!(
+            "source={} variants={} hls={}",
+            info.source,
+            info.video.len(),
+            info.hls_url.is_some()
+        );
         assert!(info.hls_only && !info.video.is_empty());
         let best = info.video.iter().max_by_key(|f| f.height).unwrap();
         assert!(best.height >= 720, "{}", best.height);
         let pl = super::http::get_text(&best.url).unwrap();
-        let seg = pl.lines().find(|l| !l.is_empty() && !l.starts_with('#')).unwrap();
+        let seg = pl
+            .lines()
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .unwrap();
         let bytes = super::http::get_bytes(seg, &[]).unwrap();
         println!("first segment {} bytes", bytes.len());
         assert!(bytes.len() > 100_000);
@@ -1123,13 +1487,20 @@ mod kids_tests {
     #[test]
     fn extract_url_expire_secs_parses_query_and_path() {
         assert_eq!(
-            super::extract_url_expire_secs("https://rr1---sn.googlevideo.com/videoplayback?expire=1796678900&itag=18"),
+            super::extract_url_expire_secs(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=1796678900&itag=18"
+            ),
             Some(1796678900)
         );
         assert_eq!(
-            super::extract_url_expire_secs("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1796678999/id/abc"),
+            super::extract_url_expire_secs(
+                "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1796678999/id/abc"
+            ),
             Some(1796678999)
         );
-        assert_eq!(super::extract_url_expire_secs("https://example.com/no-expire"), None);
+        assert_eq!(
+            super::extract_url_expire_secs("https://example.com/no-expire"),
+            None
+        );
     }
 }

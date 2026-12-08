@@ -213,10 +213,33 @@ impl Storyboard {
             0
         };
         let idx = idx.min(self.count - 1);
-        let per = self.cols * self.rows;
+        let per = self.cols.checked_mul(self.rows).filter(|&p| p > 0)?;
         let sheet = idx / per;
         let within = idx % per;
-        Some((self.url_template.replace("$M", &sheet.to_string()), within % self.cols, within / self.cols))
+        Some((
+            self.url_template.replace("$M", &sheet.to_string()),
+            within % self.cols,
+            within / self.cols,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Storyboard;
+
+    #[test]
+    fn storyboard_frame_at_guards_overflow_and_div_by_zero() {
+        let sb = Storyboard {
+            url_template: "https://example.com/$M.jpg".into(),
+            width: 160,
+            height: 90,
+            count: 100,
+            cols: 65536,
+            rows: 65536,
+            interval_ms: 1000,
+        };
+        assert_eq!(sb.frame_at(5.0, 100.0), None);
     }
 }
 

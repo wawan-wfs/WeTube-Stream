@@ -145,18 +145,16 @@ pub const REGIONS: &[(&str, &str)] = &[
 
 /// Display name for a code from `list`, or the code itself.
 pub fn name<'a>(list: &[(&str, &'a str)], code: &'a str) -> &'a str {
-    list.iter().find(|(c, _)| c.eq_ignore_ascii_case(code)).map(|(_, n)| *n).unwrap_or(code)
+    list.iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, n)| *n)
+        .unwrap_or(code)
 }
 
 /// Resolves a system BCP-47 / POSIX locale tag (such as `id-ID`, `in_ID.UTF-8`,
 /// or `ja_JP`) into `(ui_language, region, content_language)`.
 pub fn resolve_locale_defaults(raw_tag: &str) -> (String, String, String) {
-    let base = raw_tag
-        .trim()
-        .split(['.', '@'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let base = raw_tag.trim().split(['.', '@']).next().unwrap_or("").trim();
     if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
         return ("en".into(), "US".into(), "en".into());
     }
@@ -173,7 +171,10 @@ pub fn resolve_locale_defaults(raw_tag: &str) -> (String, String, String) {
     let region_part = parts
         .iter()
         .skip(1)
-        .find(|p| (p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic())) || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit())))
+        .find(|p| {
+            (p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
+        })
         .map(|p| p.to_ascii_uppercase());
 
     let ui_language = if lang == "zh" {
@@ -200,9 +201,25 @@ pub fn resolve_locale_defaults(raw_tag: &str) -> (String, String, String) {
     let combined = region_part.as_ref().map(|r| format!("{lang}-{r}"));
     let content_language = combined
         .as_deref()
-        .and_then(|c| LANGUAGES.iter().find(|(code, _)| code.eq_ignore_ascii_case(c)).map(|(code, _)| (*code).to_string()))
-        .or_else(|| LANGUAGES.iter().find(|(code, _)| code.eq_ignore_ascii_case(&lang)).map(|(code, _)| (*code).to_string()))
-        .unwrap_or_else(|| if lang == "zh" { "zh-CN".into() } else { "en".into() });
+        .and_then(|c| {
+            LANGUAGES
+                .iter()
+                .find(|(code, _)| code.eq_ignore_ascii_case(c))
+                .map(|(code, _)| (*code).to_string())
+        })
+        .or_else(|| {
+            LANGUAGES
+                .iter()
+                .find(|(code, _)| code.eq_ignore_ascii_case(&lang))
+                .map(|(code, _)| (*code).to_string())
+        })
+        .unwrap_or_else(|| {
+            if lang == "zh" {
+                "zh-CN".into()
+            } else {
+                "en".into()
+            }
+        });
 
     (ui_language, region, content_language)
 }
@@ -231,7 +248,10 @@ pub fn detect_system_locale() -> Option<String> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && !trimmed.eq_ignore_ascii_case("posix") {
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("c")
+                && !trimmed.eq_ignore_ascii_case("posix")
+            {
                 return Some(trimmed.to_string());
             }
         }
@@ -251,12 +271,33 @@ mod tests {
 
     #[test]
     fn resolves_device_locale_tags_to_ui_region_and_content() {
-        assert_eq!(resolve_locale_defaults("id-ID"), ("id".into(), "ID".into(), "id".into()));
-        assert_eq!(resolve_locale_defaults("in_ID.UTF-8"), ("id".into(), "ID".into(), "id".into()));
-        assert_eq!(resolve_locale_defaults("ja_JP.UTF-8"), ("ja".into(), "JP".into(), "ja".into()));
-        assert_eq!(resolve_locale_defaults("zh-TW"), ("zh".into(), "TW".into(), "zh-TW".into()));
-        assert_eq!(resolve_locale_defaults("en-GB"), ("en".into(), "GB".into(), "en-GB".into()));
-        assert_eq!(resolve_locale_defaults("C"), ("en".into(), "US".into(), "en".into()));
-        assert_eq!(resolve_locale_defaults(""), ("en".into(), "US".into(), "en".into()));
+        assert_eq!(
+            resolve_locale_defaults("id-ID"),
+            ("id".into(), "ID".into(), "id".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults("in_ID.UTF-8"),
+            ("id".into(), "ID".into(), "id".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults("ja_JP.UTF-8"),
+            ("ja".into(), "JP".into(), "ja".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults("zh-TW"),
+            ("zh".into(), "TW".into(), "zh-TW".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults("en-GB"),
+            ("en".into(), "GB".into(), "en-GB".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults("C"),
+            ("en".into(), "US".into(), "en".into())
+        );
+        assert_eq!(
+            resolve_locale_defaults(""),
+            ("en".into(), "US".into(), "en".into())
+        );
     }
 }

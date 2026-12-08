@@ -3,7 +3,7 @@ pub mod service;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jdouble, jint, jlong, jboolean, jstring};
+use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn get_str(env: &mut JNIEnv, s: JString) -> Result<String, String> {
@@ -31,7 +31,10 @@ fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) 
         to_jstring(env, out)
     })) {
         Ok(ptr) => ptr,
-        Err(_) => to_jstring(env, service::err_json("Native Rust panic trapped at JNI boundary")),
+        Err(_) => to_jstring(
+            env,
+            service::err_json("Native Rust panic trapped at JNI boundary"),
+        ),
     }
 }
 
@@ -70,12 +73,14 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     query: JString,
     continuation: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
-        (Ok(q), Ok(c)) => {
-            let cont = (!c.is_empty()).then_some(c.as_str());
-            service::search_videos(&q, cont)
+    guarded(&mut env, |env| {
+        match (get_str(env, query), get_str(env, continuation)) {
+            (Ok(q), Ok(c)) => {
+                let cont = (!c.is_empty()).then_some(c.as_str());
+                service::search_videos(&q, cont)
+            }
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
         }
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
     })
 }
 
@@ -157,8 +162,14 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggle
     avatar: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, channel_id), get_str(env, name), get_str(env, avatar)) {
-            (Ok(cid), Ok(nm), Ok(av)) => service::toggle_subscribe(&cid, &nm, (!av.is_empty()).then_some(av.as_str())),
+        match (
+            get_str(env, channel_id),
+            get_str(env, name),
+            get_str(env, avatar),
+        ) {
+            (Ok(cid), Ok(nm), Ok(av)) => {
+                service::toggle_subscribe(&cid, &nm, (!av.is_empty()).then_some(av.as_str()))
+            }
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
         }
     })
@@ -269,9 +280,11 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addNot
     time_secs: jdouble,
     note: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, video_json), get_str(env, note)) {
-        (Ok(vj), Ok(txt)) => service::add_note(&vj, time_secs, &txt),
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    guarded(&mut env, |env| {
+        match (get_str(env, video_json), get_str(env, note)) {
+            (Ok(vj), Ok(txt)) => service::add_note(&vj, time_secs, &txt),
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
+        }
     })
 }
 
@@ -366,12 +379,14 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     kind: jint,
     continuation: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
-        (Ok(q), Ok(c)) => {
-            let cont = (!c.is_empty()).then_some(c.as_str());
-            service::search_videos_filtered(&q, sort, date, duration, kind, cont)
+    guarded(&mut env, |env| {
+        match (get_str(env, query), get_str(env, continuation)) {
+            (Ok(q), Ok(c)) => {
+                let cont = (!c.is_empty()).then_some(c.as_str());
+                service::search_videos_filtered(&q, sort, date, duration, kind, cont)
+            }
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
         }
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
     })
 }
 
@@ -414,12 +429,14 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCha
     channel_id: JString,
     tab_params: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, tab_params)) {
-        (Ok(cid), Ok(tp)) => {
-            let p = (!tp.is_empty()).then_some(tp.as_str());
-            service::get_channel_tab(&cid, p)
+    guarded(&mut env, |env| {
+        match (get_str(env, channel_id), get_str(env, tab_params)) {
+            (Ok(cid), Ok(tp)) => {
+                let p = (!tp.is_empty()).then_some(tp.as_str());
+                service::get_channel_tab(&cid, p)
+            }
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
         }
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
     })
 }
 
@@ -430,9 +447,11 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     channel_id: JString,
     query: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, query)) {
-        (Ok(cid), Ok(q)) => service::search_channel(&cid, &q),
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    guarded(&mut env, |env| {
+        match (get_str(env, channel_id), get_str(env, query)) {
+            (Ok(cid), Ok(q)) => service::search_channel(&cid, &q),
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
+        }
     })
 }
 
@@ -569,9 +588,11 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_blockC
     channel_id: JString,
     name: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, channel_id), get_str(env, name)) {
-        (Ok(cid), Ok(nm)) => service::block_channel(&cid, &nm),
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    guarded(&mut env, |env| {
+        match (get_str(env, channel_id), get_str(env, name)) {
+            (Ok(cid), Ok(nm)) => service::block_channel(&cid, &nm),
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
+        }
     })
 }
 
@@ -688,12 +709,22 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     features_mask: jint,
     continuation: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
-        (Ok(q), Ok(c)) => {
-            let cont = (!c.is_empty()).then_some(c.as_str());
-            service::search_videos_filtered_v2(&q, sort, date, duration, kind, features_mask, cont)
+    guarded(&mut env, |env| {
+        match (get_str(env, query), get_str(env, continuation)) {
+            (Ok(q), Ok(c)) => {
+                let cont = (!c.is_empty()).then_some(c.as_str());
+                service::search_videos_filtered_v2(
+                    &q,
+                    sort,
+                    date,
+                    duration,
+                    kind,
+                    features_mask,
+                    cont,
+                )
+            }
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
         }
-        (Err(e), _) | (_, Err(e)) => service::err_json(e),
     })
 }
 

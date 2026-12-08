@@ -43,7 +43,9 @@ pub struct DeviceCode {
 
 fn state() -> &'static Mutex<Option<Stored>> {
     static S: std::sync::OnceLock<Mutex<Option<Stored>>> = std::sync::OnceLock::new();
-    S.get_or_init(|| Mutex::new(crate::store::kv_get("auth").and_then(|s| serde_json::from_str(&s).ok())))
+    S.get_or_init(|| {
+        Mutex::new(crate::store::kv_get("auth").and_then(|s| serde_json::from_str(&s).ok()))
+    })
 }
 
 fn persist(s: &Option<Stored>) {
@@ -54,7 +56,11 @@ fn persist(s: &Option<Stored>) {
 }
 
 pub fn signed_in() -> bool {
-    state().lock().as_ref().map(|s| !s.refresh_token.is_empty()).unwrap_or(false)
+    state()
+        .lock()
+        .as_ref()
+        .map(|s| !s.refresh_token.is_empty())
+        .unwrap_or(false)
 }
 
 pub fn account() -> Option<Account> {
@@ -76,7 +82,9 @@ pub fn start_login() -> Result<DeviceCode> {
     let device_id: String = {
         use rand::Rng;
         let mut r = rand::rng();
-        (0..32).map(|_| format!("{:x}", r.random_range(0..16u8))).collect()
+        (0..32)
+            .map(|_| format!("{:x}", r.random_range(0..16u8)))
+            .collect()
     };
     let (_, v) = oauth_post(
         "https://www.youtube.com/o/oauth2/device/code",
@@ -86,7 +94,8 @@ pub fn start_login() -> Result<DeviceCode> {
     Ok(DeviceCode {
         device_code: s("device_code").ok_or_else(|| anyhow!("no device code"))?,
         user_code: s("user_code").ok_or_else(|| anyhow!("no user code"))?,
-        verification_url: s("verification_url").unwrap_or_else(|| "https://www.google.com/device".into()),
+        verification_url: s("verification_url")
+            .unwrap_or_else(|| "https://www.google.com/device".into()),
         interval: v.get("interval").and_then(Value::as_u64).unwrap_or(5),
         expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(1800),
     })
@@ -116,7 +125,10 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
             e => Err(anyhow!("Sign-in failed: {e}")),
         };
     }
-    let access = v.get("access_token").and_then(Value::as_str).ok_or_else(|| anyhow!("no access token"))?;
+    let access = v
+        .get("access_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("no access token"))?;
     let refresh = v.get("refresh_token").and_then(Value::as_str).unwrap_or("");
     let expires = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
     {
@@ -129,7 +141,10 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
         });
         persist(&s);
     }
-    let acc = fetch_account().unwrap_or_else(|_| Account { name: "YouTube account".into(), ..Default::default() });
+    let acc = fetch_account().unwrap_or_else(|_| Account {
+        name: "YouTube account".into(),
+        ..Default::default()
+    });
     {
         let mut s = state().lock();
         if let Some(st) = s.as_mut() {
@@ -195,24 +210,42 @@ pub fn tv_call(endpoint: &str, mut body: Value) -> Result<Value> {
 }
 
 fn fetch_account() -> Result<Account> {
-    let r = tv_call("account/accounts_list", json!({ "accountReadMask": { "returnOwner": true } }))?;
-    let item = crate::api::json::find(&r, "accountItem").or_else(|| crate::api::json::find(&r, "accountItemRenderer")).unwrap_or(&r);
+    let r = tv_call(
+        "account/accounts_list",
+        json!({ "accountReadMask": { "returnOwner": true } }),
+    )?;
+    let item = crate::api::json::find(&r, "accountItem")
+        .or_else(|| crate::api::json::find(&r, "accountItemRenderer"))
+        .unwrap_or(&r);
     let name = item
         .get("accountName")
         .map(crate::api::json::text)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "YouTube account".into());
-    let handle = item.get("channelHandle").map(crate::api::json::text).filter(|s| !s.is_empty());
-    let avatar = item.get("accountPhoto").and_then(crate::api::json::best_thumb);
-    Ok(Account { name, handle, avatar })
+    let handle = item
+        .get("channelHandle")
+        .map(crate::api::json::text)
+        .filter(|s| !s.is_empty());
+    let avatar = item
+        .get("accountPhoto")
+        .and_then(crate::api::json::best_thumb);
+    Ok(Account {
+        name,
+        handle,
+        avatar,
+    })
 }
 
 /// Channel id -> avatar url, kept across launches. TV feed tiles carry no
 /// channel avatar, so they are filled in from here.
 fn avatar_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<String, String>> {
-    static CACHE: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
-        let saved = crate::store::kv_get("channel_avatar_cache").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let saved = crate::store::kv_get("channel_avatar_cache")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         parking_lot::Mutex::new(saved)
     })
 }
@@ -230,8 +263,10 @@ fn fill_avatars(page: &mut Page) {
         let mut c = cache.lock();
         for s in crate::store::subscriptions() {
             if let Some(a) = s.avatar {
-                c.entry(format!("id:{}", s.channel_id)).or_insert_with(|| a.clone());
-                c.entry(name_key(&s.name)).or_insert(format!("{}|{a}", s.channel_id));
+                c.entry(format!("id:{}", s.channel_id))
+                    .or_insert_with(|| a.clone());
+                c.entry(name_key(&s.name))
+                    .or_insert(format!("{}|{a}", s.channel_id));
             }
         }
         let (mut by_id, mut by_name) = (Vec::new(), Vec::new());
@@ -241,8 +276,14 @@ fn fill_avatars(page: &mut Page) {
                 (Some(id), Some(a)) => {
                     c.entry(format!("id:{id}")).or_insert_with(|| a.clone());
                 }
-                (Some(id), None) if !c.contains_key(&format!("id:{id}")) && !by_id.contains(id) => by_id.push(id.clone()),
-                (None, _) if !v.channel_name.is_empty() && !c.contains_key(&name_key(&v.channel_name)) && !by_name.contains(&v.channel_name) => {
+                (Some(id), None) if !c.contains_key(&format!("id:{id}")) && !by_id.contains(id) => {
+                    by_id.push(id.clone())
+                }
+                (None, _)
+                    if !v.channel_name.is_empty()
+                        && !c.contains_key(&name_key(&v.channel_name))
+                        && !by_name.contains(&v.channel_name) =>
+                {
                     by_name.push(v.channel_name.clone())
                 }
                 _ => {}
@@ -255,18 +296,31 @@ fn fill_avatars(page: &mut Page) {
             let mut handles = Vec::new();
             for id in &by_id {
                 handles.push(s.spawn(move || {
-                    crate::api::innertube::channel_avatar(id).ok().flatten().map(|a| vec![(format!("id:{id}"), a)]).unwrap_or_default()
+                    crate::api::innertube::channel_avatar(id)
+                        .ok()
+                        .flatten()
+                        .map(|a| vec![(format!("id:{id}"), a)])
+                        .unwrap_or_default()
                 }));
             }
             for name in &by_name {
-                handles.push(s.spawn(move || match crate::api::innertube::channel_by_name(name) {
-                    Ok(Some((id, Some(a)))) => vec![(name_key(name), format!("{id}|{a}")), (format!("id:{id}"), a)],
-                    // remember misses too, so the same name isn't searched on every load
-                    Ok(_) => vec![(name_key(name), String::new())],
-                    Err(_) => vec![],
-                }));
+                handles.push(
+                    s.spawn(move || match crate::api::innertube::channel_by_name(name) {
+                        Ok(Some((id, Some(a)))) => vec![
+                            (name_key(name), format!("{id}|{a}")),
+                            (format!("id:{id}"), a),
+                        ],
+                        // remember misses too, so the same name isn't searched on every load
+                        Ok(_) => vec![(name_key(name), String::new())],
+                        Err(_) => vec![],
+                    }),
+                );
             }
-            handles.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .flatten()
+                .collect()
         });
         if !found.is_empty() {
             let mut c = cache.lock();
@@ -291,7 +345,10 @@ fn fill_avatars(page: &mut Page) {
         }
         if let Some(id) = &v.channel_id {
             v.channel_avatar = c.get(&format!("id:{id}")).cloned();
-        } else if let Some((id, a)) = c.get(&name_key(&v.channel_name)).and_then(|e| e.split_once('|')) {
+        } else if let Some((id, a)) = c
+            .get(&name_key(&v.channel_name))
+            .and_then(|e| e.split_once('|'))
+        {
             v.channel_id = Some(id.to_string());
             v.channel_avatar = Some(a.to_string());
         }
@@ -314,7 +371,10 @@ fn videos_only(page: Page) -> Page {
             .filter_map(|i| match i {
                 Item::Video(mut v) if seen.insert(v.id.clone()) => {
                     if v.published_ts.is_none() {
-                        v.published_ts = v.published_text.as_deref().and_then(crate::api::json::parse_relative_time);
+                        v.published_ts = v
+                            .published_text
+                            .as_deref()
+                            .and_then(crate::api::json::parse_relative_time);
                     }
                     Some(Item::Video(v))
                 }
@@ -340,7 +400,8 @@ pub fn history() -> Result<Page> {
 
 /// video id -> feedback token of its "Remove from watch history" menu item
 fn removal_tokens() -> &'static Mutex<std::collections::HashMap<String, String>> {
-    static T: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -350,11 +411,17 @@ fn harvest_removal_tokens(r: &Value) {
         match v {
             Value::Object(m) => {
                 if let Some(item) = m.get("menuServiceItemRenderer") {
-                    let text = item.pointer("/text/runs/0/text").and_then(Value::as_str).unwrap_or("").to_lowercase();
-                    if let Some(t) = item.pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken").and_then(Value::as_str) {
-                        if text.contains("history") || text.contains("remove") {
-                            return Some(t.to_string());
-                        }
+                    let text = item
+                        .pointer("/text/runs/0/text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if let Some(t) = item
+                        .pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken")
+                        .and_then(Value::as_str)
+                        && (text.contains("history") || text.contains("remove"))
+                    {
+                        return Some(t.to_string());
                     }
                 }
                 m.values().find_map(token_in)
@@ -367,7 +434,9 @@ fn harvest_removal_tokens(r: &Value) {
         match v {
             Value::Object(m) => {
                 if let Some(tile) = m.get("tileRenderer") {
-                    let id = tile.pointer("/onSelectCommand/watchEndpoint/videoId").and_then(Value::as_str);
+                    let id = tile
+                        .pointer("/onSelectCommand/watchEndpoint/videoId")
+                        .and_then(Value::as_str);
                     if let (Some(id), Some(t)) = (id, token_in(tile)) {
                         out.push((id.to_string(), t));
                     }
@@ -393,7 +462,10 @@ pub fn sync_search_history() -> Result<usize> {
     let token = access_token().ok_or_else(|| anyhow!("not signed in"))?;
     let auth = format!("Bearer {token}");
     let hl = crate::store::settings_snapshot().language.clone();
-    let url = format!("https://suggestqueries-clients6.youtube.com/complete/search?client=youtube-lr&ds=yt&xhr=t&q=&hl={}", http::urlencode(&hl));
+    let url = format!(
+        "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube-lr&ds=yt&xhr=t&q=&hl={}",
+        http::urlencode(&hl)
+    );
     let body = http::get_bytes(&url, &[("Authorization", &auth), ("User-Agent", TV_UA)])?;
     let v: Value = serde_json::from_slice(&body)?;
     let queries: Vec<String> = v
@@ -401,7 +473,12 @@ pub fn sync_search_history() -> Result<usize> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|e| e.get(0).or(Some(e)).and_then(Value::as_str).map(str::to_string))
+        .filter_map(|e| {
+            e.get(0)
+                .or(Some(e))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .filter(|q| !q.trim().is_empty())
         .collect();
     // oldest first so the most recent remote search sorts highest among them
@@ -417,7 +494,11 @@ pub fn sync_search_history() -> Result<usize> {
 
 /// Removes a video from the account's YouTube watch history.
 pub fn remove_from_history(video_id: &str) -> Result<()> {
-    let token = removal_tokens().lock().get(video_id).cloned().ok_or_else(|| anyhow!("reload your history and try again"))?;
+    let token = removal_tokens()
+        .lock()
+        .get(video_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("reload your history and try again"))?;
     tv_call("feedback", json!({ "feedbackTokens": [token] }))?;
     removal_tokens().lock().remove(video_id);
     Ok(())
@@ -447,7 +528,11 @@ fn channel_id_from_params(params: &str) -> Option<String> {
     let s = String::from_utf8_lossy(&bytes);
     let i = s.find("UC")?;
     let id: String = s[i..].chars().take(24).collect();
-    (id.len() == 24 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(id)
+    (id.len() == 24
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    .then_some(id)
 }
 
 /// Channels the account is subscribed to (the per-channel tabs of the TV subscriptions page).
@@ -457,7 +542,12 @@ pub fn subscribed_channels() -> Result<Vec<ChannelItem>> {
     crate::api::json::find_all(&r, "tabRenderer", &mut tabs);
     let mut out: Vec<ChannelItem> = Vec::new();
     for t in tabs {
-        let Some(ep) = t.pointer("/endpoint/browseEndpoint").or_else(|| crate::api::json::find(t, "browseEndpoint")) else { continue };
+        let Some(ep) = t
+            .pointer("/endpoint/browseEndpoint")
+            .or_else(|| crate::api::json::find(t, "browseEndpoint"))
+        else {
+            continue;
+        };
         // older responses link straight to the channel; newer ones keep the
         // channel id inside the protobuf `params` of an FEsubscriptions link
         let id = ep
@@ -465,14 +555,26 @@ pub fn subscribed_channels() -> Result<Vec<ChannelItem>> {
             .and_then(Value::as_str)
             .filter(|b| b.starts_with("UC"))
             .map(str::to_string)
-            .or_else(|| ep.get("params").and_then(Value::as_str).and_then(channel_id_from_params));
+            .or_else(|| {
+                ep.get("params")
+                    .and_then(Value::as_str)
+                    .and_then(channel_id_from_params)
+            });
         let Some(id) = id else { continue };
         if out.iter().any(|c| c.id == id) {
             continue;
         }
-        let name = t.get("title").map(crate::api::json::text).unwrap_or_default();
+        let name = t
+            .get("title")
+            .map(crate::api::json::text)
+            .unwrap_or_default();
         let avatar = t.get("thumbnail").and_then(crate::api::json::best_thumb);
-        out.push(ChannelItem { id: id.to_string(), name, avatar, ..Default::default() });
+        out.push(ChannelItem {
+            id: id.to_string(),
+            name,
+            avatar,
+            ..Default::default()
+        });
     }
     Ok(out)
 }
@@ -513,12 +615,19 @@ pub fn sync_subscriptions() -> Result<usize> {
 
 pub fn like(video_id: &str, kind: &str) -> Result<()> {
     // kind: "like" | "dislike" | "removelike"
-    tv_call(&format!("like/{kind}"), json!({ "target": { "videoId": video_id } }))?;
+    tv_call(
+        &format!("like/{kind}"),
+        json!({ "target": { "videoId": video_id } }),
+    )?;
     Ok(())
 }
 
 pub fn subscribe(channel_id: &str, on: bool) -> Result<()> {
-    let ep = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
+    let ep = if on {
+        "subscription/subscribe"
+    } else {
+        "subscription/unsubscribe"
+    };
     tv_call(ep, json!({ "channelIds": [channel_id] }))?;
     Ok(())
 }
@@ -533,29 +642,47 @@ pub fn my_playlists() -> Result<Vec<PlaylistItem>> {
         if t.get("contentType").and_then(Value::as_str) != Some("TILE_CONTENT_TYPE_PLAYLIST") {
             continue;
         }
-        let Some(id) = t.get("contentId").and_then(Value::as_str) else { continue };
+        let Some(id) = t.get("contentId").and_then(Value::as_str) else {
+            continue;
+        };
         if out.iter().any(|p| p.id == id) {
             continue;
         }
         let md = t.pointer("/metadata/tileMetadataRenderer");
-        let title = md.and_then(|m| crate::api::json::opt_text(m.get("title"))).unwrap_or_default();
+        let title = md
+            .and_then(|m| crate::api::json::opt_text(m.get("title")))
+            .unwrap_or_default();
         let mut lines = Vec::new();
         if let Some(m) = md {
             crate::api::json::find_all(m, "lineItemRenderer", &mut lines);
         }
-        let sub: Vec<String> = lines.iter().filter_map(|l| crate::api::json::opt_text(l.get("text"))).filter(|s| s.trim() != "•").collect();
+        let sub: Vec<String> = lines
+            .iter()
+            .filter_map(|l| crate::api::json::opt_text(l.get("text")))
+            .filter(|s| s.trim() != "•")
+            .collect();
         let thumb = t
             .pointer("/header/tileHeaderRenderer/thumbnail/thumbnails")
             .and_then(Value::as_array)
             .and_then(|a| a.last())
             .and_then(|x| x.get("url"))
             .and_then(Value::as_str)
-            .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
+            .map(|u| {
+                if u.starts_with("//") {
+                    format!("https:{u}")
+                } else {
+                    u.to_string()
+                }
+            });
         out.push(PlaylistItem {
             id: id.to_string(),
             title,
             thumbnail: thumb,
-            video_count_text: if sub.is_empty() { None } else { Some(sub.join(" • ")) },
+            video_count_text: if sub.is_empty() {
+                None
+            } else {
+                Some(sub.join(" • "))
+            },
             ..Default::default()
         });
     }
@@ -566,16 +693,26 @@ pub fn my_playlists() -> Result<Vec<PlaylistItem>> {
 pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
     let r = tv_call("browse", json!({ "browseId": format!("VL{playlist_id}") }))?;
     let page = videos_only(collect_items(&r));
-    let mut info = PlaylistItem { id: playlist_id.to_string(), ..Default::default() };
+    let mut info = PlaylistItem {
+        id: playlist_id.to_string(),
+        ..Default::default()
+    };
     if let Some(m) = crate::api::json::find(&r, "entityMetadataRenderer") {
         info.title = crate::api::json::opt_text(m.get("title")).unwrap_or_default();
         let mut lines = Vec::new();
         crate::api::json::find_all(m, "lineItemRenderer", &mut lines);
-        let parts: Vec<String> = lines.iter().filter_map(|l| crate::api::json::opt_text(l.get("text"))).filter(|s| s.trim() != "•").collect();
+        let parts: Vec<String> = lines
+            .iter()
+            .filter_map(|l| crate::api::json::opt_text(l.get("text")))
+            .filter(|s| s.trim() != "•")
+            .collect();
         if let Some(c) = parts.iter().find(|p| p.to_lowercase().contains("video")) {
             info.video_count_text = Some(c.clone());
         }
-        if let Some(o) = parts.first().filter(|p| !p.to_lowercase().contains("video")) {
+        if let Some(o) = parts
+            .first()
+            .filter(|p| !p.to_lowercase().contains("video"))
+        {
             info.channel_name = Some(o.clone());
         }
     }
@@ -589,7 +726,12 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
         .collect();
     info.thumbnail = videos.first().map(|v| v.thumbnail.clone());
     info.first_video_id = videos.first().map(|v| v.id.clone());
-    Ok(PlaylistPage { info, description: None, videos, continuation: page.continuation })
+    Ok(PlaylistPage {
+        info,
+        description: None,
+        videos,
+        continuation: page.continuation,
+    })
 }
 
 /// Posts a message to a live stream's chat as the signed-in account.
@@ -616,14 +758,26 @@ pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result
     buf.extend_from_slice(&[0x10, 0x01, 0x18, 0x04]);
     let b64 = base64::engine::general_purpose::STANDARD;
     let params = b64.encode(crate::api::http::urlencode(&b64.encode(&buf)));
-    let client_id = format!("st{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let client_id = format!(
+        "st{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
     let r = tv_call(
         "live_chat/send_message",
         json!({ "params": params, "clientMessageId": client_id, "richMessage": { "textSegments": [{ "text": message }] } }),
     )?;
-    if let Some(err) = crate::api::json::find(&r, "liveChatRestrictedParticipationRenderer").or_else(|| crate::api::json::find(&r, "errorMessage")) {
+    if let Some(err) = crate::api::json::find(&r, "liveChatRestrictedParticipationRenderer")
+        .or_else(|| crate::api::json::find(&r, "errorMessage"))
+    {
         let t = crate::api::json::text(err.get("message").unwrap_or(err));
-        anyhow::bail!(if t.is_empty() { "YouTube did not accept the message".to_string() } else { t });
+        anyhow::bail!(if t.is_empty() {
+            "YouTube did not accept the message".to_string()
+        } else {
+            t
+        });
     }
     Ok(())
 }
@@ -640,16 +794,37 @@ pub fn sync_history(max_pages: usize) -> Result<usize> {
         let mut tiles = Vec::new();
         find_all(&r, "tileRenderer", &mut tiles);
         for t in tiles {
-            let Some(mut v) = crate::api::innertube::parse_tile(t) else { continue };
-            let resume = t.pointer("/onSelectCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_f64).unwrap_or(0.0);
+            let Some(mut v) = crate::api::innertube::parse_tile(t) else {
+                continue;
+            };
+            let resume = t
+                .pointer("/onSelectCommand/watchEndpoint/startTimeSeconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let mut overlays = Vec::new();
             find_all(t, "thumbnailOverlayTimeStatusRenderer", &mut overlays);
-            let duration = overlays.first().and_then(|o| o.get("text")).map(text).as_deref().and_then(parse_duration).unwrap_or(0) as f64;
+            let duration = overlays
+                .first()
+                .and_then(|o| o.get("text"))
+                .map(text)
+                .as_deref()
+                .and_then(parse_duration)
+                .unwrap_or(0) as f64;
             let mut pct = Vec::new();
             find_all(t, "thumbnailOverlayResumePlaybackRenderer", &mut pct);
-            let percent = pct.first().and_then(|p| p.get("percentDurationWatched")).and_then(Value::as_f64).unwrap_or(0.0);
+            let percent = pct
+                .first()
+                .and_then(|p| p.get("percentDurationWatched"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             // a finished video has no start time but 100% watched
-            let progress = if resume > 0.0 { resume } else if percent >= 95.0 { duration } else { duration * percent / 100.0 };
+            let progress = if resume > 0.0 {
+                resume
+            } else if percent >= 95.0 {
+                duration
+            } else {
+                duration * percent / 100.0
+            };
             if v.duration_secs.is_none() && duration > 0.0 {
                 v.duration_secs = Some(duration as u64);
             }
@@ -659,7 +834,9 @@ pub fn sync_history(max_pages: usize) -> Result<usize> {
             }
             n += 1;
         }
-        let Some(tok) = collect_items(&r).continuation else { break };
+        let Some(tok) = collect_items(&r).continuation else {
+            break;
+        };
         if page + 1 >= max_pages {
             break;
         }
@@ -678,7 +855,11 @@ mod live_tests {
             return;
         }
         let r = super::tv_call("browse", serde_json::json!({ "browseId": "FEhistory" })).unwrap();
-        std::fs::write(std::env::temp_dir().join("st_hist.json"), serde_json::to_string_pretty(&r).unwrap()).unwrap();
+        std::fs::write(
+            std::env::temp_dir().join("st_hist.json"),
+            serde_json::to_string_pretty(&r).unwrap(),
+        )
+        .unwrap();
         eprintln!("sync added {}", super::sync_history(2).unwrap());
         let p = super::history().unwrap();
         eprintln!("items={} cont={}", p.items.len(), p.continuation.is_some());

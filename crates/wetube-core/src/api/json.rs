@@ -87,7 +87,13 @@ pub const AD_RENDERERS: &[&str] = &[
 
 /// Fields that only appear on ads, also when YouTube draws an ad with a regular
 /// video renderer or lockup.
-const AD_MARKERS: &[&str] = &["adSlotLoggingData", "adLayoutLoggingData", "adClientParams", "adVideoId", "promotedVideoRenderer"];
+const AD_MARKERS: &[&str] = &[
+    "adSlotLoggingData",
+    "adLayoutLoggingData",
+    "adClientParams",
+    "adVideoId",
+    "promotedVideoRenderer",
+];
 
 /// Whether a renderer is an ad: it carries an ad-only field or an "Ad"/"Sponsored" badge.
 pub fn is_ad(v: &Value) -> bool {
@@ -95,7 +101,11 @@ pub fn is_ad(v: &Value) -> bool {
         Value::Object(m) => m.iter().any(|(k, c)| {
             AD_MARKERS.contains(&k.as_str())
                 || AD_RENDERERS.contains(&k.as_str())
-                || ((k == "style" || k == "badgeStyle") && matches!(c.as_str(), Some("BADGE_STYLE_TYPE_AD" | "BADGE_STYLE_TYPE_AD_INFO")))
+                || ((k == "style" || k == "badgeStyle")
+                    && matches!(
+                        c.as_str(),
+                        Some("BADGE_STYLE_TYPE_AD" | "BADGE_STYLE_TYPE_AD_INFO")
+                    ))
                 || (k == "iconType" && c.as_str() == Some("AD_BADGE"))
                 || is_ad(c)
         }),
@@ -117,18 +127,30 @@ pub fn best_thumb(v: &Value) -> Option<String> {
     let best = arr
         .iter()
         .filter(|t| w(t) >= 600 || h(t) >= 700)
-        .min_by_key(|t| w(t) * h(t).max(1))
+        .min_by_key(|t| w(t).saturating_mul(h(t).max(1)))
         .or_else(|| arr.iter().max_by_key(w))?;
-    best.get("url").and_then(Value::as_str).map(fix_url).map(|u| limit_avatar(&u))
+    best.get("url")
+        .and_then(Value::as_str)
+        .map(fix_url)
+        .map(|u| limit_avatar(&u))
 }
 
 #[cfg(test)]
 mod avatar_tests {
     #[test]
     fn avatar_size() {
-        assert_eq!(super::limit_avatar("https://yt3.ggpht.com/abc=s900-c-k-c0x00ffffff-no-rj"), "https://yt3.ggpht.com/abc=s240-c-k-c0x00ffffff-no-rj");
-        assert_eq!(super::limit_avatar("https://yt3.ggpht.com/abc=s88-c-k"), "https://yt3.ggpht.com/abc=s88-c-k");
-        assert_eq!(super::limit_avatar("https://i.ytimg.com/vi/x/hq720.jpg"), "https://i.ytimg.com/vi/x/hq720.jpg");
+        assert_eq!(
+            super::limit_avatar("https://yt3.ggpht.com/abc=s900-c-k-c0x00ffffff-no-rj"),
+            "https://yt3.ggpht.com/abc=s240-c-k-c0x00ffffff-no-rj"
+        );
+        assert_eq!(
+            super::limit_avatar("https://yt3.ggpht.com/abc=s88-c-k"),
+            "https://yt3.ggpht.com/abc=s88-c-k"
+        );
+        assert_eq!(
+            super::limit_avatar("https://i.ytimg.com/vi/x/hq720.jpg"),
+            "https://i.ytimg.com/vi/x/hq720.jpg"
+        );
     }
 }
 
@@ -152,7 +174,12 @@ pub fn limit_avatar(u: &str) -> String {
     if let Some(i) = u.rfind("=s") {
         let rest = &u[i + 2..];
         let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digits > 0 && rest[..digits].parse::<u32>().map(|n| n > 240).unwrap_or(false) {
+        if digits > 0
+            && rest[..digits]
+                .parse::<u32>()
+                .map(|n| n > 240)
+                .unwrap_or(false)
+        {
             return format!("{}=s240{}", &u[..i], &rest[digits..]);
         }
     }
@@ -176,7 +203,7 @@ pub fn parse_duration(s: &str) -> Option<u64> {
     let mut total = 0u64;
     for part in s.split(':') {
         let n: u64 = part.trim().parse().ok()?;
-        total = total * 60 + n;
+        total = total.checked_mul(60)?.checked_add(n)?;
     }
     Some(total)
 }
@@ -185,7 +212,11 @@ pub fn format_duration(secs: u64) -> String {
     let h = secs / 3600;
     let m = (secs % 3600) / 60;
     let s = secs % 60;
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 /// Converts "3 days ago" / "3d ago" / "Streamed 2 weeks ago" into an approximate unix timestamp.
@@ -241,7 +272,11 @@ fn relative_secs(s: &str) -> Option<i64> {
     }
     // "5m" (English compact) touches the number; "21 M" on its own is a count
     let attached = !after.starts_with(char::is_whitespace);
-    let unit: String = after.trim_start().chars().take_while(|c| c.is_alphabetic()).collect();
+    let unit: String = after
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .collect();
     let u = unit.as_str();
     let p = |prefixes: &[&str]| prefixes.iter().any(|x| u.starts_with(x));
     let secs = if u.is_empty() || u == "k" {
@@ -255,26 +290,53 @@ fn relative_secs(s: &str) -> Option<i64> {
         } else {
             return None;
         }
-    } else if p(&["mo", "mois", "mes", "monat", "maand", "mies", "bulan", "か月", "ヶ月", "개월", "个月", "個月", "شهر", "أشهر"]) {
+    } else if p(&[
+        "mo", "mois", "mes", "monat", "maand", "mies", "bulan", "か月", "ヶ月", "개월", "个月",
+        "個月", "شهر", "أشهر",
+    ]) {
         30 * 86400
     } else if p(&["min", "menit", "分", "분", "دقيق", "دقائق"]) {
         60
-    } else if p(&["sem", "settiman", "woche", "week", "wk", "w", "tydz", "minggu", "週間", "주", "周", "週", "أسبوع", "أسابيع"]) {
+    } else if p(&[
+        "sem",
+        "settiman",
+        "woche",
+        "week",
+        "wk",
+        "w",
+        "tydz",
+        "minggu",
+        "週間",
+        "주",
+        "周",
+        "週",
+        "أسبوع",
+        "أسابيع",
+    ]) {
         7 * 86400
-    } else if p(&["sec", "seg", "sek", "seconde", "secondo", "detik", "秒", "초", "ثاني", "ثوان"]) || u == "s" {
+    } else if p(&[
+        "sec", "seg", "sek", "seconde", "secondo", "detik", "秒", "초", "ثاني", "ثوان",
+    ]) || u == "s"
+    {
         1
     } else if p(&["hari", "日前", "日", "일", "天", "يوم", "أيام"]) {
         86400
-    } else if p(&["h", "heure", "stund", "ora", "ore", "uur", "godz", "jam", "時間", "시간", "小时", "小時", "ساع"]) {
+    } else if p(&[
+        "h", "heure", "stund", "ora", "ore", "uur", "godz", "jam", "時間", "시간", "小时", "小時",
+        "ساع",
+    ]) {
         3600
     } else if p(&["d", "jour", "j", "tag", "giorn", "dag", "dzie"]) {
         86400
-    } else if p(&["y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat", "tahun", "年", "년", "سن"]) || u == "a" {
+    } else if p(&[
+        "y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat", "tahun", "年", "년", "سن",
+    ]) || u == "a"
+    {
         365 * 86400
     } else {
         return None;
     };
-    Some(n * secs)
+    Some(n.saturating_mul(secs))
 }
 
 #[cfg(test)]
@@ -319,7 +381,20 @@ mod relative_time_tests {
         ] {
             assert_eq!(relative_secs(s), Some(want), "{s}");
         }
-        for s in ["1.2M views", "1.2 jt x ditonton", "3 M de vues", "12 k vues", "1,5 Mio. Aufrufe", "450 watching", "Ed Sheeran", "100% DOCS", "21\u{a0}M", "4,8\u{a0}k", "2,5\u{a0}Md", "7,5 k spectateurs"] {
+        for s in [
+            "1.2M views",
+            "1.2 jt x ditonton",
+            "3 M de vues",
+            "12 k vues",
+            "1,5 Mio. Aufrufe",
+            "450 watching",
+            "Ed Sheeran",
+            "100% DOCS",
+            "21\u{a0}M",
+            "4,8\u{a0}k",
+            "2,5\u{a0}Md",
+            "7,5 k spectateurs",
+        ] {
             assert_eq!(relative_secs(s), None, "{s}");
         }
     }
@@ -354,8 +429,14 @@ pub fn relative_from_ts(ts: i64) -> String {
 
 /// "27K", "1.2M", "27,124", "3 likes" -> a number; None without digits.
 pub fn parse_count(s: &str) -> Option<u64> {
-    let t: String = s.trim().chars().filter(|c| *c != ',' && !c.is_whitespace()).collect();
-    let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
+    let t: String = s
+        .trim()
+        .chars()
+        .filter(|c| *c != ',' && !c.is_whitespace())
+        .collect();
+    let end = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(t.len());
     let num: f64 = t[..end].parse().ok()?;
     let mult = match t[end..].chars().next().map(|c| c.to_ascii_uppercase()) {
         Some('K') => 1e3,
@@ -376,7 +457,11 @@ pub fn compact_number(n: u64) -> String {
 }
 
 fn trim_dec(v: f64, suf: &str) -> String {
-    if v >= 100.0 { format!("{:.0}{suf}", v) } else { format!("{:.1}{suf}", v).replace(".0", "") }
+    if v >= 100.0 {
+        format!("{:.0}{suf}", v)
+    } else {
+        format!("{:.1}{suf}", v).replace(".0", "")
+    }
 }
 
 #[cfg(test)]

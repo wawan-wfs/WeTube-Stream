@@ -33,7 +33,31 @@ fn with_fmt_param(url: &str, fmt: &str) -> String {
     }
 }
 
+pub fn is_safe_caption_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "googlevideo.com"
+        || host.ends_with(".googlevideo.com")
+}
+
 pub fn fetch_vtt(url: &str) -> Result<Vec<TranscriptCue>> {
+    anyhow::ensure!(is_safe_caption_url(url), "disallowed caption URL");
     let base_plain = strip_fmt_param(url);
     let candidates = [
         with_fmt_param(url, "vtt"),
@@ -91,7 +115,10 @@ fn decode_numeric_entities(s: &str) -> String {
         let after = &rest[idx + 2..];
         if let Some(semi) = after.find(';').filter(|&i| i > 0 && i <= 10) {
             let code_str = &after[..semi];
-            let cp = if let Some(hex) = code_str.strip_prefix('x').or_else(|| code_str.strip_prefix('X')) {
+            let cp = if let Some(hex) = code_str
+                .strip_prefix('x')
+                .or_else(|| code_str.strip_prefix('X'))
+            {
                 u32::from_str_radix(hex, 16).ok()
             } else {
                 code_str.parse::<u32>().ok()
@@ -132,7 +159,13 @@ fn strip_vtt_tags_and_entities(s: &str) -> String {
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn push_dedup_cue(cues: &mut Vec<TranscriptCue>, last_raw: &mut String, start: f64, end: f64, clean: String) {
+fn push_dedup_cue(
+    cues: &mut Vec<TranscriptCue>,
+    last_raw: &mut String,
+    start: f64,
+    end: f64,
+    clean: String,
+) {
     if clean.is_empty() {
         return;
     }
@@ -167,11 +200,19 @@ fn push_dedup_cue(cues: &mut Vec<TranscriptCue>, last_raw: &mut String, start: f
             }
             return;
         }
-        cues.push(TranscriptCue { start, end, text: rest.to_string() });
+        cues.push(TranscriptCue {
+            start,
+            end,
+            text: rest.to_string(),
+        });
         return;
     }
     *last_raw = clean.clone();
-    cues.push(TranscriptCue { start, end, text: clean });
+    cues.push(TranscriptCue {
+        start,
+        end,
+        text: clean,
+    });
 }
 
 /// Auto-detects YouTube JSON3, SRV3 XML, legacy XML, or WebVTT transcript formats.
@@ -211,7 +252,10 @@ pub fn parse_json3(raw: &str) -> Vec<TranscriptCue> {
         let Some(start_ms) = ev.get("tStartMs").and_then(Value::as_f64) else {
             continue;
         };
-        let dur_ms = ev.get("dDurationMs").and_then(Value::as_f64).unwrap_or(2000.0);
+        let dur_ms = ev
+            .get("dDurationMs")
+            .and_then(Value::as_f64)
+            .unwrap_or(2000.0);
         let Some(segs) = ev.get("segs").and_then(Value::as_array) else {
             continue;
         };
@@ -248,17 +292,23 @@ pub fn parse_srv3_xml(raw: &str) -> Vec<TranscriptCue> {
     let mut rest = raw;
     while let Some(pos) = rest.find("<p ") {
         let after_open = &rest[pos + 3..];
-        let Some(gt) = after_open.find('>') else { break };
+        let Some(gt) = after_open.find('>') else {
+            break;
+        };
         let attrs = &after_open[..gt];
         let body_and_tail = &after_open[gt + 1..];
-        let Some(close) = body_and_tail.find("</p>") else { break };
+        let Some(close) = body_and_tail.find("</p>") else {
+            break;
+        };
         let body = &body_and_tail[..close];
         rest = &body_and_tail[close + 4..];
 
         let Some(t_ms) = xml_attr(attrs, "t").and_then(|v| v.parse::<f64>().ok()) else {
             continue;
         };
-        let d_ms = xml_attr(attrs, "d").and_then(|v| v.parse::<f64>().ok()).unwrap_or(2000.0);
+        let d_ms = xml_attr(attrs, "d")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(2000.0);
         let clean = strip_vtt_tags_and_entities(body);
         let start = (t_ms / 1000.0).max(0.0);
         let end = ((t_ms + d_ms.max(200.0)) / 1000.0).max(start);
@@ -273,17 +323,23 @@ pub fn parse_legacy_xml(raw: &str) -> Vec<TranscriptCue> {
     let mut rest = raw;
     while let Some(pos) = rest.find("<text ") {
         let after_open = &rest[pos + 6..];
-        let Some(gt) = after_open.find('>') else { break };
+        let Some(gt) = after_open.find('>') else {
+            break;
+        };
         let attrs = &after_open[..gt];
         let body_and_tail = &after_open[gt + 1..];
-        let Some(close) = body_and_tail.find("</text>") else { break };
+        let Some(close) = body_and_tail.find("</text>") else {
+            break;
+        };
         let body = &body_and_tail[..close];
         rest = &body_and_tail[close + 7..];
 
         let Some(start) = xml_attr(attrs, "start").and_then(|v| v.parse::<f64>().ok()) else {
             continue;
         };
-        let dur = xml_attr(attrs, "dur").and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0);
+        let dur = xml_attr(attrs, "dur")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(2.0);
         // Legacy YouTube timedtext XML occasionally double-escapes entities inside <text>.
         let clean = strip_vtt_tags_and_entities(&strip_vtt_tags_and_entities(body));
         let start = start.max(0.0);
@@ -332,7 +388,13 @@ pub fn parse_vtt(raw: &str) -> Vec<TranscriptCue> {
 
 pub fn format_transcript_text(cues: &[TranscriptCue]) -> String {
     cues.iter()
-        .map(|c| format!("[{}] {}", crate::api::json::format_duration(c.start.max(0.0) as u64), c.text))
+        .map(|c| {
+            format!(
+                "[{}] {}",
+                crate::api::json::format_duration(c.start.max(0.0) as u64),
+                c.text
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -352,7 +414,13 @@ pub fn format_transcript_export(cues: &[TranscriptCue], title: &str, fmt: &str) 
         "srt" => {
             for (i, c) in cues.iter().enumerate() {
                 let end = c.end.max(c.start + 0.5);
-                out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, srt_ts(c.start), srt_ts(end), c.text));
+                out.push_str(&format!(
+                    "{}\n{} --> {}\n{}\n\n",
+                    i + 1,
+                    srt_ts(c.start),
+                    srt_ts(end),
+                    c.text
+                ));
             }
         }
         "md" => {
@@ -376,7 +444,7 @@ pub fn format_transcript_export(cues: &[TranscriptCue], title: &str, fmt: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_transcript_text, parse_transcript, parse_vtt};
+    use super::{format_transcript_text, is_safe_caption_url, parse_transcript, parse_vtt};
 
     #[test]
     fn parses_timestamps_strips_tags_and_deduplicates_rolling_cues() {
@@ -449,5 +517,21 @@ line C
         let cues = parse_vtt(rolling);
         let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["line A line B", "line C"]);
+    }
+
+    #[test]
+    fn caption_url_validation_rejects_ssrf_schemes_and_hosts() {
+        assert!(is_safe_caption_url(
+            "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ"
+        ));
+        assert!(is_safe_caption_url(
+            "https://rr1---sn-a5mekn7k.googlevideo.com/timedtext"
+        ));
+        assert!(!is_safe_caption_url("http://127.0.0.1:8080/secret"));
+        assert!(!is_safe_caption_url("file:///etc/passwd"));
+        assert!(!is_safe_caption_url("https://evil.example.com/youtube.com"));
+        assert!(!is_safe_caption_url(
+            "https://user@youtube.com/api/timedtext"
+        ));
     }
 }

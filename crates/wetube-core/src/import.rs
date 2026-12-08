@@ -27,7 +27,10 @@ impl std::fmt::Display for ImportReport {
 
 fn channel_id_from_url(u: &str) -> Option<String> {
     let i = u.find("/channel/")? + 9;
-    let id: String = u[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    let id: String = u[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
     (id.len() == 24).then_some(id)
 }
 
@@ -58,12 +61,17 @@ pub fn import_text(raw_text: &str) -> Result<ImportReport> {
                         .replace("&amp;", "&"),
                 )
             };
-            if let Some(url) = get("xmlUrl") {
-                if let Some(id) = url.split("channel_id=").nth(1).map(|s| s.chars().take(24).collect::<String>()) {
-                    let name = get("title").or_else(|| get("text")).unwrap_or_else(|| id.clone());
-                    store::subscribe(&id, &name, None);
-                    rep.subscriptions += 1;
-                }
+            if let Some(url) = get("xmlUrl")
+                && let Some(id) = url
+                    .split("channel_id=")
+                    .nth(1)
+                    .map(|s| s.chars().take(24).collect::<String>())
+            {
+                let name = get("title")
+                    .or_else(|| get("text"))
+                    .unwrap_or_else(|| id.clone());
+                store::subscribe(&id, &name, None);
+                rep.subscriptions += 1;
             }
         }
         return Ok(rep);
@@ -96,11 +104,19 @@ pub fn import_text(raw_text: &str) -> Result<ImportReport> {
             if cols.is_empty() {
                 continue;
             }
-            let id = cols
-                .iter()
-                .find_map(|c| if c.starts_with("UC") && c.len() == 24 { Some(c.clone()) } else { channel_id_from_url(c) });
+            let id = cols.iter().find_map(|c| {
+                if c.starts_with("UC") && c.len() == 24 {
+                    Some(c.clone())
+                } else {
+                    channel_id_from_url(c)
+                }
+            });
             if let Some(id) = id {
-                let name = cols.get(2).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
+                let name = cols
+                    .get(2)
+                    .cloned()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| id.clone());
                 store::subscribe(&id, &name, None);
                 rep.subscriptions += 1;
             }
@@ -132,7 +148,10 @@ fn split_csv(line: &str) -> Vec<String> {
 
 fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
     // WeTube Stream backup (also from when the app was called Ferrotube)
-    if v.get("wetube-stream").is_some() || v.get("streamtube").is_some() || v.get("ferrotube").is_some() {
+    if v.get("wetube-stream").is_some()
+        || v.get("streamtube").is_some()
+        || v.get("ferrotube").is_some()
+    {
         for s in v["subscriptions"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (s["channel_id"].as_str(), s["name"].as_str()) {
                 store::subscribe(id, name, s["avatar"].as_str());
@@ -141,8 +160,16 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
         }
         for h in v["history"].as_array().into_iter().flatten() {
             if let Ok(vi) = serde_json::from_value::<VideoItem>(h["video"].clone()) {
-                let watched_at = h["watched_at"].as_i64().filter(|&t| t > 0).unwrap_or_else(crate::api::json::now);
-                store::history_restore(&vi, watched_at, h["progress"].as_f64().unwrap_or(0.0), h["duration"].as_f64().unwrap_or(0.0));
+                let watched_at = h["watched_at"]
+                    .as_i64()
+                    .filter(|&t| t > 0)
+                    .unwrap_or_else(crate::api::json::now);
+                store::history_restore(
+                    &vi,
+                    watched_at,
+                    h["progress"].as_f64().unwrap_or(0.0),
+                    h["duration"].as_f64().unwrap_or(0.0),
+                );
                 rep.history += 1;
             }
         }
@@ -164,8 +191,15 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 .iter()
                 .find(|ep| ep.name.eq_ignore_ascii_case(name))
                 .map(|ep| ep.id)
-                .unwrap_or_else(|| store::create_profile(name, p["color"].as_u64().unwrap_or(0x3ea6ff) as u32));
-            for c in p["channels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                .unwrap_or_else(|| {
+                    store::create_profile(name, p["color"].as_u64().unwrap_or(0x3ea6ff) as u32)
+                });
+            for c in p["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 store::set_profile_channel(pid, c, true);
             }
         }
@@ -183,7 +217,12 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
             }
         }
         let now_ts = crate::api::json::now();
-        for q in v["search_history"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for q in v["search_history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             store::search_history_restore(q, now_ts);
         }
         for r in v["ratings"].as_array().into_iter().flatten() {
@@ -195,7 +234,9 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
             if let (Some(vid), Some(body)) = (n["video_id"].as_str(), n["note"].as_str()) {
                 let ts = n["timestamp_secs"].as_f64().unwrap_or(0.0);
                 let existing = store::video_notes_for(vid);
-                let dup = existing.iter().any(|e| (e.timestamp_secs as i64) == (ts as i64) && e.note == body);
+                let dup = existing
+                    .iter()
+                    .any(|e| (e.timestamp_secs as i64) == (ts as i64) && e.note == body);
                 if !dup {
                     let item = VideoItem {
                         id: vid.to_string(),
@@ -208,37 +249,37 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 }
             }
         }
-        if let Some(s) = v.get("settings") {
-            if s.is_object() {
-                // a backup from another version keeps UI/playback preferences but never
-                // overwrites machine-local executables, directories, or network/remote security settings
-                store::update_settings(|cur| {
-                    let ytdlp_path = cur.ytdlp_path.clone();
-                    let external_player = cur.external_player.clone();
-                    let download_dir = cur.download_dir.clone();
-                    let download_dir_chosen = cur.download_dir_chosen;
-                    let proxy = cur.proxy.clone();
-                    let sb_user_id = cur.sb_user_id.clone();
-                    let sponsorblock_server = cur.sponsorblock_server.clone();
-                    let remote_enabled = cur.remote_enabled;
-                    let remote_require_pin = cur.remote_require_pin;
-                    let remote_port = cur.remote_port;
-                    let remote_device_name = cur.remote_device_name.clone();
-                    *cur = store::merge_settings_value(cur, s.clone());
-                    cur.ytdlp_path = ytdlp_path;
-                    cur.external_player = external_player;
-                    cur.download_dir = download_dir;
-                    cur.download_dir_chosen = download_dir_chosen;
-                    cur.proxy = proxy;
-                    cur.sb_user_id = sb_user_id;
-                    cur.sponsorblock_server = sponsorblock_server;
-                    cur.remote_enabled = remote_enabled;
-                    cur.remote_require_pin = remote_require_pin;
-                    cur.remote_port = remote_port;
-                    cur.remote_device_name = remote_device_name;
-                    store::normalize_settings_in_place(cur);
-                });
-            }
+        if let Some(s) = v.get("settings")
+            && s.is_object()
+        {
+            // a backup from another version keeps UI/playback preferences but never
+            // overwrites machine-local executables, directories, or network/remote security settings
+            store::update_settings(|cur| {
+                let ytdlp_path = cur.ytdlp_path.clone();
+                let external_player = cur.external_player.clone();
+                let download_dir = cur.download_dir.clone();
+                let download_dir_chosen = cur.download_dir_chosen;
+                let proxy = cur.proxy.clone();
+                let sb_user_id = cur.sb_user_id.clone();
+                let sponsorblock_server = cur.sponsorblock_server.clone();
+                let remote_enabled = cur.remote_enabled;
+                let remote_require_pin = cur.remote_require_pin;
+                let remote_port = cur.remote_port;
+                let remote_device_name = cur.remote_device_name.clone();
+                *cur = store::merge_settings_value(cur, s.clone());
+                cur.ytdlp_path = ytdlp_path;
+                cur.external_player = external_player;
+                cur.download_dir = download_dir;
+                cur.download_dir_chosen = download_dir_chosen;
+                cur.proxy = proxy;
+                cur.sb_user_id = sb_user_id;
+                cur.sponsorblock_server = sponsorblock_server;
+                cur.remote_enabled = remote_enabled;
+                cur.remote_require_pin = remote_require_pin;
+                cur.remote_port = remote_port;
+                cur.remote_device_name = remote_device_name;
+                store::normalize_settings_in_place(cur);
+            });
         }
         return Ok(());
     }
@@ -255,12 +296,29 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
     // YouTube Takeout watch-history.json
     if let Some(arr) = v.as_array() {
         for e in arr {
-            let Some(url) = e["titleUrl"].as_str() else { continue };
-            let Some(id) = url.split("v=").nth(1).map(|s| s.chars().take(11).collect::<String>()) else { continue };
-            let title = e["title"].as_str().unwrap_or("").trim_start_matches("Watched ").to_string();
+            let Some(url) = e["titleUrl"].as_str() else {
+                continue;
+            };
+            let Some(id) = url
+                .split("v=")
+                .nth(1)
+                .map(|s| s.chars().take(11).collect::<String>())
+            else {
+                continue;
+            };
+            let title = e["title"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("Watched ")
+                .to_string();
             let (channel_name, channel_id) = e["subtitles"]
                 .get(0)
-                .map(|s| (s["name"].as_str().unwrap_or("").to_string(), s["url"].as_str().and_then(channel_id_from_url)))
+                .map(|s| {
+                    (
+                        s["name"].as_str().unwrap_or("").to_string(),
+                        s["url"].as_str().and_then(channel_id_from_url),
+                    )
+                })
                 .unwrap_or_default();
             let vi = VideoItem {
                 thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
@@ -300,7 +358,9 @@ fn freetube_video(v: &Value) -> Option<VideoItem> {
         title: v["title"].as_str().unwrap_or("").to_string(),
         channel_name: v["author"].as_str().unwrap_or("").to_string(),
         channel_id: v["authorId"].as_str().map(str::to_string),
-        duration_secs: v["lengthSeconds"].as_u64().or_else(|| v["lengthSeconds"].as_str().and_then(|s| s.parse().ok())),
+        duration_secs: v["lengthSeconds"]
+            .as_u64()
+            .or_else(|| v["lengthSeconds"].as_str().and_then(|s| s.parse().ok())),
         duration_text: v["lengthSeconds"]
             .as_u64()
             .or_else(|| v["lengthSeconds"].as_str().and_then(|s| s.parse().ok()))
@@ -321,7 +381,11 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
         };
         for s in subs {
             if let Some(id) = s["id"].as_str() {
-                store::subscribe(id, s["name"].as_str().unwrap_or(id), s["thumbnail"].as_str());
+                store::subscribe(
+                    id,
+                    s["name"].as_str().unwrap_or(id),
+                    s["thumbnail"].as_str(),
+                );
                 if let Some(pid) = pid {
                     store::set_profile_channel(pid, id, true);
                 } else {
@@ -334,7 +398,11 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     // playlist
     if let Some(videos) = v["videos"].as_array() {
         let name = v["playlistName"].as_str().unwrap_or("Imported playlist");
-        let name = if name == "Favorites" { "Favorites" } else { name };
+        let name = if name == "Favorites" {
+            "Favorites"
+        } else {
+            name
+        };
         let id = existing_or_new_playlist(name);
         rep.playlists += 1;
         for item in videos {
@@ -346,14 +414,16 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
         return;
     }
     // history entry
-    if v.get("timeWatched").is_some() {
-        if let Some(mut vi) = freetube_video(v) {
-            vi.views_text = v["viewCount"].as_u64().map(|c| format!("{} views", crate::api::json::compact_number(c)));
-            store::history_add(&vi);
-            let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
-            store::history_progress(&vi.id, progress, vi.duration_secs.unwrap_or(0) as f64);
-            rep.history += 1;
-        }
+    if v.get("timeWatched").is_some()
+        && let Some(mut vi) = freetube_video(v)
+    {
+        vi.views_text = v["viewCount"]
+            .as_u64()
+            .map(|c| format!("{} views", crate::api::json::compact_number(c)));
+        store::history_add(&vi);
+        let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
+        store::history_progress(&vi.id, progress, vi.duration_secs.unwrap_or(0) as f64);
+        rep.history += 1;
     }
 }
 
@@ -409,7 +479,11 @@ pub fn export_backup(path: &Path) -> Result<()> {
 
 pub fn export_subscriptions(path: &Path) -> Result<()> {
     let subs = store::subscriptions();
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     let content = match ext.as_str() {
         "csv" => {
             let mut s = String::from("Channel Id,Channel Url,Channel Title\n");
@@ -424,9 +498,15 @@ pub fn export_subscriptions(path: &Path) -> Result<()> {
             s
         }
         "opml" | "xml" => {
-            let mut s = String::from("<opml version=\"1.1\"><body><outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n");
+            let mut s = String::from(
+                "<opml version=\"1.1\"><body><outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n",
+            );
             for c in &subs {
-                let n = c.name.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+                let n = c
+                    .name
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;");
                 s.push_str(&format!(
                     "<outline text=\"{n}\" title=\"{n}\" type=\"rss\" xmlUrl=\"https://www.youtube.com/feeds/videos.xml?channel_id={}\"/>\n",
                     c.channel_id
@@ -455,12 +535,17 @@ mod tests {
     #[test]
     fn csv_split() {
         assert_eq!(split_csv("a,\"b, c\",d"), vec!["a", "b, c", "d"]);
-        assert_eq!(channel_id_from_url("http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"), Some("UCsBjURrPoezykLs9EqgamOA".into()));
+        assert_eq!(
+            channel_id_from_url("http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"),
+            Some("UCsBjURrPoezykLs9EqgamOA".into())
+        );
     }
 
     #[test]
     fn export_backup_json_and_import_text_roundtrip() {
-        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = store::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let json_str = export_backup_json().unwrap();
         assert!(json_str.contains("\"wetube-stream\": 1"));
         let rep = import_text(&json_str).unwrap();
@@ -469,7 +554,9 @@ mod tests {
 
     #[test]
     fn import_settings_preserves_machine_local_exec_and_security_fields() {
-        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = store::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev = store::settings_snapshot();
         store::update_settings(|s| {
             s.ytdlp_path = "C:\\safe\\yt-dlp.exe".into();
@@ -504,7 +591,9 @@ mod tests {
 
     #[test]
     fn backup_roundtrip_preserves_watched_at_sb_user_id_and_dedups_profiles() {
-        let _guard = store::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = store::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev = store::settings_snapshot();
         let prev_incog = store::incognito();
         store::update_settings(|s| s.sb_user_id = "keep-sb-user-id".into());
@@ -531,10 +620,16 @@ mod tests {
             "settings": { "default_quality": 1080 }
         })
         .to_string();
-        let count_before = store::profiles().iter().filter(|p| p.name == "DedupProfile").count();
+        let count_before = store::profiles()
+            .iter()
+            .filter(|p| p.name == "DedupProfile")
+            .count();
         import_text(&backup).unwrap();
         import_text(&backup).unwrap();
-        let count_after = store::profiles().iter().filter(|p| p.name == "DedupProfile").count();
+        let count_after = store::profiles()
+            .iter()
+            .filter(|p| p.name == "DedupProfile")
+            .count();
         assert!(count_after <= count_before.max(1));
         assert_eq!(store::progress_for("bkpTestVid11"), Some((42.5, 180.0)));
         assert_eq!(store::settings_snapshot().sb_user_id, "keep-sb-user-id");

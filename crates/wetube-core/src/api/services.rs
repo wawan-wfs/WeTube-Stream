@@ -39,13 +39,21 @@ pub struct Segment {
     pub uuid: String,
 }
 
-pub fn sponsor_segments(video_id: &str, server: &str, categories: &[String]) -> Result<Vec<Segment>> {
+pub fn sponsor_segments(
+    video_id: &str,
+    server: &str,
+    categories: &[String],
+) -> Result<Vec<Segment>> {
     if categories.is_empty() {
         return Ok(Vec::new());
     }
     let cats = format!(
         "[{}]",
-        categories.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(",")
+        categories
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(",")
     );
     let url = format!(
         "{}/api/skipSegments/{}?categories={}&actionTypes=%5B%22skip%22,%22mute%22,%22poi%22,%22full%22%5D",
@@ -62,7 +70,12 @@ pub fn sponsor_segments(video_id: &str, server: &str, categories: &[String]) -> 
         if entry.get("videoID").and_then(Value::as_str) != Some(video_id) {
             continue;
         }
-        for seg in entry.get("segments").and_then(Value::as_array).into_iter().flatten() {
+        for seg in entry
+            .get("segments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let arr = seg.get("segment").and_then(Value::as_array);
             let (Some(a), Some(b)) = (
                 arr.and_then(|a| a.first()).and_then(Value::as_f64),
@@ -84,16 +97,28 @@ pub fn sponsor_segments(video_id: &str, server: &str, categories: &[String]) -> 
 }
 
 pub fn sponsor_category_color(cat: &str) -> u32 {
-    SB_CATEGORIES.iter().find(|c| c.0 == cat).map(|c| c.2).unwrap_or(0xaaaaaa)
+    SB_CATEGORIES
+        .iter()
+        .find(|c| c.0 == cat)
+        .map(|c| c.2)
+        .unwrap_or(0xaaaaaa)
 }
 
 pub fn sponsor_category_name(cat: &str) -> &'static str {
-    SB_CATEGORIES.iter().find(|c| c.0 == cat).map(|c| c.1).unwrap_or("Segment")
+    SB_CATEGORIES
+        .iter()
+        .find(|c| c.0 == cat)
+        .map(|c| c.1)
+        .unwrap_or("Segment")
 }
 
 /// Report that a segment was skipped (helps SponsorBlock stats, like SmartTube does).
 pub fn sponsor_viewed(server: &str, uuid: &str) {
-    let url = format!("{}/api/viewedVideoSponsorTime?UUID={}", server.trim_end_matches('/'), uuid);
+    let url = format!(
+        "{}/api/viewedVideoSponsorTime?UUID={}",
+        server.trim_end_matches('/'),
+        uuid
+    );
     let _ = http::post_json(&url, &Value::Null, &[]);
 }
 
@@ -118,29 +143,48 @@ pub fn dearrow_branding(video_id: &str) -> Option<Branding> {
     if let Some(b) = branding_cached(video_id) {
         return b;
     }
-    let url = format!("https://sponsor.ajay.app/api/branding/{}", sha_prefix(video_id));
-    let res = http::get_json(&url).ok().and_then(|v| {
-        let e = v.get(video_id)?;
-        let title = e
-            .get("titles")
-            .and_then(Value::as_array)
-            .and_then(|t| {
-                t.iter().find(|x| {
-                    !x.get("original").and_then(Value::as_bool).unwrap_or(false)
-                        && (x.get("locked").and_then(Value::as_bool).unwrap_or(false)
-                            || x.get("votes").and_then(Value::as_i64).unwrap_or(0) >= 0)
+    let url = format!(
+        "https://sponsor.ajay.app/api/branding/{}",
+        sha_prefix(video_id)
+    );
+    let (status, v) = match http::get_json_status(&url) {
+        Ok(pair) => pair,
+        Err(_) => return None,
+    };
+    let (should_cache, res) = if status == 404 {
+        (true, None)
+    } else if (200..300).contains(&status) {
+        let parsed = v.get(video_id).map(|e| {
+            let title = e
+                .get("titles")
+                .and_then(Value::as_array)
+                .and_then(|t| {
+                    t.iter().find(|x| {
+                        !x.get("original").and_then(Value::as_bool).unwrap_or(false)
+                            && (x.get("locked").and_then(Value::as_bool).unwrap_or(false)
+                                || x.get("votes").and_then(Value::as_i64).unwrap_or(0) >= 0)
+                    })
                 })
-            })
-            .and_then(|x| x.get("title").and_then(Value::as_str))
-            .map(|t| t.replace('>', "").trim().to_string());
-        let thumbnail_time = e
-            .get("thumbnails")
-            .and_then(Value::as_array)
-            .and_then(|t| t.iter().find(|x| !x.get("original").and_then(Value::as_bool).unwrap_or(false)))
-            .and_then(|x| x.get("timestamp").and_then(Value::as_f64));
-        Some(Branding { title, thumbnail_time })
-    });
-    {
+                .and_then(|x| x.get("title").and_then(Value::as_str))
+                .map(|t| t.replace('>', "").trim().to_string());
+            let thumbnail_time = e
+                .get("thumbnails")
+                .and_then(Value::as_array)
+                .and_then(|t| {
+                    t.iter()
+                        .find(|x| !x.get("original").and_then(Value::as_bool).unwrap_or(false))
+                })
+                .and_then(|x| x.get("timestamp").and_then(Value::as_f64));
+            Branding {
+                title,
+                thumbnail_time,
+            }
+        });
+        (true, parsed)
+    } else {
+        (false, None)
+    };
+    if should_cache {
         let mut c = branding_cache().lock();
         // one entry per video ever shown; start over now and then so a long
         // session doesn't keep growing
@@ -168,7 +212,9 @@ pub struct Votes {
 }
 
 pub fn ryd_votes(video_id: &str) -> Result<Votes> {
-    let v = http::get_json(&format!("https://returnyoutubedislikeapi.com/votes?videoId={video_id}"))?;
+    let v = http::get_json(&format!(
+        "https://returnyoutubedislikeapi.com/votes?videoId={video_id}"
+    ))?;
     Ok(Votes {
         likes: v.get("likes").and_then(Value::as_u64).unwrap_or(0),
         dislikes: v.get("dislikes").and_then(Value::as_u64).unwrap_or(0),
@@ -179,15 +225,45 @@ pub fn ryd_votes(video_id: &str) -> Result<Votes> {
 
 // ───────────────────────── RSS ─────────────────────────
 
-/// Fetches a channel's latest uploads via RSS (fast, light, 15 items).
-pub fn channel_rss(channel_id: &str) -> Result<(String, Vec<VideoItem>)> {
-    let xml = http::get_text(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"))?;
+/// Parses a channel Atom/RSS XML payload into `(channel_name, videos)`.
+pub fn parse_channel_rss_xml(channel_id: &str, xml: &str) -> (String, Vec<VideoItem>) {
     let tag = |s: &str, t: &str| -> Option<String> {
-        let start = s.find(&format!("<{t}"))?;
-        let after = &s[start..];
-        let open_end = after.find('>')? + 1;
-        let close = after.find(&format!("</{t}>"))?;
-        Some(unescape(&after[open_end..close]))
+        let open_needle = format!("<{t}");
+        let close_needle = format!("</{t}>");
+        let mut search_from = 0usize;
+        while let Some(rel) = s[search_from..].find(&open_needle) {
+            let start = search_from + rel;
+            let after_name = &s[start + open_needle.len()..];
+            let next_ch = after_name.chars().next();
+            if matches!(
+                next_ch,
+                Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('\r') | Some('/')
+            ) {
+                let after = &s[start..];
+                let mut quote: Option<u8> = None;
+                let mut open_end = None;
+                for (i, b) in after.bytes().enumerate() {
+                    match quote {
+                        Some(q) if b == q => quote = None,
+                        None if b == b'"' || b == b'\'' => quote = Some(b),
+                        None if b == b'>' => {
+                            open_end = Some(i + 1);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let open_end = open_end?;
+                if after[..open_end - 1].ends_with('/') {
+                    return None;
+                }
+                let body = &after[open_end..];
+                let close = body.find(&close_needle)?;
+                return Some(unescape(&body[..close]));
+            }
+            search_from = start + open_needle.len();
+        }
+        None
     };
     let attr = |s: &str, t: &str, a: &str| -> Option<String> {
         let start = s.find(&format!("<{t} "))?;
@@ -205,7 +281,9 @@ pub fn channel_rss(channel_id: &str) -> Result<(String, Vec<VideoItem>)> {
         .unwrap_or_default();
     let mut out = Vec::new();
     for entry in xml.split("<entry>").skip(1) {
-        let Some(id) = tag(entry, "yt:videoId") else { continue };
+        let Some(id) = tag(entry, "yt:videoId") else {
+            continue;
+        };
         let published = tag(entry, "published").and_then(|p| parse_iso8601(&p));
         let views = attr(entry, "media:statistics", "views").and_then(|v| v.parse::<u64>().ok());
         let link = attr(entry, "link", "href").unwrap_or_default();
@@ -222,7 +300,17 @@ pub fn channel_rss(channel_id: &str) -> Result<(String, Vec<VideoItem>)> {
             ..Default::default()
         });
     }
-    Ok((channel_name, out))
+    (channel_name, out)
+}
+
+/// Fetches a channel's latest uploads via RSS (fast, light, 15 items).
+pub fn channel_rss(channel_id: &str) -> Result<(String, Vec<VideoItem>)> {
+    let url = format!(
+        "https://www.youtube.com/feeds/videos.xml?channel_id={}",
+        http::urlencode(channel_id)
+    );
+    let xml = http::get_text(&url)?;
+    Ok(parse_channel_rss_xml(channel_id, &xml))
 }
 
 fn unescape(s: &str) -> String {
@@ -236,16 +324,46 @@ fn unescape(s: &str) -> String {
 
 /// "2024-01-02T03:04:05+00:00" -> unix ts
 pub fn parse_iso8601(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp())
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_channel_rss_xml_handles_closing_tag_in_attr_and_prefix_collision() {
+        let xml = r#"<feed><titleExtra>Ignore</titleExtra><title>Chan &amp; Co</title>
+        <entry>
+          <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+          <title data-hint="</title>">My &lt;Video&gt;</title>
+          <published>2025-01-01T00:00:00+00:00</published>
+          <link rel="alternate" href="https://www.youtube.com/shorts/dQw4w9WgXcQ"/>
+          <media:statistics views="1234"/>
+        </entry></feed>"#;
+        let (chan, items) = parse_channel_rss_xml("UC123", xml);
+        assert_eq!(chan, "Chan & Co");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "My <Video>");
+        assert!(items[0].is_short);
+    }
+
     #[test]
     #[ignore]
     fn live_services() {
-        let segs = sponsor_segments("dQw4w9WgXcQ", "https://sponsor.ajay.app", &["sponsor".into(), "intro".into(), "outro".into(), "music_offtopic".into()]).unwrap();
+        let segs = sponsor_segments(
+            "dQw4w9WgXcQ",
+            "https://sponsor.ajay.app",
+            &[
+                "sponsor".into(),
+                "intro".into(),
+                "outro".into(),
+                "music_offtopic".into(),
+            ],
+        )
+        .unwrap();
         println!("segments {segs:?}");
         println!("branding {:?}", dearrow_branding("dQw4w9WgXcQ"));
         println!("votes {:?}", ryd_votes("dQw4w9WgXcQ").unwrap());
@@ -276,7 +394,10 @@ pub fn new_sb_user_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut out = String::with_capacity(36);
-    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
     while out.len() < 36 {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u64(seed);
@@ -299,7 +420,11 @@ pub struct SbUserInfo {
 }
 
 pub fn sponsor_user_info(server: &str, private_id: &str) -> Result<SbUserInfo> {
-    let url = format!("{}/api/userInfo?userID={}", server.trim_end_matches('/'), http::urlencode(private_id));
+    let url = format!(
+        "{}/api/userInfo?userID={}",
+        server.trim_end_matches('/'),
+        http::urlencode(private_id)
+    );
     let (status, v) = http::get_json_status(&url)?;
     if status == 404 {
         // a fresh ID that never submitted anything
@@ -309,7 +434,11 @@ pub fn sponsor_user_info(server: &str, private_id: &str) -> Result<SbUserInfo> {
         anyhow::bail!("server answered {status}");
     }
     let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
-    let name = v.get("userName").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let name = v
+        .get("userName")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     let public = v.get("userID").and_then(|x| x.as_str()).unwrap_or("");
     Ok(SbUserInfo {
         // without a username set, the server echoes the public ID
