@@ -118,6 +118,44 @@ class RemoteController(context: Context) {
 
     private var pollJob: Job? = null
 
+    init {
+        tryAutoReconnect()
+    }
+
+    fun tryAutoReconnect() {
+        if (connectedDevice != null) return
+        val host = savedHost.trim()
+        val tok = authToken.ifBlank { prefs.getString("token", "").orEmpty() }
+        if (!isValidHost(host) || tok.isBlank()) return
+        val port = savedPort.coerceIn(1, 65535)
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val info = fetchInfo(host, port, 900) ?: return@withContext null
+                if (info.proto != "wetube-cast-v1") return@withContext null
+                if (info.pinRequired && !verifyToken(host, port, tok)) return@withContext null
+                info.copy(host = host)
+            }
+            if (outcome != null && connectedDevice == null) {
+                connectedDevice = outcome
+                startPolling()
+            }
+        }
+    }
+
+    fun pairFromUri(raw: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val parsed = runCatching { android.net.Uri.parse(raw.trim()) }.getOrNull()
+        val scheme = parsed?.scheme?.lowercase()
+        val hostParam = parsed?.getQueryParameter("host")?.trim().orEmpty()
+        val portParam = parsed?.getQueryParameter("port")?.toIntOrNull() ?: 38422
+        val pinParam = parsed?.getQueryParameter("pin")?.trim().orEmpty()
+        if ((scheme == "wetube" || scheme == "wetube-stream") && isValidHost(hostParam)) {
+            pairAndConnect(hostParam, portParam, pinParam, onResult)
+        } else {
+            lastError = "Invalid pairing link"
+            onResult(false, lastError)
+        }
+    }
+
     fun scanLanDevices() {
         if (isScanning) return
         scope.launch {

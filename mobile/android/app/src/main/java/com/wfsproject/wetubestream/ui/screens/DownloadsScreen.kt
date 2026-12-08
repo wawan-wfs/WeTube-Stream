@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -220,12 +222,14 @@ fun DownloadsScreen(
                                 onPlayOffline(item)
                             }
                         },
+                        onPause = { downloadManager.pauseDownload(item.id) },
+                        onResume = { downloadManager.resumeDownload(item.id) },
                         onCancel = { downloadManager.cancelDownload(item.id) },
                         onRetry = { downloadManager.retryDownload(item.id) },
                         onDelete = { pendingDelete = item }
                     )
                 }
-                item { Spacer(Modifier.height(84.dp)) }
+                item { Spacer(Modifier.height(104.dp)) }
             }
         }
     }
@@ -263,6 +267,8 @@ private fun DownloadRowCard(
     item: DownloadItem,
     tr: (String) -> String,
     onPlay: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit
@@ -351,6 +357,21 @@ private fun DownloadRowCard(
                         modifier = Modifier.fillMaxWidth().height(3.dp)
                     )
                 }
+                DownloadStatus.PAUSED -> {
+                    val pct = (item.progress * 100).toInt()
+                    Text(
+                        text = "${tr("mobile.paused")} $pct% • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { item.progress },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
                 DownloadStatus.COMPLETED -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -381,6 +402,17 @@ private fun DownloadRowCard(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             when (item.status) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Pause, contentDescription = tr("mobile.pause"), modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                    }
+                }
+                DownloadStatus.PAUSED -> {
+                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = tr("mobile.resume"), modifier = Modifier.size(18.dp))
+                    }
                     IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
                     }

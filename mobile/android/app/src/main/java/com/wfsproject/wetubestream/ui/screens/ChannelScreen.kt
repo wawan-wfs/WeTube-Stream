@@ -265,7 +265,7 @@ fun ChannelScreen(
                     val cp = payload!!
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                        contentPadding = PaddingValues(bottom = 32.dp)
+                        contentPadding = PaddingValues(bottom = 104.dp)
                     ) {
                         item {
                             if (!cp.banner.isNullOrBlank()) {

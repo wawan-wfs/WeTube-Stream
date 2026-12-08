@@ -83,8 +83,32 @@ fun PlaylistScreen(
     var payload by remember(playlistId) { mutableStateOf<OnlinePlaylistPayload?>(null) }
     var isSaved by remember(playlistId) { mutableStateOf(false) }
     var loading by remember(playlistId) { mutableStateOf(true) }
+    var loadingMore by remember(playlistId) { mutableStateOf(false) }
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    fun loadMore() {
+        val tok = payload?.continuation ?: return
+        if (loadingMore) return
+        loadingMore = true
+        scope.launch {
+            WeTubeRepository.getOnlinePlaylistMore(tok).fold(
+                onSuccess = { more ->
+                    payload = payload?.let { cur ->
+                        val seen = cur.videos.map { it.id }.toHashSet()
+                        cur.copy(
+                            videos = cur.videos + more.videos.filter { it.id !in seen },
+                            continuation = more.continuation
+                        )
+                    }
+                    loadingMore = false
+                },
+                onFailure = {
+                    loadingMore = false
+                }
+            )
+        }
+    }
 
     fun load() {
         scope.launch {
@@ -148,7 +172,7 @@ fun PlaylistScreen(
                     val info = pl.info
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                        contentPadding = PaddingValues(bottom = 84.dp)
+                        contentPadding = PaddingValues(bottom = 104.dp)
                     ) {
                         item {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -324,6 +348,23 @@ fun PlaylistScreen(
                                 onCastToDesktop = onCastToDesktop,
                                 onQueueOnDesktop = onQueueOnDesktop
                             )
+                        }
+                        val nextTok = pl.continuation
+                        if (!nextTok.isNullOrBlank()) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(onClick = { loadMore() }, enabled = !loadingMore) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(tr("common.load_more"))
+                                    }
+                                }
+                            }
                         }
                     }
                 }

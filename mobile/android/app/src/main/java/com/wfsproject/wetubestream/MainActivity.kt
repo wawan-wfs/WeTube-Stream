@@ -379,7 +379,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val uri: Uri = intent?.data ?: return
-        if (uri.scheme == "wetube-stream") {
+        if (uri.scheme == "wetube-stream" || uri.scheme == "wetube") {
+            if (uri.host == "pair") {
+                remoteController.pairFromUri(uri.toString())
+                return
+            }
             val tab = uri.getQueryParameter("tab")
             if (uri.host == "open" && !tab.isNullOrBlank()) {
                 routeEventState = tab

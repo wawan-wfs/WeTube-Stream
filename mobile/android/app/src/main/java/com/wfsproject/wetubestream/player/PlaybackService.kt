@@ -6,6 +6,7 @@ import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -38,6 +39,55 @@ class PlaybackService : MediaSessionService() {
 
         sharedPlayer = player
 
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands().buildUpon()
+                    .addAll(
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+                    )
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                return when (command) {
+                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ->
+                        queueDelegate?.hasNext() ?: super.isCommandAvailable(command)
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ->
+                        queueDelegate?.hasPrevious() ?: super.isCommandAvailable(command)
+                    else -> super.isCommandAvailable(command)
+                }
+            }
+
+            override fun hasNextMediaItem(): Boolean =
+                queueDelegate?.hasNext() ?: super.hasNextMediaItem()
+
+            override fun hasPreviousMediaItem(): Boolean =
+                queueDelegate?.hasPrevious() ?: super.hasPreviousMediaItem()
+
+            override fun seekToNext() {
+                val d = queueDelegate
+                if (d != null) d.seekToNext() else super.seekToNext()
+            }
+
+            override fun seekToNextMediaItem() {
+                val d = queueDelegate
+                if (d != null) d.seekToNext() else super.seekToNextMediaItem()
+            }
+
+            override fun seekToPrevious() {
+                val d = queueDelegate
+                if (d != null) d.seekToPrevious() else super.seekToPrevious()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                val d = queueDelegate
+                if (d != null) d.seekToPrevious() else super.seekToPreviousMediaItem()
+            }
+        }
+
         val launchIntent = PendingIntent.getActivity(
             this,
             0,
@@ -45,7 +95,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(launchIntent)
             .build()
     }
@@ -69,6 +119,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        queueDelegate = null
         sharedPlayer = null
         mediaSession?.run {
             player.release()
@@ -78,9 +129,19 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
+    interface QueueDelegate {
+        fun hasNext(): Boolean
+        fun hasPrevious(): Boolean
+        fun seekToNext()
+        fun seekToPrevious()
+    }
+
     companion object {
         @Volatile
         var sharedPlayer: ExoPlayer? = null
             private set
+
+        @Volatile
+        var queueDelegate: QueueDelegate? = null
     }
 }

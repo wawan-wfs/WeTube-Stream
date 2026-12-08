@@ -67,4 +67,19 @@ object NativeBridge {
     external fun createProfile(name: String, color: Int): String
     external fun deleteProfile(id: Long): String
     external fun setProfileChannel(profileId: Long, channelId: String, member: Boolean): String
+    external fun searchVideosFilteredV2(
+        query: String,
+        sort: Int,
+        date: Int,
+        duration: Int,
+        kind: Int,
+        featuresMask: Int,
+        continuation: String,
+    ): String
+
+    external fun removeHistoryItem(videoId: String): String
+    external fun renameProfile(id: Long, name: String): String
+    external fun getChannelSpeed(channelId: String): String
+    external fun setChannelSpeed(channelId: String, speed: Double): String
+    external fun getOnlinePlaylistMore(continuation: String): String
 }

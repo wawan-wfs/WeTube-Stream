@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +80,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 @kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -182,11 +184,15 @@ fun SettingsScreen(
                 HorizontalDivider()
             }
 
-            LazyColumn(
+            Box(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentAlignment = Alignment.TopCenter
             ) {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 item {
                     Text(tr("sec.general"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
@@ -320,6 +326,103 @@ fun SettingsScreen(
                     ToggleSettingRow(tr("mobile.ipv4_only"), settings.ipv4Only) { v ->
                         onPatchSettings { put("ipv4_only", v) }
                     }
+                    ToggleSettingRow(tr("mobile.remember_channel_speed"), settings.rememberSpeedPerChannel) { v ->
+                        onPatchSettings { put("remember_speed_per_channel", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.jump_ahead"), settings.jumpAhead) { v ->
+                        onPatchSettings { put("jump_ahead", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.show_storyboard"), settings.showStoryboard) { v ->
+                        onPatchSettings { put("show_storyboard", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.heatmap"), settings.showHeatmap) { v ->
+                        onPatchSettings { put("show_heatmap", v) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr("mobile.default_speed"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0).forEach { spd ->
+                            YouTubeCategoryChip(
+                                label = "${spd}x",
+                                selected = kotlin.math.abs(settings.defaultSpeed - spd) < 0.05,
+                                onClick = { onPatchSettings { put("default_speed", spd) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr("mobile.seek_step"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5.0 to "5s", 10.0 to "10s", 15.0 to "15s", 30.0 to "30s").forEach { (sec, lbl) ->
+                            YouTubeCategoryChip(
+                                label = lbl,
+                                selected = kotlin.math.abs(settings.seekStep - sec) < 0.5,
+                                onClick = { onPatchSettings { put("seek_step", sec) } }
+                            )
+                        }
+                    }
+                }
+
+                item { HorizontalDivider() }
+
+                item {
+                    Text(tr("mobile.caption_styling"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    ToggleSettingRow(tr("player.captions"), settings.captionsEnabled) { v ->
+                        onPatchSettings { put("captions_enabled", v) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("${tr("mobile.caption_size")}: ${settings.captionSize}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(75, 100, 125, 150, 200).forEach { sz ->
+                            YouTubeCategoryChip(
+                                label = "${sz}%",
+                                selected = settings.captionSize == sz,
+                                onClick = { onPatchSettings { put("caption_size", sz) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("sans" to "Sans", "serif" to "Serif", "mono" to "Mono").forEach { (key, lbl) ->
+                            YouTubeCategoryChip(
+                                label = lbl,
+                                selected = settings.captionFont == key,
+                                onClick = { onPatchSettings { put("caption_font", key) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0xFFFFFFL, 0xFFE066L, 0x80F0FFL, 0xA6FF96L).forEach { col ->
+                            val selected = settings.captionColor == col
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color((0xFF000000L or col).toInt()))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { onPatchSettings { put("caption_color", col) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("${tr("mobile.caption_bg_opacity")}: ${settings.captionBgOpacity}%", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0, 50, 75, 100).forEach { op ->
+                            YouTubeCategoryChip(
+                                label = "${op}%",
+                                selected = settings.captionBgOpacity == op,
+                                onClick = { onPatchSettings { put("caption_bg_opacity", op) } }
+                            )
+                        }
+                    }
                 }
 
                 item { HorizontalDivider() }
@@ -384,6 +487,29 @@ fun SettingsScreen(
                     Text(tr("mobile.content_filters"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     ToggleSettingRow(tr("mobile.hide_shorts"), settings.hideShorts) { v ->
                         onPatchSettings { put("hide_shorts", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_live"), settings.hideLive) { v ->
+                        onPatchSettings { put("hide_live", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_watched_feed"), settings.hideWatchedInFeed) { v ->
+                        onPatchSettings { put("hide_watched_feed", v) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr("mobile.distraction_free"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    ToggleSettingRow(tr("mobile.hide_related"), settings.hideRelated) { v ->
+                        onPatchSettings { put("hide_related", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_comments"), settings.hideComments) { v ->
+                        onPatchSettings { put("hide_comments", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_view_counts"), settings.hideViewCounts) { v ->
+                        onPatchSettings { put("hide_view_counts", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_description"), settings.hideDescription) { v ->
+                        onPatchSettings { put("hide_description", v) }
+                    }
+                    ToggleSettingRow(tr("mobile.hide_chapters"), settings.hideChapters) { v ->
+                        onPatchSettings { put("hide_chapters", v) }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(tr("mobile.blocked_keywords"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -560,8 +686,42 @@ fun SettingsScreen(
                     ToggleSettingRow(tr("mobile.dearrow_titles"), settings.dearrowTitles) { v ->
                         onPatchSettings { put("dearrow_titles", v) }
                     }
+                    ToggleSettingRow(tr("mobile.dearrow_thumbnails"), settings.dearrowThumbnails) { v ->
+                        onPatchSettings { put("dearrow_thumbnails", v) }
+                    }
                     ToggleSettingRow(tr("mobile.ryd_toggle"), settings.ryd) { v ->
                         onPatchSettings { put("ryd", v) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "sponsor" to "Sponsor",
+                            "selfpromo" to "Self Promo",
+                            "interaction" to "Interaction",
+                            "intro" to "Intro",
+                            "outro" to "Outro",
+                            "music_offtopic" to "Off-Topic",
+                            "poi_highlight" to "Highlight"
+                        ).forEach { (cat, label) ->
+                            val curAction = settings.sbActions[cat] ?: "show"
+                            val nextAction = when (curAction) {
+                                "skip" -> "show"
+                                "show" -> "off"
+                                else -> "skip"
+                            }
+                            YouTubeCategoryChip(
+                                label = "$label: ${curAction.uppercase()}",
+                                selected = curAction == "skip",
+                                onClick = {
+                                    val updated = settings.sbActions.toMutableMap().apply { put(cat, nextAction) }
+                                    onPatchSettings {
+                                        put("sb_actions", buildJsonObject {
+                                            updated.forEach { (k, v) -> put(k, v) }
+                                        })
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -649,6 +809,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

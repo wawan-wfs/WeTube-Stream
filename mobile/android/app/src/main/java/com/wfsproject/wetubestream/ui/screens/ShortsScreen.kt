@@ -2,6 +2,11 @@ package com.wfsproject.wetubestream.ui.screens
 
 import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -9,10 +14,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,9 +39,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
@@ -65,6 +77,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -78,6 +91,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.CommentDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
@@ -85,19 +99,24 @@ import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.formatCompactCount
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.put
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun ShortsScreen(
     controller: PlayerController,
+    settings: AppSettings = AppSettings(),
     tr: (String) -> String,
     onOpenFullPlayer: (VideoItem) -> Unit,
     onDownloadVideo: (VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
     onOpenChannel: (String) -> Unit = {},
-    onSubscriptionChanged: () -> Unit = {}
+    onSubscriptionChanged: () -> Unit = {},
+    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var shorts by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -165,11 +184,19 @@ fun ShortsScreen(
             }
             else -> {
                 val pagerState = rememberPagerState(pageCount = { shorts.size })
+                var doubleTapLikeVisible by remember { mutableStateOf(false) }
 
-                LaunchedEffect(pagerState.currentPage, shorts.size) {
+                LaunchedEffect(doubleTapLikeVisible) {
+                    if (doubleTapLikeVisible) {
+                        delay(700)
+                        doubleTapLikeVisible = false
+                    }
+                }
+
+                LaunchedEffect(pagerState.currentPage, shorts.size, settings.shortsAutoadvance) {
                     val current = shorts.getOrNull(pagerState.currentPage)
+                    controller.setLooping(!settings.shortsAutoadvance)
                     if (current != null && controller.activeBundle?.video?.id != current.id) {
-                        controller.setLooping(true)
                         controller.playVideo(current.id)
                     }
                     if (pagerState.currentPage >= shorts.size - 3 && continuation != null) {
@@ -183,6 +210,25 @@ fun ShortsScreen(
                     }
                 }
 
+                LaunchedEffect(
+                    settings.shortsAutoadvance,
+                    controller.isPlaying,
+                    controller.loading,
+                    controller.positionMs,
+                    controller.durationMs,
+                    pagerState.currentPage
+                ) {
+                    if (settings.shortsAutoadvance &&
+                        !controller.loading &&
+                        !controller.isPlaying &&
+                        controller.durationMs > 1200L &&
+                        controller.positionMs >= controller.durationMs - 450L &&
+                        pagerState.currentPage < shorts.lastIndex
+                    ) {
+                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                    }
+                }
+
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
@@ -191,17 +237,60 @@ fun ShortsScreen(
                     val isCurrent = page == pagerState.currentPage
                     val activeBundle = if (isCurrent) controller.activeBundle else null
 
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (isCurrent) controller.togglePlayPause()
-                            }
                     ) {
+                        val isTabletShort = maxWidth >= 600.dp
+                        val stageModifier = if (isTabletShort) {
+                            Modifier
+                                .align(Alignment.Center)
+                                .fillMaxHeight(0.92f)
+                                .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF0A0A0A))
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(isCurrent) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Final)
+                                            val anyDown = ev.changes.any { it.pressed }
+                                            if (!anyDown && controller.isBoost2x) {
+                                                controller.endBoost2x()
+                                            }
+                                        }
+                                    }
+                                }
+                                .pointerInput(isCurrent, shortItem.id, activeBundle?.video?.id) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            if (isCurrent) controller.togglePlayPause()
+                                        },
+                                        onDoubleTap = {
+                                            doubleTapLikeVisible = true
+                                            ratingByVideo[shortItem.id] = 1
+                                            if (isCurrent && (activeBundle?.userRating ?: 0) != 1) {
+                                                controller.updateUserRating(1)
+                                            } else {
+                                                scope.launch { WeTubeRepository.setVideoRating(shortItem.id, 1) }
+                                            }
+                                        },
+                                        onLongPress = {
+                                            if (isCurrent && !controller.loading && controller.error == null) {
+                                                controller.startBoost2x()
+                                            }
+                                        }
+                                    )
+                                }
+                        ) {
+                            Box(modifier = stageModifier) {
                         if (isCurrent && controller.playerReady) {
                             AndroidView(
                                 factory = { ctx ->
@@ -429,6 +518,83 @@ fun ShortsScreen(
                                     onOpenFullPlayer(resolved)
                                 }
                             )
+                            val captionsAvailable = activeBundle?.captions?.isNotEmpty() == true
+                            if (captionsAvailable) {
+                                ShortActionButton(
+                                    icon = Icons.Default.ClosedCaption,
+                                    label = controller.activeCaptionLang?.uppercase() ?: "CC",
+                                    tint = if (controller.activeCaptionLang != null) MaterialTheme.colorScheme.primary else Color.White,
+                                    onClick = {
+                                        val caps = activeBundle?.captions.orEmpty()
+                                        if (controller.activeCaptionLang != null) {
+                                            controller.selectCaption(null)
+                                        } else {
+                                            val chosen = caps.firstOrNull { it.lang.startsWith(settings.captionsLang.take(2), ignoreCase = true) }
+                                                ?: caps.firstOrNull()
+                                            controller.selectCaption(chosen)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        if (isCurrent && controller.isBoost2x) {
+                            Surface(
+                                color = Color(0xCC000000),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("2x", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Default.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isCurrent && doubleTapLikeVisible,
+                            enter = scaleIn() + fadeIn(),
+                            exit = scaleOut() + fadeOut(),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Surface(
+                                color = Color(0x66000000),
+                                shape = CircleShape,
+                                modifier = Modifier.size(86.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Favorite,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFF3366),
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        val activeSub = if (isCurrent) controller.activeSubtitleText() else null
+                        if (!activeSub.isNullOrBlank()) {
+                            Surface(
+                                color = Color(0xC4000000),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(start = 18.dp, end = 78.dp, bottom = 110.dp)
+                            ) {
+                                Text(
+                                    text = activeSub,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
 
                         if (isCurrent && controller.durationMs > 0L) {
@@ -471,21 +637,44 @@ fun ShortsScreen(
                             }
                         }
 
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(6.dp),
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
+                                .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(start = 16.dp, top = 10.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = tr("nav.shorts"),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = tr("nav.shorts"),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Surface(
+                                color = if (settings.shortsAutoadvance) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f) else Color(0x77000000),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.clickable {
+                                    onPatchSettings { put("shorts_autoadvance", !settings.shortsAutoadvance) }
+                                }
+                            ) {
+                                Text(
+                                    text = tr("mobile.auto_advance"),
+                                    color = if (settings.shortsAutoadvance) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        }
                         }
                     }
                 }
@@ -519,11 +708,20 @@ fun ShortsScreen(
                                 ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 28.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "${c.author} • ${c.published}",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (c.isPinned) {
+                                            Icon(Icons.Default.PushPin, contentDescription = tr("mobile.pinned"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                                        }
+                                        Text(
+                                            "${c.author} • ${c.published}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        if (c.hearted) {
+                                            Icon(Icons.Default.Favorite, contentDescription = tr("mobile.hearted"), tint = Color(0xFFFF3366), modifier = Modifier.size(12.dp))
+                                        }
+                                    }
                                     Text(c.text, fontSize = 13.sp)
                                 }
                             }

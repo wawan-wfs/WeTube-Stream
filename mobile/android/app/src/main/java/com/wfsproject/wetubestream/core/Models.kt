@@ -102,7 +102,29 @@ data class AppSettings(
     @SerialName("jump_ahead") val jumpAhead: Boolean = true,
     @SerialName("resume_playback") val resumePlayback: Boolean = false,
     @SerialName("check_updates") val checkUpdates: Boolean = true,
-    val version: String = "0.8.1-alpha"
+    val version: String = "0.8.1-alpha",
+    @SerialName("dearrow_thumbnails") val dearrowThumbnails: Boolean = false,
+    @SerialName("hide_live") val hideLive: Boolean = false,
+    @SerialName("hide_related") val hideRelated: Boolean = false,
+    @SerialName("hide_view_counts") val hideViewCounts: Boolean = false,
+    @SerialName("hide_comments") val hideComments: Boolean = false,
+    @SerialName("hide_description") val hideDescription: Boolean = false,
+    @SerialName("hide_chapters") val hideChapters: Boolean = false,
+    @SerialName("hide_watched_in_feed") val hideWatchedInFeed: Boolean = false,
+    @SerialName("default_speed") val defaultSpeed: Double = 1.0,
+    @SerialName("remember_speed_per_channel") val rememberSpeedPerChannel: Boolean = false,
+    @SerialName("seek_step") val seekStep: Double = 10.0,
+    @SerialName("captions_enabled") val captionsEnabled: Boolean = false,
+    @SerialName("captions_lang") val captionsLang: String = "en",
+    @SerialName("caption_size") val captionSize: Int = 100,
+    @SerialName("caption_font") val captionFont: String = "sans",
+    @SerialName("caption_color") val captionColor: Long = 0xFFFFFF,
+    @SerialName("caption_bg_opacity") val captionBgOpacity: Int = 75,
+    @SerialName("caption_edge") val captionEdge: String = "outline-shadow",
+    @SerialName("show_storyboard") val showStoryboard: Boolean = true,
+    @SerialName("show_heatmap") val showHeatmap: Boolean = true,
+    @SerialName("shorts_autoadvance") val shortsAutoadvance: Boolean = false,
+    @SerialName("sb_actions") val sbActions: Map<String, String> = emptyMap()
 )
 
 @Serializable
@@ -132,6 +154,24 @@ data class CaptionDto(
     val name: String = "",
     val url: String = "",
     val auto: Boolean = false
+)
+
+@Serializable
+data class StoryboardDto(
+    @SerialName("url_template") val urlTemplate: String = "",
+    val width: Int = 160,
+    val height: Int = 90,
+    val count: Int = 0,
+    val cols: Int = 5,
+    val rows: Int = 5,
+    @SerialName("interval_ms") val intervalMs: Int = 2000
+)
+
+@Serializable
+data class HeatmapPointDto(
+    @SerialName("start_secs") val startSecs: Double = 0.0,
+    @SerialName("duration_secs") val durationSecs: Double = 0.0,
+    val intensity: Float = 0f
 )
 
 @Serializable
@@ -177,6 +217,8 @@ data class WatchBundle(
     @SerialName("live_chat_token") val liveChatToken: String? = null,
     @SerialName("live_chat_all_token") val liveChatAllToken: String? = null,
     @SerialName("heatmap_peak_secs") val heatmapPeakSecs: Double? = null,
+    val heatmap: List<HeatmapPointDto> = emptyList(),
+    val storyboard: StoryboardDto? = null,
     @SerialName("user_rating") val userRating: Int = 0,
     val qualities: List<Int> = listOf(1080, 720, 480, 360),
     @SerialName("selected_quality") val selectedQuality: Int = 1080,
@@ -296,6 +338,12 @@ data class OnlinePlaylistPayload(
     val videos: List<VideoItem> = emptyList(),
     val continuation: String? = null,
     @SerialName("is_saved") val isSaved: Boolean = false
+)
+
+@Serializable
+data class OnlinePlaylistMoreDto(
+    val videos: List<VideoItem> = emptyList(),
+    val continuation: String? = null
 )
 
 @Serializable

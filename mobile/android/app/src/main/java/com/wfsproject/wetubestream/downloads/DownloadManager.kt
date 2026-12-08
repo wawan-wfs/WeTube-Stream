@@ -3,10 +3,13 @@ package com.wfsproject.wetubestream.downloads
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.compose.runtime.getValue
@@ -25,7 +28,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -42,12 +48,15 @@ import java.net.URI
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 @Serializable
 enum class DownloadStatus {
     QUEUED,
     DOWNLOADING,
+    PAUSED,
     COMPLETED,
     FAILED,
     CANCELLED
@@ -100,6 +109,7 @@ class DownloadManager(context: Context) {
     private val indexFile: File by lazy { File(appContext.filesDir, "wetube_downloads.json") }
     private val prefs by lazy { appContext.getSharedPreferences("wetube_download_prefs", Context.MODE_PRIVATE) }
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val lastNotifyMs = ConcurrentHashMap<String, Long>()
     private val downloadSemaphore = Semaphore(permits = 2)
     @Volatile
@@ -138,6 +148,33 @@ class DownloadManager(context: Context) {
         }
     }
 
+    private fun syncForegroundService() {
+        val hasActive = items.any {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+        }
+        DownloadService.sync(appContext, hasActive)
+    }
+
+    private fun openDownloadsPendingIntent(reqCode: Int): PendingIntent =
+        PendingIntent.getActivity(
+            appContext,
+            reqCode,
+            Intent(appContext, com.wfsproject.wetubestream.MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("wetube-stream://open?tab=downloads")
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+    private fun serviceActionPendingIntent(reqCode: Int, action: String, id: String): PendingIntent =
+        PendingIntent.getService(
+            appContext,
+            reqCode,
+            Intent(appContext, DownloadService::class.java).setAction(action).putExtra(DownloadService.EXTRA_ID, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
     private fun postDownloadNotification(item: DownloadItem, finished: Boolean = false, failed: Boolean = false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -147,8 +184,9 @@ class DownloadManager(context: Context) {
         ) {
             return
         }
+        val isPaused = item.status == DownloadStatus.PAUSED
         val now = System.currentTimeMillis()
-        if (!finished && !failed) {
+        if (!finished && !failed && !isPaused) {
             val prev = lastNotifyMs[item.id] ?: 0L
             if (now - prev < 500L) return
             lastNotifyMs[item.id] = now
@@ -162,12 +200,14 @@ class DownloadManager(context: Context) {
                     when {
                         finished -> android.R.drawable.stat_sys_download_done
                         failed -> android.R.drawable.stat_notify_error
+                        isPaused -> android.R.drawable.ic_media_pause
                         else -> android.R.drawable.stat_sys_download
                     }
                 )
                 .setContentTitle(item.title.ifBlank { item.videoId })
+                .setContentIntent(openDownloadsPendingIntent(notifId))
                 .setOnlyAlertOnce(true)
-                .setOngoing(!finished && !failed)
+                .setOngoing(!finished && !failed && !isPaused)
 
             when {
                 finished -> {
@@ -180,10 +220,35 @@ class DownloadManager(context: Context) {
                         .setProgress(0, 0, false)
                         .setAutoCancel(true)
                 }
+                isPaused -> {
+                    val pct = (item.progress * 100f).toInt().coerceIn(0, 100)
+                    builder.setContentText("${item.qualityLabel} • Paused ($pct%)")
+                        .setProgress(100, pct, false)
+                        .addAction(
+                            android.R.drawable.ic_media_play,
+                            "Resume",
+                            serviceActionPendingIntent(notifId + 1, DownloadService.ACTION_RESUME_ID, item.id)
+                        )
+                        .addAction(
+                            android.R.drawable.ic_menu_close_clear_cancel,
+                            "Cancel",
+                            serviceActionPendingIntent(notifId + 2, DownloadService.ACTION_CANCEL_ID, item.id)
+                        )
+                }
                 else -> {
                     val pct = (item.progress * 100f).toInt().coerceIn(0, 100)
                     builder.setContentText("${item.qualityLabel} • $pct%")
                         .setProgress(100, pct, pct == 0)
+                        .addAction(
+                            android.R.drawable.ic_media_pause,
+                            "Pause",
+                            serviceActionPendingIntent(notifId + 1, DownloadService.ACTION_PAUSE_ID, item.id)
+                        )
+                        .addAction(
+                            android.R.drawable.ic_menu_close_clear_cancel,
+                            "Cancel",
+                            serviceActionPendingIntent(notifId + 2, DownloadService.ACTION_CANCEL_ID, item.id)
+                        )
                 }
             }
             NotificationManagerCompat.from(appContext).notify(notifId, builder.build())
@@ -257,8 +322,8 @@ class DownloadManager(context: Context) {
             if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED) {
                 changed = true
                 item.copy(
-                    status = DownloadStatus.FAILED,
-                    errorMessage = "Interrupted — tap Retry"
+                    status = DownloadStatus.PAUSED,
+                    errorMessage = null
                 )
             } else {
                 item
@@ -320,7 +385,7 @@ class DownloadManager(context: Context) {
     fun findActiveForVideo(videoId: String): DownloadItem? =
         items.firstOrNull {
             it.videoId == videoId &&
-                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING)
+                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED)
         }
 
     fun refreshStorageBytes() {
@@ -387,10 +452,26 @@ class DownloadManager(context: Context) {
         )
         insertOrReplace(newItem)
         launchDownloadJob(newItem)
+        syncForegroundService()
     }
 
-    fun retryDownload(id: String) {
+    fun pauseDownload(id: String) {
+        val target = items.firstOrNull { it.id == id } ?: return
+        if (target.status != DownloadStatus.DOWNLOADING && target.status != DownloadStatus.QUEUED) return
+        pausedIds.add(id)
+        jobs.remove(id)?.cancel()
+        updateItem(id) {
+            val paused = it.copy(status = DownloadStatus.PAUSED, errorMessage = null)
+            postDownloadNotification(paused)
+            paused
+        }
+        syncForegroundService()
+    }
+
+    fun resumeDownload(id: String) {
         val item = items.firstOrNull { it.id == id } ?: return
+        if (item.status != DownloadStatus.PAUSED && item.status != DownloadStatus.FAILED) return
+        pausedIds.remove(id)
         jobs.remove(id)?.cancel()
         if (wifiOnlyDownloads && !isOnWifi()) {
             updateItem(id) {
@@ -401,6 +482,39 @@ class DownloadManager(context: Context) {
                 postDownloadNotification(blocked, failed = true)
                 blocked
             }
+            syncForegroundService()
+            return
+        }
+        val queued = item.copy(status = DownloadStatus.QUEUED, errorMessage = null)
+        insertOrReplace(queued)
+        launchDownloadJob(queued)
+        syncForegroundService()
+    }
+
+    fun pauseAllActive() {
+        val ids = items.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }.map { it.id }
+        ids.forEach { pauseDownload(it) }
+    }
+
+    fun cancelAllActive() {
+        val ids = items.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED }.map { it.id }
+        ids.forEach { cancelDownload(it) }
+    }
+
+    fun retryDownload(id: String) {
+        val item = items.firstOrNull { it.id == id } ?: return
+        pausedIds.remove(id)
+        jobs.remove(id)?.cancel()
+        if (wifiOnlyDownloads && !isOnWifi()) {
+            updateItem(id) {
+                val blocked = it.copy(
+                    status = DownloadStatus.FAILED,
+                    errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                )
+                postDownloadNotification(blocked, failed = true)
+                blocked
+            }
+            syncForegroundService()
             return
         }
         val dir = File(item.localDir).apply { mkdirs() }
@@ -422,9 +536,11 @@ class DownloadManager(context: Context) {
         )
         insertOrReplace(resetItem)
         launchDownloadJob(resetItem)
+        syncForegroundService()
     }
 
     fun cancelDownload(id: String) {
+        pausedIds.remove(id)
         jobs.remove(id)?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val target = items.firstOrNull { it.id == id }
@@ -437,9 +553,11 @@ class DownloadManager(context: Context) {
                 refreshStorageBytes()
             }
         }
+        syncForegroundService()
     }
 
     fun deleteDownload(id: String) {
+        pausedIds.remove(id)
         jobs.remove(id)?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val item = items.firstOrNull { it.id == id }
@@ -450,6 +568,7 @@ class DownloadManager(context: Context) {
                 refreshStorageBytes()
             }
         }
+        syncForegroundService()
     }
 
     fun release() {
@@ -506,18 +625,26 @@ class DownloadManager(context: Context) {
                     }
                 }
             } catch (ce: CancellationException) {
+                if (pausedIds.remove(id)) {
+                    updateItem(id) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+                }
                 throw ce
             } catch (e: Throwable) {
-                updateItem(id) {
-                    val failedItem = it.copy(
-                        status = DownloadStatus.FAILED,
-                        errorMessage = e.message ?: "Download failed"
-                    )
-                    postDownloadNotification(failedItem, failed = true)
-                    failedItem
+                if (pausedIds.remove(id)) {
+                    updateItem(id) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+                } else {
+                    updateItem(id) {
+                        val failedItem = it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = e.message ?: "Download failed"
+                        )
+                        postDownloadNotification(failedItem, failed = true)
+                        failedItem
+                    }
                 }
             } finally {
                 jobs.remove(id)
+                syncForegroundService()
             }
         }
         jobs[initial.id] = job
@@ -538,14 +665,19 @@ class DownloadManager(context: Context) {
 
         val ext = if (audioOnly) "m4a" else "mp4"
         val outFile = File(dir, "media.$ext")
-        downloadSingleFile(url, outFile) { downloaded, total ->
-            val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-            updateItem(id, persistImmediately = false) {
-                val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = actualQuality, qualityLabel = actualLabel)
-                postDownloadNotification(updated)
-                updated
-            }
-        }
+        downloadSingleFile(
+            url = url,
+            target = outFile,
+            onBytes = { downloaded, total ->
+                val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                updateItem(id, persistImmediately = false) {
+                    val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = actualQuality, qualityLabel = actualLabel)
+                    postDownloadNotification(updated)
+                    updated
+                }
+            },
+            preservePartOnCancel = { pausedIds.contains(id) }
+        )
         updateItem(id) {
             it.copy(
                 status = DownloadStatus.COMPLETED,
@@ -722,29 +854,45 @@ class DownloadManager(context: Context) {
     private suspend fun executeSegmentTasks(id: String, dir: File, tasks: List<SegmentTask>) {
         if (tasks.isEmpty()) error("Playlist contained zero downloadable segments")
         val total = tasks.size
-        var totalBytes = 0L
-        updateItem(id) { it.copy(totalSegments = total, downloadedSegments = 0, progress = 0f) }
+        val doneCounter = AtomicInteger(0)
+        val totalBytes = AtomicLong(0L)
+        val segSemaphore = Semaphore(permits = 4)
+        updateItem(id, persistImmediately = false) {
+            it.copy(totalSegments = total, downloadedSegments = 0, progress = 0f)
+        }
 
-        tasks.forEachIndexed { idx, task ->
-            coroutineContext.ensureActive()
-            val out = File(dir, task.filename)
-            if (!out.exists() || out.length() == 0L) {
-                downloadSingleFile(task.url, out, null)
-            }
-            totalBytes += out.length()
-            val doneCount = idx + 1
-            if (doneCount % 3 == 0 || doneCount == total) {
-                updateItem(id, persistImmediately = (doneCount == total)) {
-                    val updated = it.copy(
-                        downloadedSegments = doneCount,
-                        totalSegments = total,
-                        downloadedBytes = totalBytes,
-                        progress = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    )
-                    postDownloadNotification(updated)
-                    updated
+        coroutineScope {
+            tasks.map { task ->
+                async(Dispatchers.IO) {
+                    segSemaphore.withPermit {
+                        coroutineContext.ensureActive()
+                        val out = File(dir, task.filename)
+                        if (!out.exists() || out.length() == 0L) {
+                            downloadSingleFile(
+                                url = task.url,
+                                target = out,
+                                preservePartOnCancel = { pausedIds.contains(id) },
+                                onBytes = null
+                            )
+                        }
+                        val sz = out.length()
+                        val currentBytes = totalBytes.addAndGet(sz)
+                        val doneCount = doneCounter.incrementAndGet()
+                        if (doneCount % 3 == 0 || doneCount == total) {
+                            updateItem(id, persistImmediately = (doneCount == total)) {
+                                val updated = it.copy(
+                                    downloadedSegments = doneCount,
+                                    totalSegments = total,
+                                    downloadedBytes = currentBytes,
+                                    progress = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                )
+                                postDownloadNotification(updated)
+                                updated
+                            }
+                        }
+                    }
                 }
-            }
+            }.awaitAll()
         }
     }
 
@@ -785,37 +933,45 @@ class DownloadManager(context: Context) {
     private suspend fun downloadSingleFile(
         url: String,
         target: File,
-        onBytes: ((Long, Long) -> Unit)?
+        onBytes: ((Long, Long) -> Unit)? = null,
+        preservePartOnCancel: () -> Boolean = { false }
     ) = withContext(Dispatchers.IO) {
         require(isSafeDownloadUrl(url)) { "Unsafe URL scheme for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContext.ensureActive()
             val tmp = File(target.parentFile, "${target.name}.part")
+            val existingBytes = if (tmp.exists()) tmp.length() else 0L
             val result = try {
                 val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 45_000
                     instanceFollowRedirects = true
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
                 }
                 try {
                     val code = conn.responseCode
-                    if (code !in 200..299) error("HTTP $code")
-                    val contentLen = conn.contentLengthLong
-                    var copied = 0L
-                    var lastReport = 0L
+                    if (code !in 200..299 && code != 206) error("HTTP $code")
+                    val append = (code == 206 && existingBytes > 0L)
+                    val baseOffset = if (append) existingBytes else 0L
+                    val remainingLen = conn.contentLengthLong
+                    val totalLen = if (remainingLen > 0L) baseOffset + remainingLen else -1L
+                    var copied = baseOffset
+                    var lastReport = copied
                     val buf = ByteArray(32 * 1024)
                     conn.inputStream.use { input ->
-                        FileOutputStream(tmp).use { output ->
+                        FileOutputStream(tmp, append).use { output ->
                             while (true) {
                                 coroutineContext.ensureActive()
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 output.write(buf, 0, n)
                                 copied += n
-                                if (onBytes != null && (copied - lastReport >= 128 * 1024 || copied == contentLen)) {
+                                if (onBytes != null && (copied - lastReport >= 128 * 1024 || copied == totalLen)) {
                                     lastReport = copied
-                                    onBytes(copied, contentLen)
+                                    onBytes(copied, totalLen)
                                 }
                             }
                         }
@@ -829,10 +985,14 @@ class DownloadManager(context: Context) {
                     conn.disconnect()
                 }
             } catch (ce: CancellationException) {
-                runCatching { tmp.delete() }
+                if (!preservePartOnCancel()) {
+                    runCatching { tmp.delete() }
+                }
                 throw ce
             } catch (t: Throwable) {
-                runCatching { tmp.delete() }
+                if (!preservePartOnCancel()) {
+                    runCatching { tmp.delete() }
+                }
                 Result.failure(t)
             }
             if (result.isSuccess) return@withContext

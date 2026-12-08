@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -99,6 +101,9 @@ fun SubscriptionsScreen(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
     var newGroupChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingGroup by remember { mutableStateOf<ProfileDto?>(null) }
+    var editGroupName by remember { mutableStateOf("") }
+    var editGroupChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember { mutableStateOf(!loadedOnce) }
     var refreshing by remember { mutableStateOf(false) }
 
@@ -278,6 +283,23 @@ fun SubscriptionsScreen(
                     }
                 )
             }
+            if (selectedProfileId != null) {
+                val activeProf = profiles.firstOrNull { it.id == selectedProfileId }
+                if (activeProf != null) {
+                    item {
+                        IconButton(
+                            onClick = {
+                                editingGroup = activeProf
+                                editGroupName = activeProf.name
+                                editGroupChannels = activeProf.channels.toSet()
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = tr("mobile.edit_group"), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
             if (subs.isNotEmpty()) {
                 item {
                     IconButton(
@@ -378,15 +400,16 @@ fun SubscriptionsScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(visible, key = { it.id }) { v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    roundedCorners = true,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
@@ -470,6 +493,85 @@ fun SubscriptionsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateGroupDialog = false }) { Text(tr("common.cancel")) }
+            }
+        )
+    }
+
+    editingGroup?.let { grp ->
+        AlertDialog(
+            onDismissRequest = { editingGroup = null },
+            title = { Text(tr("mobile.edit_group")) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = editGroupName,
+                        onValueChange = { editGroupName = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.fillMaxWidth().height(200.dp)) {
+                        items(subs, key = { "eg_${it.channelId}" }) { sub ->
+                            val checked = editGroupChannels.contains(sub.channelId)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        editGroupChannels = if (checked) editGroupChannels - sub.channelId else editGroupChannels + sub.channelId
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { c ->
+                                        editGroupChannels = if (c) editGroupChannels + sub.channelId else editGroupChannels - sub.channelId
+                                    }
+                                )
+                                Text(sub.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            editingGroup = null
+                            scope.launch {
+                                WeTubeRepository.deleteProfile(grp.id)
+                                if (selectedProfileId == grp.id) selectedProfileId = null
+                                WeTubeRepository.getProfiles().onSuccess { profiles = it }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("common.delete"), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val nm = editGroupName.trim()
+                    val orig = grp.channels.toSet()
+                    val next = editGroupChannels
+                    editingGroup = null
+                    scope.launch {
+                        if (nm.isNotEmpty() && nm != grp.name) {
+                            WeTubeRepository.renameProfile(grp.id, nm)
+                        }
+                        subs.forEach { sub ->
+                            val was = orig.contains(sub.channelId)
+                            val now = next.contains(sub.channelId)
+                            if (was != now) {
+                                WeTubeRepository.setProfileChannel(grp.id, sub.channelId, now)
+                            }
+                        }
+                        WeTubeRepository.getProfiles().onSuccess { profiles = it }
+                    }
+                }) { Text(tr("common.ok")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingGroup = null }) { Text(tr("common.cancel")) }
             }
         )
     }

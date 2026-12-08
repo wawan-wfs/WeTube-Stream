@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -88,6 +90,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.delay
@@ -158,6 +161,7 @@ fun SearchScreen(
     var filterDate by remember { mutableIntStateOf(0) }
     var filterDuration by remember { mutableIntStateOf(0) }
     var filterKind by remember { mutableIntStateOf(0) }
+    var filterFeaturesMask by remember { mutableIntStateOf(0) }
 
     fun submit(q: String) {
         val clean = q.trim()
@@ -179,7 +183,7 @@ fun SearchScreen(
         scope.launch {
             loading = true
             error = null
-            WeTubeRepository.searchVideosFiltered(clean, filterSort, filterDate, filterDuration, filterKind).fold(
+            WeTubeRepository.searchVideosFilteredV2(clean, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask).fold(
                 onSuccess = {
                     channels = it.channels
                     playlists = it.playlists
@@ -222,7 +226,7 @@ fun SearchScreen(
         if (loadingMore || submitted.isBlank()) return
         scope.launch {
             loadingMore = true
-            WeTubeRepository.searchVideosFiltered(submitted, filterSort, filterDate, filterDuration, filterKind, tok).onSuccess { next ->
+            WeTubeRepository.searchVideosFilteredV2(submitted, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask, tok).onSuccess { next ->
                 val existingIds = results.map { it.id }.toHashSet()
                 results = results + next.videos.filter { it.id !in existingIds }
                 continuation = next.continuation
@@ -417,114 +421,142 @@ fun SearchScreen(
                     Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                LazyColumn(
+                BoxWithConstraints(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp)
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    items(channels, key = { "ch_${it.id}" }) { ch ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .clickable { onOpenChannel(ch.id) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    val isTabletSearch = maxWidth >= 600.dp
+                    LazyColumn(
+                        modifier = Modifier
+                            .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
+                    ) {
+                        items(channels, key = { "ch_${it.id}" }) { ch ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .clickable { onOpenChannel(ch.id) }
                             ) {
-                                ChannelAvatar(name = ch.name, avatarUrl = ch.avatar, size = 48.dp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(ch.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val subMeta = listOfNotNull(
-                                        ch.handle?.takeIf { it.isNotBlank() },
-                                        ch.subscribersText?.takeIf { it.isNotBlank() }
-                                    ).joinToString(" • ")
-                                    if (subMeta.isNotBlank()) {
-                                        Text(subMeta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ChannelAvatar(name = ch.name, avatarUrl = ch.avatar, size = 48.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ch.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val subMeta = listOfNotNull(
+                                            ch.handle?.takeIf { it.isNotBlank() },
+                                            ch.subscribersText?.takeIf { it.isNotBlank() }
+                                        ).joinToString(" • ")
+                                        if (subMeta.isNotBlank()) {
+                                            Text(subMeta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    items(playlists, key = { "pl_${it.id}" }) { pl ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .clickable { onOpenPlaylist(pl.id) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        items(playlists, key = { "pl_${it.id}" }) { pl ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .clickable { onOpenPlaylist(pl.id) }
                             ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .aspectRatio(16f / 9f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!pl.thumbnail.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = pl.thumbnail,
+                                                contentDescription = pl.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pl.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        val plMeta = listOfNotNull(
+                                            pl.channelName?.takeIf { it.isNotBlank() },
+                                            pl.videoCountText?.takeIf { it.isNotBlank() }
+                                        ).joinToString(" • ")
+                                        if (plMeta.isNotBlank()) {
+                                            Text(plMeta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        items(results, key = { it.id }) { v ->
+                            if (isTabletSearch) {
+                                YouTubeHorizontalVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    thumbWidth = 252.dp,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            } else {
+                                YouTubeVideoCard(
+                                    video = v,
+                                    tr = tr,
+                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    onClick = { onPlayVideo(v) },
+                                    onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(v) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                    onShareClick = { onShareVideo(v) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                        }
+                        if (continuation != null) {
+                            item {
                                 Box(
-                                    modifier = Modifier
-                                        .width(120.dp)
-                                        .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (!pl.thumbnail.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = pl.thumbnail,
-                                            contentDescription = pl.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                    if (loadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                     } else {
-                                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(pl.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val plMeta = listOfNotNull(
-                                        pl.channelName?.takeIf { it.isNotBlank() },
-                                        pl.videoCountText?.takeIf { it.isNotBlank() }
-                                    ).joinToString(" • ")
-                                    if (plMeta.isNotBlank()) {
-                                        Text(plMeta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    items(results, key = { it.id }) { v ->
-                        YouTubeVideoCard(
-                            video = v,
-                            tr = tr,
-                            isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                            onClick = { onPlayVideo(v) },
-                            onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                { onOpenChannel(cid) }
-                            },
-                            onDownloadClick = { onDownloadVideo(v) },
-                            onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                            onShareClick = { onShareVideo(v) },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onBlockChannel = onBlockChannel,
-                            onCastToDesktop = onCastToDesktop,
-                            onQueueOnDesktop = onQueueOnDesktop
-                        )
-                    }
-                    if (continuation != null) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (loadingMore) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
-                                } else {
-                                    OutlinedButton(onClick = { loadMore() }) {
-                                        Text(tr("common.load_more"))
+                                        OutlinedButton(onClick = { loadMore() }) {
+                                            Text(tr("common.load_more"))
+                                        }
                                     }
                                 }
                             }
@@ -558,6 +590,7 @@ fun SearchScreen(
                         filterDate = 0
                         filterDuration = 0
                         filterKind = 0
+                        filterFeaturesMask = 0
                     }) {
                         Text(tr("common.clear"), color = MaterialTheme.colorScheme.primary)
                     }
@@ -610,6 +643,26 @@ fun SearchScreen(
                     selected = filterKind,
                     onSelect = { filterKind = it }
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(tr("mobile.search_filters"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            1 to tr("mobile.hd"),
+                            4 to tr("mobile.four_k"),
+                            2 to tr("mobile.subtitles_filter"),
+                            8 to tr("live.badge"),
+                            16 to tr("mobile.creative_commons"),
+                            32 to "HDR"
+                        ).forEach { (flag, label) ->
+                            val selected = (filterFeaturesMask and flag) != 0
+                            FilterChip(
+                                selected = selected,
+                                onClick = { filterFeaturesMask = filterFeaturesMask xor flag },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
                 Button(
                     onClick = {
                         showFilterSheet = false

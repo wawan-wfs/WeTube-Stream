@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.Edit
@@ -122,6 +123,7 @@ fun LibraryScreen(
     var selectedPlaylist by remember { mutableStateOf<LocalPlaylistSummary?>(null) }
     var playlistVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var showFullHistory by remember { mutableStateOf(false) }
+    var historyQuery by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var newPlName by remember { mutableStateOf("") }
@@ -347,6 +349,21 @@ fun LibraryScreen(
                 }
             }
             HorizontalDivider()
+            OutlinedTextField(
+                value = historyQuery,
+                onValueChange = { historyQuery = it },
+                placeholder = { Text(tr("topbar.search_placeholder")) },
+                trailingIcon = if (historyQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { historyQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = tr("common.clear"))
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            )
             if (showClearHistoryConfirm) {
                 AlertDialog(
                     onDismissRequest = { showClearHistoryConfirm = false },
@@ -372,27 +389,58 @@ fun LibraryScreen(
                     }
                 )
             }
+            val filteredHistory = remember(history, historyQuery) {
+                val q = historyQuery.trim()
+                if (q.isEmpty()) history else history.filter {
+                    it.video.title.contains(q, ignoreCase = true) ||
+                        it.video.channelName.contains(q, ignoreCase = true)
+                }
+            }
             LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
-                items(history, key = { it.video.id }) { entry ->
+                items(filteredHistory, key = { it.video.id }) { entry ->
                     val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat() else null
-                    YouTubeVideoCard(
-                        video = entry.video,
-                        tr = tr,
-                        isDownloaded = downloadManager.findCompletedForVideo(entry.video.id) != null,
-                        progressFraction = frac,
-                        onClick = { onPlayVideo(entry.video) },
-                        onChannelClick = entry.video.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                            { onOpenChannel(cid) }
-                        },
-                        onDownloadClick = { onDownloadVideo(entry.video) },
-                        onSavePlaylistClick = { onSavePlaylistVideo(entry.video) },
-                        onShareClick = { onShareVideo(entry.video) },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onBlockChannel = onBlockChannel,
-                        onCastToDesktop = onCastToDesktop,
-                        onQueueOnDesktop = onQueueOnDesktop
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            YouTubeVideoCard(
+                                video = entry.video,
+                                tr = tr,
+                                isDownloaded = downloadManager.findCompletedForVideo(entry.video.id) != null,
+                                progressFraction = frac,
+                                onClick = { onPlayVideo(entry.video) },
+                                onChannelClick = entry.video.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                    { onOpenChannel(cid) }
+                                },
+                                onDownloadClick = { onDownloadVideo(entry.video) },
+                                onSavePlaylistClick = { onSavePlaylistVideo(entry.video) },
+                                onShareClick = { onShareVideo(entry.video) },
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onBlockChannel = onBlockChannel,
+                                onCastToDesktop = onCastToDesktop,
+                                onQueueOnDesktop = onQueueOnDesktop
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    WeTubeRepository.removeHistoryItem(entry.video.id).onSuccess {
+                                        history = history.filterNot { it.video.id == entry.video.id }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = tr("common.delete"),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -726,6 +774,36 @@ fun LibraryScreen(
                         InsightStat(formatMinutes(insights.totalWatchedSecs), tr("hist.watch_time"))
                         InsightStat(insights.completedVideos.toString(), tr("hist.completed"))
                         InsightStat("${insights.streakDays}d", tr("hist.streak"))
+                    }
+                    if (insights.topChannels.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                        Text(tr("mobile.top_channels"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        insights.topChannels.take(5).forEach { ch ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !ch.channelId.isNullOrBlank()) {
+                                        ch.channelId?.takeIf { it.isNotBlank() }?.let(onOpenChannel)
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = ch.channelName.ifBlank { tr("nav.channel") },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${ch.videos} • ${formatMinutes(ch.watchedSecs)}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }

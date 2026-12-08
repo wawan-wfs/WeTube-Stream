@@ -168,6 +168,16 @@ class PlayerController(context: Context) {
         private set
     var jumpAheadEnabled: Boolean by mutableStateOf(true)
         private set
+    var defaultSpeedSetting: Float by mutableFloatStateOf(1.0f)
+        private set
+    var rememberSpeedPerChannelSetting: Boolean by mutableStateOf(false)
+        private set
+    var seekStepMs: Long by mutableLongStateOf(10_000L)
+        private set
+    var captionsEnabledSetting: Boolean by mutableStateOf(false)
+        private set
+    var captionsLangSetting: String by mutableStateOf("en")
+        private set
     var abLoopStartSecs: Double? by mutableStateOf(null)
         private set
     var abLoopEndSecs: Double? by mutableStateOf(null)
@@ -329,6 +339,28 @@ class PlayerController(context: Context) {
         }
     }
 
+    private val sessionQueueDelegate = object : PlaybackService.QueueDelegate {
+        override fun hasNext(): Boolean = if (isLocalMusicMode) {
+            musicQueue.isNotEmpty() && (musicQueueIndex < musicQueue.lastIndex || musicRepeatMode == 1)
+        } else {
+            (queueIndex in 0 until queue.lastIndex) || (autoplayNext && activeBundle?.related?.isNotEmpty() == true)
+        }
+
+        override fun hasPrevious(): Boolean = if (isLocalMusicMode) {
+            musicQueue.isNotEmpty()
+        } else {
+            queueIndex > 0 || positionMs > 4000L
+        }
+
+        override fun seekToNext() {
+            if (isLocalMusicMode) playLocalMusicNext(fromAutoAdvance = false) else playNext()
+        }
+
+        override fun seekToPrevious() {
+            if (isLocalMusicMode) playLocalMusicPrevious() else playPrevious()
+        }
+    }
+
     init {
         audioPreset = audioFxPrefs.getString("audio_preset", "flat") ?: "flat"
         audioBoostMb = audioFxPrefs.getInt("audio_boost_mb", 0).coerceIn(0, 1000)
@@ -336,6 +368,7 @@ class PlayerController(context: Context) {
         musicShuffle = musicGalleryPrefs.getBoolean("music_shuffle", false)
         musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
+        PlaybackService.queueDelegate = sessionQueueDelegate
 
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
@@ -438,6 +471,27 @@ class PlayerController(context: Context) {
                         currentQuality = bundle.selectedQuality
                         durationMs = bundle.durationSecs * 1000L
                         loading = false
+                        // Apply default speed or per-channel speed + auto captions
+                        val channelId = bundle.channelId
+                        if (rememberSpeedPerChannelSetting && channelId.isNotBlank()) {
+                            val chSpd = WeTubeRepository.getChannelSpeed(channelId).getOrNull()
+                            val targetSpd = (chSpd?.toFloat() ?: defaultSpeedSetting).coerceIn(0.25f, 3.0f)
+                            if (gen == loadGeneration && activeBundle?.video?.id == bundle.video.id) {
+                                speed = targetSpd
+                                savedSpeedBeforeBoost = targetSpd
+                            }
+                        } else {
+                            speed = defaultSpeedSetting.coerceIn(0.25f, 3.0f)
+                            savedSpeedBeforeBoost = speed
+                        }
+                        if (captionsEnabledSetting && bundle.captions.isNotEmpty() && activeCaptionLang == null) {
+                            val match = bundle.captions.firstOrNull { it.lang.equals(captionsLangSetting, ignoreCase = true) }
+                                ?: bundle.captions.firstOrNull { it.lang.startsWith(captionsLangSetting.take(2), ignoreCase = true) }
+                                ?: bundle.captions.firstOrNull()
+                            if (match != null) {
+                                selectCaption(match)
+                            }
+                        }
                         ensureListenerAttached()
                         val exo = exoPlayer
                         val resumeAt = startSecsOverride ?: bundle.resumeSecs
@@ -711,6 +765,12 @@ class PlayerController(context: Context) {
         if (!isBoost2x) {
             savedSpeedBeforeBoost = clamped
             exoPlayer?.playbackParameters = PlaybackParameters(clamped)
+            if (rememberSpeedPerChannelSetting) {
+                val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() }
+                if (cid != null) {
+                    scope.launch { WeTubeRepository.setChannelSpeed(cid, clamped.toDouble()) }
+                }
+            }
         }
     }
 
@@ -874,6 +934,11 @@ class PlayerController(context: Context) {
         stableVolume = settings.stableVolume
         ambientMode = settings.ambientMode
         jumpAheadEnabled = settings.jumpAhead
+        defaultSpeedSetting = settings.defaultSpeed.toFloat().coerceIn(0.25f, 3.0f)
+        rememberSpeedPerChannelSetting = settings.rememberSpeedPerChannel
+        seekStepMs = (settings.seekStep.coerceIn(3.0, 60.0) * 1000.0).toLong()
+        captionsEnabledSetting = settings.captionsEnabled
+        captionsLangSetting = settings.captionsLang
         persistLocalAudioFx(audioPreset, audioBoostMb, stableVolume)
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
     }
@@ -1378,6 +1443,9 @@ class PlayerController(context: Context) {
     }
 
     fun release() {
+        if (PlaybackService.queueDelegate === sessionQueueDelegate) {
+            PlaybackService.queueDelegate = null
+        }
         loadJob?.cancel()
         captionJob?.cancel()
         monitorJob?.cancel()

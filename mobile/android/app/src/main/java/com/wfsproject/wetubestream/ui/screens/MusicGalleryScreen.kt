@@ -37,15 +37,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
@@ -62,6 +67,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,8 +117,20 @@ import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
+
+@Serializable
+private data class LocalMusicPlaylist(
+    val id: String,
+    val name: String,
+    val uris: List<String> = emptyList()
+)
+
+private val galleryJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
 @Composable
 fun MusicGalleryScreen(
@@ -131,9 +149,36 @@ fun MusicGalleryScreen(
     var scanning by remember { mutableStateOf(false) }
 
     var isGridView by remember { mutableStateOf(galleryPrefs.getBoolean("is_grid_view", true)) }
-    var categoryIdx by remember { mutableIntStateOf(galleryPrefs.getInt("category_idx", 0).coerceIn(0, 4)) } // 0=All, 1=Albums, 2=Artists, 3=Folders, 4=Downloads
+    var categoryIdx by remember { mutableIntStateOf(galleryPrefs.getInt("category_idx", 0).coerceIn(0, 6)) } // 0=All, 1=Albums, 2=Artists, 3=Folders, 4=Downloads, 5=Favorites, 6=Playlists
     var selectedGroup by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = selectedGroup != null) { selectedGroup = null }
+    var favoriteUris by remember {
+        mutableStateOf(galleryPrefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet())
+    }
+    var localPlaylists by remember {
+        mutableStateOf(
+            runCatching {
+                val raw = galleryPrefs.getString("local_playlists_json", "[]") ?: "[]"
+                galleryJson.decodeFromString<List<LocalMusicPlaylist>>(raw)
+            }.getOrDefault(emptyList())
+        )
+    }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var addToPlaylistTrack by remember { mutableStateOf<LocalAudioTrack?>(null) }
+
+    fun toggleFavorite(uri: String) {
+        val next = if (favoriteUris.contains(uri)) favoriteUris - uri else favoriteUris + uri
+        favoriteUris = next
+        galleryPrefs.edit().putStringSet("favorite_uris", next).apply()
+    }
+
+    fun savePlaylists(next: List<LocalMusicPlaylist>) {
+        localPlaylists = next
+        runCatching {
+            galleryPrefs.edit().putString("local_playlists_json", galleryJson.encodeToString(next)).apply()
+        }
+    }
     var sortMode by remember { mutableIntStateOf(galleryPrefs.getInt("sort_mode", 0).coerceIn(0, 3)) } // 0=A-Z, 1=Newest, 2=Artist, 3=Duration
     var sortMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -186,9 +231,14 @@ fun MusicGalleryScreen(
         }
     }
 
-    val baseList = remember(categoryIdx, selectedGroup, allCombined, offlineAudioTracks) {
+    val baseList = remember(categoryIdx, selectedGroup, allCombined, offlineAudioTracks, favoriteUris, localPlaylists) {
         when {
             categoryIdx == 4 -> offlineAudioTracks
+            categoryIdx == 5 -> allCombined.filter { favoriteUris.contains(it.contentUri) }
+            categoryIdx == 6 && selectedGroup != null -> {
+                val uris = localPlaylists.firstOrNull { it.name == selectedGroup }?.uris?.toSet() ?: emptySet()
+                allCombined.filter { uris.contains(it.contentUri) }
+            }
             categoryIdx in 1..3 && selectedGroup != null -> {
                 allCombined.filter { t ->
                     when (categoryIdx) {
@@ -304,6 +354,8 @@ fun MusicGalleryScreen(
             ) {
                 val cats = listOf(
                     0 to tr("subs.all"),
+                    5 to tr("nav.favorites"),
+                    6 to tr("nav.playlists"),
                     1 to tr("mobile.albums"),
                     2 to tr("mobile.artists"),
                     3 to tr("mobile.folders"),
@@ -373,7 +425,7 @@ fun MusicGalleryScreen(
                 }
             }
 
-            if (visibleTracks.isNotEmpty() && (categoryIdx == 0 || categoryIdx == 4 || selectedGroup != null)) {
+            if (visibleTracks.isNotEmpty() && (categoryIdx == 0 || categoryIdx == 4 || categoryIdx == 5 || selectedGroup != null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -408,6 +460,65 @@ fun MusicGalleryScreen(
                 when {
                     scanning && allCombined.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                    categoryIdx == 6 && selectedGroup == null -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tr("nav.playlists"), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                OutlinedButton(onClick = {
+                                    newPlaylistName = ""
+                                    showCreatePlaylistDialog = true
+                                }) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(tr("lib.new_playlist"), fontSize = 12.sp)
+                                }
+                            }
+                            if (localPlaylists.isEmpty()) {
+                                EmptyMusicPlaceholder(tr("mobile.no_music_found"))
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(localPlaylists, key = { it.id }) { pl ->
+                                        val plTracks = allCombined.filter { pl.uris.contains(it.contentUri) }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().clickable { selectedGroup = pl.name }
+                                        ) {
+                                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                MusicArtworkBox(
+                                                    artUri = plTracks.firstOrNull { !it.albumArtUri.isNullOrBlank() }?.albumArtUri,
+                                                    fallbackIcon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                                                )
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(pl.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${plTracks.size} ${tr("mobile.songs")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                IconButton(onClick = {
+                                                    if (plTracks.isNotEmpty()) controller.playLocalMusicQueue(plTracks, 0, false)
+                                                }) {
+                                                    Icon(Icons.Default.PlayArrow, contentDescription = tr("mobile.play_all"), tint = MaterialTheme.colorScheme.primary)
+                                                }
+                                                IconButton(onClick = {
+                                                    savePlaylists(localPlaylists.filterNot { it.id == pl.id })
+                                                }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     categoryIdx in 1..3 && selectedGroup == null -> {
                         if (groupItems.isEmpty()) {
@@ -599,6 +710,15 @@ fun MusicGalleryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    val isFav = favoriteUris.contains(track.contentUri)
+                                    IconButton(onClick = { toggleFavorite(track.contentUri) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(
+                                            if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = tr("nav.favorites"),
+                                            tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                     IconButton(onClick = { actionTrack = track }) {
                                         Icon(Icons.Default.MoreVert, contentDescription = tr("common.more"))
                                     }
@@ -699,8 +819,110 @@ fun MusicGalleryScreen(
                     Spacer(Modifier.width(16.dp))
                     Text(tr("mobile.add_to_queue"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 }
+                val isFavAction = favoriteUris.contains(trk.contentUri)
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        toggleFavorite(trk.contentUri)
+                        actionTrack = null
+                    }.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (isFavAction) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = null,
+                        tint = if (isFavAction) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Text(tr("nav.favorites"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        actionTrack = null
+                        addToPlaylistTrack = trk
+                    }.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                    Spacer(Modifier.width(16.dp))
+                    Text(tr("watch.save"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
+    }
+
+    if (showCreatePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            title = { Text(tr("lib.new_playlist")) },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    placeholder = { Text(tr("lib.new_playlist")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val nm = newPlaylistName.trim()
+                    showCreatePlaylistDialog = false
+                    newPlaylistName = ""
+                    if (nm.isNotEmpty() && localPlaylists.none { it.name.equals(nm, ignoreCase = true) }) {
+                        val id = "pl_${System.currentTimeMillis()}"
+                        savePlaylists(localPlaylists + LocalMusicPlaylist(id = id, name = nm))
+                    }
+                }) { Text(tr("watch.add")) }
+            },
+            dismissButton = { TextButton(onClick = { showCreatePlaylistDialog = false }) { Text(tr("common.cancel")) } }
+        )
+    }
+
+    addToPlaylistTrack?.let { trk ->
+        AlertDialog(
+            onDismissRequest = { addToPlaylistTrack = null },
+            title = { Text(tr("nav.playlists")) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    localPlaylists.forEach { pl ->
+                        val has = pl.uris.contains(trk.contentUri)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val nextUris = if (has) pl.uris.filterNot { it == trk.contentUri } else pl.uris + trk.contentUri
+                                    savePlaylists(localPlaylists.map { if (it.id == pl.id) it.copy(uris = nextUris) else it })
+                                    addToPlaylistTrack = null
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.PlaylistPlay,
+                                contentDescription = null,
+                                tint = if (has) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(if (has) "✓ ${pl.name}" else pl.name, modifier = Modifier.weight(1f))
+                            Text("${pl.uris.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    TextButton(onClick = {
+                        addToPlaylistTrack = null
+                        newPlaylistName = ""
+                        showCreatePlaylistDialog = true
+                    }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("lib.new_playlist"))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { addToPlaylistTrack = null }) { Text(tr("common.ok")) }
+            }
+        )
     }
 
     if (showNowPlayingSheet && activeTrack != null) {

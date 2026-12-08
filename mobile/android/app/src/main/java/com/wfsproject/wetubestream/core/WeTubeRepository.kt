@@ -25,6 +25,17 @@ object WeTubeRepository {
         env.data ?: error("Empty native payload")
     }
 
+    private inline fun <reified T> unwrapNullable(raw: String?): Result<T?> = runCatching {
+        if (raw.isNullOrBlank()) {
+            error("Native JNI returned null response")
+        }
+        val env = json.decodeFromString<ApiEnvelope<T>>(raw)
+        if (!env.ok) {
+            error(env.error ?: "Unknown native error")
+        }
+        env.data
+    }
+
     suspend fun initCore(dataDir: String): Result<InitPayload> = withContext(Dispatchers.IO) {
         unwrap(NativeBridge.initCore(dataDir))
     }
@@ -175,6 +186,18 @@ object WeTubeRepository {
         unwrap(NativeBridge.searchVideosFiltered(query, sort, date, duration, kind, continuation))
     }
 
+    suspend fun searchVideosFilteredV2(
+        query: String,
+        sort: Int = 0,
+        date: Int = 0,
+        duration: Int = 0,
+        kind: Int = 0,
+        featuresMask: Int = 0,
+        continuation: String = ""
+    ): Result<FeedPayload> = withContext(Dispatchers.IO) {
+        unwrap(NativeBridge.searchVideosFilteredV2(query, sort, date, duration, kind, featuresMask, continuation))
+    }
+
     suspend fun getSearchHistory(prefix: String = ""): Result<List<String>> =
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.getSearchHistory(prefix))
@@ -203,6 +226,11 @@ object WeTubeRepository {
     suspend fun getOnlinePlaylist(playlistId: String): Result<OnlinePlaylistPayload> =
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.getOnlinePlaylist(playlistId))
+        }
+
+    suspend fun getOnlinePlaylistMore(continuation: String): Result<OnlinePlaylistMoreDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getOnlinePlaylistMore(continuation))
         }
 
     suspend fun renamePlaylist(id: Long, name: String): Result<Boolean> =
@@ -305,8 +333,28 @@ object WeTubeRepository {
             unwrap(NativeBridge.deleteProfile(id))
         }
 
+    suspend fun renameProfile(id: Long, name: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.renameProfile(id, name))
+        }
+
     suspend fun setProfileChannel(profileId: Long, channelId: String, member: Boolean): Result<Boolean> =
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.setProfileChannel(profileId, channelId, member))
+        }
+
+    suspend fun removeHistoryItem(videoId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.removeHistoryItem(videoId))
+        }
+
+    suspend fun getChannelSpeed(channelId: String): Result<Double?> =
+        withContext(Dispatchers.IO) {
+            unwrapNullable(NativeBridge.getChannelSpeed(channelId))
+        }
+
+    suspend fun setChannelSpeed(channelId: String, speed: Double): Result<Double?> =
+        withContext(Dispatchers.IO) {
+            unwrapNullable(NativeBridge.setChannelSpeed(channelId, speed))
         }
 }

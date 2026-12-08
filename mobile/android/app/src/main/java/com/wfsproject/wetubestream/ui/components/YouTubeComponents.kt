@@ -499,7 +499,8 @@ fun YouTubeVideoCard(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     isDownloaded: Boolean = false,
-    progressFraction: Float? = null
+    progressFraction: Float? = null,
+    roundedCorners: Boolean = false
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -513,6 +514,7 @@ fun YouTubeVideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .then(if (roundedCorners) Modifier.clip(RoundedCornerShape(12.dp)) else Modifier)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
@@ -528,8 +530,8 @@ fun YouTubeVideoCard(
             }
             if (badge != null) {
                 Surface(
-                    color = if (video.isLive) YouTubeColors.LiveRed else Color(0xCC000000),
-                    shape = RoundedCornerShape(4.dp),
+                    color = if (video.isLive) YouTubeColors.LiveRed else Color(0xDE0F0F0F),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
@@ -599,7 +601,7 @@ fun YouTubeVideoCard(
                     text = video.title,
                     fontSize = 15.sp,
                     lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onBackground
@@ -638,104 +640,318 @@ fun YouTubeVideoCard(
     }
 
     if (menuOpen) {
-        ModalBottomSheet(onDismissRequest = { menuOpen = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(bottom = 24.dp)
+        VideoActionBottomSheet(
+            video = video,
+            tr = tr,
+            onDismiss = { menuOpen = false },
+            onChannelClick = onChannelClick,
+            onDownloadClick = onDownloadClick,
+            onSavePlaylistClick = onSavePlaylistClick,
+            onShareClick = onShareClick,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onBlockChannel = onBlockChannel,
+            onCastToDesktop = onCastToDesktop,
+            onQueueOnDesktop = onQueueOnDesktop
+        )
+    }
+}
+
+@Composable
+fun YouTubeHorizontalVideoCard(
+    video: VideoItem,
+    tr: (String) -> String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    thumbWidth: Dp = 240.dp,
+    onChannelClick: (() -> Unit)? = null,
+    onDownloadClick: (() -> Unit)? = null,
+    onSavePlaylistClick: (() -> Unit)? = null,
+    onShareClick: (() -> Unit)? = null,
+    onPlayNext: ((VideoItem) -> Unit)? = null,
+    onAddToQueue: ((VideoItem) -> Unit)? = null,
+    onBlockChannel: ((channelId: String, channelName: String) -> Unit)? = null,
+    onCastToDesktop: ((VideoItem) -> Unit)? = null,
+    onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
+    isDownloaded: Boolean = false,
+    progressFraction: Float? = null
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .width(thumbWidth)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            AsyncImage(
+                model = video.thumbnail,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            val badge = when {
+                video.isLive -> tr("mobile.live").uppercase()
+                !video.durationText.isNullOrBlank() -> video.durationText
+                else -> null
+            }
+            if (badge != null) {
+                Surface(
+                    color = if (video.isLive) YouTubeColors.LiveRed else Color(0xDE0F0F0F),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = if (video.isLive) "● $badge" else badge,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (isDownloaded) {
+                Surface(
+                    color = Color(0xCC000000),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DownloadDone,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.padding(4.dp).size(12.dp)
+                    )
+                }
+            }
+            if (progressFraction != null && progressFraction > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color(0x55FFFFFF))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.title,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(Modifier.height(3.dp))
+            val subStats = listOfNotNull(
+                video.viewsText?.takeIf { it.isNotBlank() },
+                video.publishedText?.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            if (subStats.isNotBlank()) {
+                Text(
+                    text = subStats,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (video.channelName.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
+                        Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onChannelClick)
+                    } else Modifier
+                ) {
+                    ChannelAvatar(
+                        name = video.channelName,
+                        avatarUrl = video.channelAvatar,
+                        size = 22.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = video.channelName,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (onDownloadClick != null || onSavePlaylistClick != null || onShareClick != null ||
+            onChannelClick != null || onPlayNext != null || onAddToQueue != null || onBlockChannel != null ||
+            onCastToDesktop != null || onQueueOnDesktop != null
+        ) {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.size(40.dp)
             ) {
-                if (onPlayNext != null) {
-                    SheetActionRow(
-                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                        label = tr("mobile.play_next"),
-                        onClick = {
-                            menuOpen = false
-                            onPlayNext(video)
-                        }
-                    )
-                }
-                if (onAddToQueue != null) {
-                    SheetActionRow(
-                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        label = tr("mobile.add_to_queue"),
-                        onClick = {
-                            menuOpen = false
-                            onAddToQueue(video)
-                        }
-                    )
-                }
-                if (onCastToDesktop != null) {
-                    SheetActionRow(
-                        icon = Icons.Default.Cast,
-                        label = tr("mobile.cast_play_on_desktop"),
-                        onClick = {
-                            menuOpen = false
-                            onCastToDesktop(video)
-                        }
-                    )
-                }
-                if (onQueueOnDesktop != null) {
-                    SheetActionRow(
-                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        label = tr("mobile.cast_queue_on_desktop"),
-                        onClick = {
-                            menuOpen = false
-                            onQueueOnDesktop(video)
-                        }
-                    )
-                }
-                if (onSavePlaylistClick != null) {
-                    SheetActionRow(
-                        icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                        label = tr("watch.save"),
-                        onClick = {
-                            menuOpen = false
-                            onSavePlaylistClick()
-                        }
-                    )
-                }
-                if (onDownloadClick != null) {
-                    SheetActionRow(
-                        icon = Icons.Default.Download,
-                        label = tr("cards.download"),
-                        onClick = {
-                            menuOpen = false
-                            onDownloadClick()
-                        }
-                    )
-                }
-                if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
-                    SheetActionRow(
-                        icon = Icons.Default.AccountCircle,
-                        label = tr("mobile.go_to_channel"),
-                        onClick = {
-                            menuOpen = false
-                            onChannelClick()
-                        }
-                    )
-                }
-                if (onBlockChannel != null && !video.channelId.isNullOrBlank()) {
-                    SheetActionRow(
-                        icon = Icons.Default.Block,
-                        label = tr("mobile.block_channel"),
-                        onClick = {
-                            menuOpen = false
-                            onBlockChannel(video.channelId, video.channelName)
-                        }
-                    )
-                }
-                if (onShareClick != null) {
-                    SheetActionRow(
-                        icon = Icons.Default.Share,
-                        label = tr("watch.share"),
-                        onClick = {
-                            menuOpen = false
-                            onShareClick()
-                        }
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = tr("common.more"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+
+    if (menuOpen) {
+        VideoActionBottomSheet(
+            video = video,
+            tr = tr,
+            onDismiss = { menuOpen = false },
+            onChannelClick = onChannelClick,
+            onDownloadClick = onDownloadClick,
+            onSavePlaylistClick = onSavePlaylistClick,
+            onShareClick = onShareClick,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onBlockChannel = onBlockChannel,
+            onCastToDesktop = onCastToDesktop,
+            onQueueOnDesktop = onQueueOnDesktop
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VideoActionBottomSheet(
+    video: VideoItem,
+    tr: (String) -> String,
+    onDismiss: () -> Unit,
+    onChannelClick: (() -> Unit)?,
+    onDownloadClick: (() -> Unit)?,
+    onSavePlaylistClick: (() -> Unit)?,
+    onShareClick: (() -> Unit)?,
+    onPlayNext: ((VideoItem) -> Unit)?,
+    onAddToQueue: ((VideoItem) -> Unit)?,
+    onBlockChannel: ((channelId: String, channelName: String) -> Unit)?,
+    onCastToDesktop: ((VideoItem) -> Unit)?,
+    onQueueOnDesktop: ((VideoItem) -> Unit)?
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
+        ) {
+            if (onPlayNext != null) {
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                    label = tr("mobile.play_next"),
+                    onClick = {
+                        onDismiss()
+                        onPlayNext(video)
+                    }
+                )
+            }
+            if (onAddToQueue != null) {
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = tr("mobile.add_to_queue"),
+                    onClick = {
+                        onDismiss()
+                        onAddToQueue(video)
+                    }
+                )
+            }
+            if (onCastToDesktop != null) {
+                SheetActionRow(
+                    icon = Icons.Default.Cast,
+                    label = tr("mobile.cast_play_on_desktop"),
+                    onClick = {
+                        onDismiss()
+                        onCastToDesktop(video)
+                    }
+                )
+            }
+            if (onQueueOnDesktop != null) {
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = tr("mobile.cast_queue_on_desktop"),
+                    onClick = {
+                        onDismiss()
+                        onQueueOnDesktop(video)
+                    }
+                )
+            }
+            if (onSavePlaylistClick != null) {
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    label = tr("watch.save"),
+                    onClick = {
+                        onDismiss()
+                        onSavePlaylistClick()
+                    }
+                )
+            }
+            if (onDownloadClick != null) {
+                SheetActionRow(
+                    icon = Icons.Default.Download,
+                    label = tr("cards.download"),
+                    onClick = {
+                        onDismiss()
+                        onDownloadClick()
+                    }
+                )
+            }
+            if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
+                SheetActionRow(
+                    icon = Icons.Default.AccountCircle,
+                    label = tr("mobile.go_to_channel"),
+                    onClick = {
+                        onDismiss()
+                        onChannelClick()
+                    }
+                )
+            }
+            if (onBlockChannel != null && !video.channelId.isNullOrBlank()) {
+                SheetActionRow(
+                    icon = Icons.Default.Block,
+                    label = tr("mobile.block_channel"),
+                    onClick = {
+                        onDismiss()
+                        onBlockChannel(video.channelId, video.channelName)
+                    }
+                )
+            }
+            if (onShareClick != null) {
+                SheetActionRow(
+                    icon = Icons.Default.Share,
+                    label = tr("watch.share"),
+                    onClick = {
+                        onDismiss()
+                        onShareClick()
+                    }
+                )
             }
         }
     }

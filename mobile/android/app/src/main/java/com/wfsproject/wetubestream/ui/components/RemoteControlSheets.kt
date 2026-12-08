@@ -108,6 +108,7 @@ fun CastConnectSheet(
     }
     var selectedTarget by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var pinDraft by remember { mutableStateOf(remoteController.savedPin) }
+    var pairUriDraft by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -329,6 +330,37 @@ fun CastConnectSheet(
 
             remoteController.lastError?.let { err ->
                 Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = pairUriDraft,
+                    onValueChange = { pairUriDraft = it },
+                    placeholder = { Text("wetube://pair?host=...&port=...&pin=...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    enabled = pairUriDraft.isNotBlank() && !connecting,
+                    onClick = {
+                        remoteController.clearError()
+                        connecting = true
+                        remoteController.pairFromUri(pairUriDraft) { ok, _ ->
+                            connecting = false
+                            if (ok) {
+                                pairUriDraft = ""
+                                onDismiss()
+                                onOpenRemoteControls()
+                            }
+                        }
+                    }
+                ) {
+                    Text(tr("mobile.qr_pair"), fontSize = 12.sp)
+                }
             }
         }
     }

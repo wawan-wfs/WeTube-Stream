@@ -190,7 +190,7 @@ fun HomeScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
                         ) {
                             items(videos, key = { it.id }) { v ->
                                 YouTubeVideoCard(
@@ -232,15 +232,16 @@ fun HomeScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(videos, key = { it.id }) { v ->
                                 YouTubeVideoCard(
                                     video = v,
                                     tr = tr,
                                     isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                    roundedCorners = true,
                                     onClick = { onPlayVideo(v) },
                                     onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
                                         { onOpenChannel(cid) }
