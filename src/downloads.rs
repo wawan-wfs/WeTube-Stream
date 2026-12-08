@@ -374,7 +374,8 @@ fn ensure_ticking(cx: &mut App) {
 }
 
 fn sanitize(s: &str) -> String {
-    s.chars()
+    let cleaned: String = s
+        .chars()
         .map(|c| {
             if "\\/:*?\"<>|".contains(c) || c.is_control() {
                 '_'
@@ -384,9 +385,45 @@ fn sanitize(s: &str) -> String {
         })
         .collect::<String>()
         .trim()
+        .trim_end_matches(['.', ' '])
         .chars()
         .take(150)
-        .collect()
+        .collect();
+    if cleaned.is_empty() {
+        return "video".to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or(&cleaned);
+    let upper = stem.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 pub(crate) fn clip_tools_ready(has_ytdlp: bool, has_ffmpeg: bool) -> bool {
@@ -1508,5 +1545,12 @@ mod clip_tests {
         assert!(f.contains(&"2M".to_string()));
         assert!(f.contains(&"--embed-metadata".to_string()));
         assert!(f.contains(&"--sponsorblock-remove".to_string()));
+    }
+
+    #[test]
+    fn sanitize_guards_windows_reserved_device_names_and_trailing_dots() {
+        assert_eq!(super::sanitize("CON"), "_CON");
+        assert_eq!(super::sanitize("nul.mp4"), "_nul.mp4");
+        assert_eq!(super::sanitize("Hello World... "), "Hello World");
     }
 }

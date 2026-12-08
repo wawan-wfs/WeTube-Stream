@@ -2133,6 +2133,56 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_tr_keys_exist_in_mobile_i18n_bundle() {
+        let kotlin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../mobile/android/app/src/main/java");
+        fn collect_kt(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        collect_kt(&p, out);
+                    } else if p.extension().and_then(|e| e.to_str()) == Some("kt") {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        let mut kt_files = Vec::new();
+        collect_kt(&kotlin_root, &mut kt_files);
+        assert!(
+            !kt_files.is_empty(),
+            "Expected Kotlin sources at {kotlin_root:?}"
+        );
+        let mobile_set: std::collections::HashSet<&str> =
+            super::MOBILE_I18N_KEYS.iter().copied().collect();
+        let mut missing = Vec::new();
+        for path in kt_files {
+            let Ok(src) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut rest = src.as_str();
+            while let Some(pos) = rest.find("tr(\"") {
+                let prev = rest[..pos].chars().next_back();
+                let after = &rest[pos + 4..];
+                if !prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && let Some(end) = after.find('"')
+                {
+                    let key = &after[..end];
+                    if !key.is_empty() && !key.contains('$') && !mobile_set.contains(key) {
+                        missing.push(format!("{}:{key}", path.display()));
+                    }
+                }
+                rest = after;
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Kotlin tr(...) keys missing from MOBILE_I18N_KEYS: {missing:?}"
+        );
+    }
+
+    #[test]
     fn profile_rename_channel_speed_and_extended_patch_work() {
         ensure_test_dir();
         let created: Value = serde_json::from_str(&create_profile("Gaming", 0xFF0033)).unwrap();

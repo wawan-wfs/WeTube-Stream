@@ -2297,4 +2297,29 @@ mod settings_tests {
         assert!(items.iter().any(|v| v.id == "dQw4w9WgXcQ"));
         playlist_remove(watch_later.id, "dQw4w9WgXcQ");
     }
+
+    #[test]
+    fn playlist_move_atomic_and_history_clear_overflow_safe() {
+        let _guard = super::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pid = playlist_create("Wave11MoveTest");
+        let v1 = VideoItem {
+            id: "mvTestVid01".into(),
+            title: "First".into(),
+            ..Default::default()
+        };
+        let v2 = VideoItem {
+            id: "mvTestVid02".into(),
+            title: "Second".into(),
+            ..Default::default()
+        };
+        playlist_add(pid, &v1);
+        playlist_add(pid, &v2);
+        playlist_move(pid, "mvTestVid02", -1);
+        let ids: Vec<String> = playlist_items(pid).into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, vec!["mvTestVid02", "mvTestVid01"]);
+        playlist_delete(pid);
+        let _ = history_clear_older_than(i64::MAX);
+    }
 }

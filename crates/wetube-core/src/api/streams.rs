@@ -1503,4 +1503,10 @@ mod kids_tests {
             None
         );
     }
+
+    #[test]
+    fn quality_class_handles_extreme_dimensions_without_overflow() {
+        assert_eq!(super::quality_class(u32::MAX, 1080), 4320);
+        assert_eq!(super::quality_class(0, 720), 720);
+    }
 }

@@ -35,6 +35,12 @@ fn channel_id_from_url(u: &str) -> Option<String> {
 }
 
 pub fn import_file(path: &Path) -> Result<ImportReport> {
+    const MAX_IMPORT_BYTES: u64 = 128 * 1024 * 1024;
+    let meta = std::fs::metadata(path)?;
+    anyhow::ensure!(
+        meta.len() <= MAX_IMPORT_BYTES,
+        "import file exceeds 128 MiB limit"
+    );
     let raw = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&raw);
     import_text(&text)
@@ -259,6 +265,9 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 let external_player = cur.external_player.clone();
                 let download_dir = cur.download_dir.clone();
                 let download_dir_chosen = cur.download_dir_chosen;
+                let download_rate_limit = cur.download_rate_limit.clone();
+                let download_format = cur.download_format.clone();
+                let obs_now_playing = cur.obs_now_playing;
                 let proxy = cur.proxy.clone();
                 let sb_user_id = cur.sb_user_id.clone();
                 let sponsorblock_server = cur.sponsorblock_server.clone();
@@ -271,6 +280,9 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 cur.external_player = external_player;
                 cur.download_dir = download_dir;
                 cur.download_dir_chosen = download_dir_chosen;
+                cur.download_rate_limit = download_rate_limit;
+                cur.download_format = download_format;
+                cur.obs_now_playing = obs_now_playing;
                 cur.proxy = proxy;
                 cur.sb_user_id = sb_user_id;
                 cur.sponsorblock_server = sponsorblock_server;
@@ -328,7 +340,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 channel_id,
                 ..Default::default()
             };
-            store::history_add(&vi);
+            store::history_restore(&vi, crate::api::json::now(), 0.0, 0.0);
             rep.history += 1;
         }
         // single FreeTube playlist export array
@@ -420,9 +432,17 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
         vi.views_text = v["viewCount"]
             .as_u64()
             .map(|c| format!("{} views", crate::api::json::compact_number(c)));
-        store::history_add(&vi);
         let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
-        store::history_progress(&vi.id, progress, vi.duration_secs.unwrap_or(0) as f64);
+        let watched_at = v["timeWatched"]
+            .as_i64()
+            .filter(|&t| t > 0)
+            .unwrap_or_else(crate::api::json::now);
+        store::history_restore(
+            &vi,
+            watched_at,
+            progress,
+            vi.duration_secs.unwrap_or(0) as f64,
+        );
         rep.history += 1;
     }
 }
@@ -477,6 +497,52 @@ pub fn export_backup(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn csv_safe_cell(s: &str) -> String {
+    let trimmed = s.trim_start();
+    let neutralized = if trimmed.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    };
+    neutralized.replace('"', "\"\"")
+}
+
+fn xml_attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn format_subscriptions_csv(subs: &[store::Subscription]) -> String {
+    let mut s = String::from("Channel Id,Channel Url,Channel Title\n");
+    for c in subs {
+        s.push_str(&format!(
+            "{},http://www.youtube.com/channel/{},\"{}\"\n",
+            c.channel_id,
+            c.channel_id,
+            csv_safe_cell(&c.name)
+        ));
+    }
+    s
+}
+
+fn format_subscriptions_opml(subs: &[store::Subscription]) -> String {
+    let mut s = String::from(
+        "<opml version=\"1.1\"><body><outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n",
+    );
+    for c in subs {
+        let n = xml_attr_escape(&c.name);
+        let cid = xml_attr_escape(&c.channel_id);
+        s.push_str(&format!(
+            "<outline text=\"{n}\" title=\"{n}\" type=\"rss\" xmlUrl=\"https://www.youtube.com/feeds/videos.xml?channel_id={cid}\"/>\n"
+        ));
+    }
+    s.push_str("</outline></body></opml>\n");
+    s
+}
+
 pub fn export_subscriptions(path: &Path) -> Result<()> {
     let subs = store::subscriptions();
     let ext = path
@@ -485,36 +551,8 @@ pub fn export_subscriptions(path: &Path) -> Result<()> {
         .unwrap_or("")
         .to_lowercase();
     let content = match ext.as_str() {
-        "csv" => {
-            let mut s = String::from("Channel Id,Channel Url,Channel Title\n");
-            for c in &subs {
-                s.push_str(&format!(
-                    "{},http://www.youtube.com/channel/{},\"{}\"\n",
-                    c.channel_id,
-                    c.channel_id,
-                    c.name.replace('"', "\"\"")
-                ));
-            }
-            s
-        }
-        "opml" | "xml" => {
-            let mut s = String::from(
-                "<opml version=\"1.1\"><body><outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">\n",
-            );
-            for c in &subs {
-                let n = c
-                    .name
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;");
-                s.push_str(&format!(
-                    "<outline text=\"{n}\" title=\"{n}\" type=\"rss\" xmlUrl=\"https://www.youtube.com/feeds/videos.xml?channel_id={}\"/>\n",
-                    c.channel_id
-                ));
-            }
-            s.push_str("</outline></body></opml>\n");
-            s
-        }
+        "csv" => format_subscriptions_csv(&subs),
+        "opml" | "xml" => format_subscriptions_opml(&subs),
         _ => serde_json::to_string_pretty(&json!({
             "app_version": "0.27.0",
             "app_version_int": 1000,
@@ -636,5 +674,20 @@ mod tests {
         store::history_remove("bkpTestVid11");
         store::set_incognito(prev_incog);
         store::update_settings(|s| *s = prev.as_ref().clone());
+    }
+
+    #[test]
+    fn export_subscriptions_escapes_opml_and_neutralizes_csv_formulas() {
+        let subs = vec![store::Subscription {
+            channel_id: "UC\"bad>id".into(),
+            name: "=CMD|'/C calc'!A0 <script>'".into(),
+            avatar: None,
+        }];
+        let csv = format_subscriptions_csv(&subs);
+        assert!(csv.contains("\"'=CMD|'/C calc'!A0 <script>'\""));
+        let opml = format_subscriptions_opml(&subs);
+        assert!(opml.contains("&gt;"));
+        assert!(opml.contains("&apos;"));
+        assert!(!opml.contains("UC\"bad>id"));
     }
 }

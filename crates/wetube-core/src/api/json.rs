@@ -490,4 +490,12 @@ mod count_tests {
         assert_eq!(parse_count("403"), Some(403));
         assert_eq!(parse_count("Like"), None);
     }
+
+    #[test]
+    fn parse_duration_and_relative_secs_guard_overflow() {
+        assert_eq!(super::parse_duration("9999999999999999999999:00"), None);
+        assert_eq!(super::parse_duration("0:59"), Some(59));
+        let huge = super::relative_secs("99999999999999999y ago");
+        assert!(huge.is_some());
+    }
 }
