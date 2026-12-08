@@ -1319,7 +1319,7 @@ impl Player {
         self.frame = None;
         self.eof = false;
         self.video_rotate = 0;
-        self.video_zoom = 1.0;
+        self.video_zoom = 0.0;
         self.video_mirror = false;
         self.audio_delay = 0.0;
         self.sub_delay = 0.0;
@@ -1660,7 +1660,9 @@ impl Player {
     /// Re-applies settings that affect the current playback.
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let s = store::settings_snapshot();
-        self.loop_video = s.loop_video;
+        if s.loop_video != self.loop_video {
+            self.set_loop(s.loop_video);
+        }
         if let Some(m) = &self.mpv {
             m.set("hwdec", if s.hwdec { "auto-copy" } else { "no" });
         }
@@ -1712,7 +1714,6 @@ impl Player {
             }
         } else {
             self.secondary_caption = None;
-        self.note_markers.clear();
         }
     }
 
@@ -1720,10 +1721,8 @@ impl Player {
         self.caption = idx;
         if idx.is_none() {
             self.secondary_caption = None;
-        self.note_markers.clear();
         } else if self.secondary_caption == idx {
             self.secondary_caption = None;
-        self.note_markers.clear();
         }
         self.apply_caption();
         if let Some(i) = idx {

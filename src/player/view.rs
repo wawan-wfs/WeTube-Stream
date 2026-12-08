@@ -140,7 +140,12 @@ impl Render for PlayerView {
         let frame = pl.frame.clone();
         let loading = pl.loading || pl.buffering || (pl.seeking && pl.paused == false && frame.is_none());
         let error = pl.error.clone().or(pl.init_error.clone());
-        let audio_only = pl.audio_only;
+        let audio_only = pl.audio_only
+            || (frame.is_none()
+                && pl
+                    .local_file
+                    .as_deref()
+                    .is_some_and(|p| crate::ui::pages::downloads::is_audio_ext(std::path::Path::new(p))));
         let video = pl.video.clone();
         let mpv = pl.mpv();
         let vsize = pl.video_size;
@@ -789,10 +794,8 @@ impl Render for PlayerView {
                                 .on_click(move |_, _, cx| {
                                     retry_player.update(cx, |p, cx| {
                                         if let Some(v) = p.video.clone() {
-                                            if v.id.starts_with("local:") {
-                                                if let Some(path) = p.local_file.clone() {
-                                                    p.play_local_file(v, path, cx);
-                                                }
+                                            if let Some(path) = p.local_file.clone() {
+                                                p.play_local_file(v, path, cx);
                                             } else {
                                                 let t = p.time;
                                                 p.play(v, Some(t), cx);
@@ -2146,7 +2149,12 @@ impl PlayerView {
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| "Off".into());
                 let audio_tracks = pl.audio_tracks();
-                let audio_only = pl.audio_only;
+                let audio_only = pl.audio_only
+                    || (pl.frame.is_none()
+                        && pl
+                            .local_file
+                            .as_deref()
+                            .is_some_and(|p| crate::ui::pages::downloads::is_audio_ext(std::path::Path::new(p))));
                 let speed = pl.speed;
                 let source = pl.streams.as_ref().map(|s| s.source).unwrap_or("");
                 let sound_val = if st.audio_preset != "flat" {

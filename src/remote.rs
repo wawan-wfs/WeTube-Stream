@@ -92,9 +92,14 @@ static ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
 static SERVER_GEN: AtomicU64 = AtomicU64::new(0);
 static UDP_STARTED: AtomicBool = AtomicBool::new(false);
 static CMD_TX: OnceLock<Mutex<Option<UnboundedSender<RemoteCommand>>>> = OnceLock::new();
+static HTTP_THREAD: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
 
 fn cmd_sender() -> &'static Mutex<Option<UnboundedSender<RemoteCommand>>> {
     CMD_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn http_thread_slot() -> &'static Mutex<Option<std::thread::JoinHandle<()>>> {
+    HTTP_THREAD.get_or_init(|| Mutex::new(None))
 }
 
 fn shared_state() -> &'static Arc<RwLock<RemotePlayerState>> {
@@ -177,28 +182,15 @@ pub fn clear_paired_tokens() {
     paired_tokens().lock().clear();
 }
 
-fn percent_encode_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for &b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-fn build_pairing_uri(host: &str, port: u16, pin: Option<&str>, name: &str) -> String {
+fn build_pairing_uri(host: &str, port: u16, pin: Option<&str>) -> String {
     let mut uri = format!("wetube://pair?host={host}&port={port}");
     if let Some(p) = pin.filter(|s| !s.trim().is_empty()) {
         uri.push_str("&pin=");
-        uri.push_str(&percent_encode_component(p.trim()));
-    }
-    if !name.trim().is_empty() {
-        uri.push_str("&name=");
-        uri.push_str(&percent_encode_component(name.trim()));
+        for b in p.trim().bytes() {
+            if b.is_ascii_alphanumeric() {
+                uri.push(b as char);
+            }
+        }
     }
     uri
 }
@@ -210,8 +202,7 @@ pub fn pairing_uri() -> String {
     let port = BOUND_PORT.load(Ordering::Relaxed);
     let pin = store::remote_pin();
     let pin_opt = if s.remote_require_pin { Some(pin.as_str()) } else { None };
-    let name = device_display_name();
-    build_pairing_uri(host, port, pin_opt, &name)
+    build_pairing_uri(host, port, pin_opt)
 }
 
 fn bind_http_listener(requested_port: u16) -> Option<TcpListener> {
@@ -248,10 +239,12 @@ pub fn start() -> Option<UnboundedReceiver<RemoteCommand>> {
     {
         let epoch = SERVER_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         RUNNING.store(true, Ordering::Relaxed);
-        std::thread::Builder::new()
+        if let Ok(h) = std::thread::Builder::new()
             .name("wetube-remote-http".into())
             .spawn(move || run_http_server(listener, tx, epoch))
-            .ok();
+        {
+            *http_thread_slot().lock() = Some(h);
+        }
     } else {
         RUNNING.store(false, Ordering::Relaxed);
     }
@@ -262,11 +255,21 @@ pub fn start() -> Option<UnboundedReceiver<RemoteCommand>> {
 pub fn stop() {
     SERVER_GEN.fetch_add(1, Ordering::SeqCst);
     RUNNING.store(false, Ordering::Relaxed);
+    if let Some(h) = http_thread_slot().lock().take() {
+        let _ = h.join();
+    }
 }
 
 pub fn reload() -> bool {
-    let epoch = SERVER_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     let s = store::settings_snapshot();
+    let requested_port = if s.remote_port == 0 { DEFAULT_HTTP_PORT } else { s.remote_port };
+    if s.remote_enabled && RUNNING.load(Ordering::Relaxed) && BOUND_PORT.load(Ordering::Relaxed) == requested_port {
+        return true;
+    }
+    let epoch = SERVER_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    if let Some(prev) = http_thread_slot().lock().take() {
+        let _ = prev.join();
+    }
     if !s.remote_enabled {
         RUNNING.store(false, Ordering::Relaxed);
         return false;
@@ -275,15 +278,17 @@ pub fn reload() -> bool {
         RUNNING.store(false, Ordering::Relaxed);
         return false;
     };
-    let Some(listener) = bind_http_listener(s.remote_port) else {
+    let Some(listener) = bind_http_listener(requested_port) else {
         RUNNING.store(false, Ordering::Relaxed);
         return false;
     };
     RUNNING.store(true, Ordering::Relaxed);
-    std::thread::Builder::new()
+    if let Ok(h) = std::thread::Builder::new()
         .name("wetube-remote-http".into())
         .spawn(move || run_http_server(listener, tx, epoch))
-        .ok();
+    {
+        *http_thread_slot().lock() = Some(h);
+    }
     true
 }
 
@@ -778,13 +783,10 @@ mod tests {
     }
 
     #[test]
-    fn pairing_uri_formats_and_percent_encodes_name() {
-        let with_pin = build_pairing_uri("192.168.1.44", 38422, Some("123456"), "Living Room PC!");
-        assert_eq!(
-            with_pin,
-            "wetube://pair?host=192.168.1.44&port=38422&pin=123456&name=Living%20Room%20PC%21"
-        );
-        let no_pin = build_pairing_uri("127.0.0.1", 39000, None, "Desk");
-        assert_eq!(no_pin, "wetube://pair?host=127.0.0.1&port=39000&name=Desk");
+    fn pairing_uri_formats_compact_payload() {
+        let with_pin = build_pairing_uri("192.168.1.44", 38422, Some("123456"));
+        assert_eq!(with_pin, "wetube://pair?host=192.168.1.44&port=38422&pin=123456");
+        let no_pin = build_pairing_uri("127.0.0.1", 39000, None);
+        assert_eq!(no_pin, "wetube://pair?host=127.0.0.1&port=39000");
     }
 }

@@ -102,6 +102,28 @@ impl QrCode {
         self.modules[y * self.size + x]
     }
 
+    /// Renders the QR matrix to an RGBA image with an ISO 4-module white quiet zone.
+    pub fn to_rgba_image(&self, scale: u32, quiet_modules: u32) -> image::RgbaImage {
+        let scale = scale.max(1);
+        let total_mods = self.size as u32 + quiet_modules * 2;
+        let px_dim = total_mods * scale;
+        let mut img = image::RgbaImage::from_pixel(px_dim, px_dim, image::Rgba([255, 255, 255, 255]));
+        for y in 0..self.size {
+            for x in 0..self.size {
+                if self.is_dark(x, y) {
+                    let ox = (x as u32 + quiet_modules) * scale;
+                    let oy = (y as u32 + quiet_modules) * scale;
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            img.put_pixel(ox + dx, oy + dy, image::Rgba([0, 0, 0, 255]));
+                        }
+                    }
+                }
+            }
+        }
+        img
+    }
+
     pub fn encode(data: &[u8]) -> Option<Self> {
         let spec = SPECS.iter().find(|s| data.len() <= s.max_bytes)?;
         let size = spec.version * 4 + 17;
@@ -427,5 +449,15 @@ mod tests {
         assert_eq!(super::format_bits_ecc_l(0), 0x77c4);
         let too_long = vec![b'x'; 135];
         assert!(QrCode::encode(&too_long).is_none());
+
+        let qr = QrCode::encode(b"wetube://pair?host=192.168.1.10&port=38422&pin=123456").unwrap();
+        let img = qr.to_rgba_image(4, 4);
+        let expected_dim = (qr.size as u32 + 8) * 4;
+        assert_eq!(img.width(), expected_dim);
+        assert_eq!(img.height(), expected_dim);
+        // Quiet zone corner must be solid white
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        // Finder top-left module (offset by 4*4 = 16px) must be solid black
+        assert_eq!(img.get_pixel(16, 16).0, [0, 0, 0, 255]);
     }
 }

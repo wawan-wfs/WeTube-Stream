@@ -98,6 +98,12 @@ struct LocalMusicPlaylist {
 const KEY_MUSIC_FAVORITES: &str = "desktop_music_favorites";
 const KEY_MUSIC_PLAYLISTS: &str = "desktop_music_playlists";
 
+static OPEN_MUSIC_TAB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn open_music_tab() {
+    OPEN_MUSIC_TAB.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn load_music_favorites() -> HashSet<String> {
     store::kv_get(KEY_MUSIC_FAVORITES)
         .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
@@ -160,9 +166,10 @@ impl DownloadsPage {
                 cx.notify();
             }
         });
+        let open_music = OPEN_MUSIC_TAB.swap(false, std::sync::atomic::Ordering::SeqCst);
         Self {
             scroll: ScrollHandle::new(),
-            filter: 0,
+            filter: if open_music { 4 } else { 0 },
             music_tracks: scan_local_audio_tracks(&dir),
             music_search,
             music_subfilter: 0,
@@ -170,6 +177,10 @@ impl DownloadsPage {
             playlists: load_music_playlists(),
             _music_sub: music_sub,
         }
+    }
+
+    pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.music_search.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn refresh_music(&mut self) {
@@ -182,6 +193,10 @@ impl DownloadsPage {
 
 impl Render for DownloadsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if OPEN_MUSIC_TAB.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.refresh_music();
+            self.filter = 4;
+        }
         let p = pal(cx);
         let narrow = content_width(cx) < px(760. * store::settings_snapshot().ui_scale.clamp(0.75, 1.5));
         let jobs = cx.default_global::<Downloads>().jobs.lock().clone();
@@ -350,8 +365,9 @@ impl Render for DownloadsPage {
                     })));
                 for (pi, pl) in self.playlists.iter().enumerate() {
                     let idx_chip = pi + 2;
+                    let existing_n = pl.tracks.iter().filter(|tp| tracks.iter().any(|t| &t.path == *tp)).count();
                     sub_row = sub_row.child(
-                        chip(SharedString::from(format!("mg-sub-pl-{pi}")), format!("{} ({})", pl.name, pl.tracks.len()), sub_idx == idx_chip, cx)
+                        chip(SharedString::from(format!("mg-sub-pl-{pi}")), format!("{} ({existing_n})", pl.name), sub_idx == idx_chip, cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.music_subfilter = idx_chip;
                                 cx.notify();
@@ -596,21 +612,25 @@ impl Render for DownloadsPage {
                                     .when(jobs.iter().any(|j| !matches!(j.status, JobStatus::Running | JobStatus::Queued)), |d| {
                                         d.child(pill("dl-clear", Some("list-x"), crate::i18n::t("dl.clear_list"), cx).on_click(|_, _, cx| crate::downloads::clear_history(cx)))
                                     })
-                                    .child(pill("dl-change", Some("folder-cog"), crate::i18n::t("dl.change_folder"), cx).on_click(|_, _, cx| {
+                                    .child(pill("dl-change", Some("folder-cog"), crate::i18n::t("dl.change_folder"), cx).on_click(cx.listener(|_, _, _, cx| {
                                         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save downloads here".into()) });
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Ok(Some(paths))) = rx.await {
-                                                if let Some(d) = paths.into_iter().next() {
-                                                    store::update_settings(|s| {
-                                                        s.download_dir = d.to_string_lossy().into_owned();
-                                                        s.download_dir_chosen = true;
-                                                    });
-                                                    let _ = cx.update(|cx| cx.refresh_windows());
-                                                }
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(paths))) = rx.await
+                                                && let Some(d) = paths.into_iter().next()
+                                            {
+                                                store::update_settings(|s| {
+                                                    s.download_dir = d.to_string_lossy().into_owned();
+                                                    s.download_dir_chosen = true;
+                                                });
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.refresh_music();
+                                                    cx.notify();
+                                                });
+                                                let _ = cx.update(|cx| cx.refresh_windows());
                                             }
                                         })
                                         .detach();
-                                    }))
+                                    })))
                                     .child(pill("dl-folder", Some("folder-open"), crate::i18n::t("dl.open_folder"), cx).on_click(move |_, _, _| {
                                         let _ = std::fs::create_dir_all(&dir2);
                                         let _ = open::that(&dir2);

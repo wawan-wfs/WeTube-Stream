@@ -129,7 +129,17 @@ impl WatchPage {
         }
         let playing = pl.read(cx).video.as_ref().map(|v| v.id.clone());
         if playing.as_deref() != Some(id.as_str()) {
-            let stub = VideoItem { id: id.clone(), thumbnail: innertube::default_thumb(&id), ..Default::default() };
+            let stub = if let Some(local_path) = id.strip_prefix("local:") {
+                let p = std::path::Path::new(local_path);
+                VideoItem {
+                    id: id.clone(),
+                    title: p.file_stem().and_then(|s| s.to_str()).unwrap_or("Offline media").to_string(),
+                    channel_name: p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("Local file").to_string(),
+                    ..Default::default()
+                }
+            } else {
+                VideoItem { id: id.clone(), thumbnail: innertube::default_thumb(&id), ..Default::default() }
+            };
             pl.update(cx, |p, cx| {
                 // keep queue if this video is in it
                 if let Some(pos) = p.queue.iter().position(|v| v.id == id) {
@@ -141,7 +151,11 @@ impl WatchPage {
                     p.queue.clear();
                     p.queue_pos = None;
                 }
-                p.play(stub, start, cx);
+                if let Some(local_path) = id.strip_prefix("local:") {
+                    p.play_local_file(stub, local_path.to_string(), cx);
+                } else {
+                    p.play(stub, start, cx);
+                }
             });
         } else if let Some(t) = start {
             pl.update(cx, |p, _| p.seek_to(t));
@@ -797,16 +811,13 @@ impl WatchPage {
                                     crate::ui::app::reveal_in_folder(&local_p, cx);
                                 }))
                                 .child(pill("lm-gallery", Some("music"), "Music Gallery", cx).on_click(|_, window, cx| {
+                                    crate::ui::pages::downloads::open_music_tab();
                                     navigate(Route::Downloads, window, cx);
                                 }))
                                 .child(
                                     pill("lm-notes", Some("bookmark"), notes_label, cx)
                                         .when(notes_open(), |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
-                                        .on_click(|_, _, cx| {
-                                            let next = !notes_open();
-                                            NOTES_OPEN.store(next, std::sync::atomic::Ordering::SeqCst);
-                                            cx.refresh_windows();
-                                        }),
+                                        .on_click(|_, _, cx| toggle_notes(cx)),
                                 ),
                         ),
                 )
@@ -1546,7 +1557,12 @@ impl WatchPage {
         let active_idx = self.transcript.as_ref().and_then(|t| t.ready()).and_then(|cues| {
             cues.iter().rposition(|c| c.start <= now + 0.1)
         });
-        self.transcript_shown = active_idx;
+        let p = pal(cx);
+        let track_name = self
+            .transcript_track
+            .and_then(|i| tracks.get(i))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Transcript".into());
         if self.transcript_ticker.is_none() {
             self.transcript_ticker = Some(cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -1555,7 +1571,7 @@ impl WatchPage {
                     let cur = this.transcript.as_ref().and_then(|tr| tr.ready()).and_then(|cues| {
                         cues.iter().rposition(|c| c.start <= t + 0.1)
                     });
-                    if cur != this.transcript_shown {
+                    if this.transcript_follow && cur != this.transcript_shown {
                         cx.notify();
                     }
                 });
@@ -1564,12 +1580,6 @@ impl WatchPage {
                 }
             }));
         }
-        let p = pal(cx);
-        let track_name = self
-            .transcript_track
-            .and_then(|i| tracks.get(i))
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| "Transcript".into());
         let body: AnyElement = match &self.transcript {
             None if tracks.is_empty() => div().p_4().text_sm().text_color(p.text2).child("No captions available for this video.").into_any_element(),
             None | Some(Load::Loading) => div().p_6().flex().justify_center().child(spinner(cx)).into_any_element(),
@@ -1629,6 +1639,7 @@ impl WatchPage {
                 } else if self.transcript_follow && prev_shown != active_idx {
                     if let Some(row_idx) = active_row {
                         self.transcript_scroll.scroll_to_item(row_idx);
+                        self.transcript_shown = active_idx;
                     }
                 }
                 nested_scroll("tr-wrap", list).into_any_element()
@@ -1675,6 +1686,9 @@ impl WatchPage {
                                         .when(self.transcript_follow, |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.transcript_follow = !this.transcript_follow;
+                                            if this.transcript_follow {
+                                                this.transcript_shown = None;
+                                            }
                                             cx.notify();
                                         })),
                                 )

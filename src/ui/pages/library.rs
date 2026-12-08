@@ -633,6 +633,7 @@ impl Render for LibraryPage {
                                         .child(icon_button(SharedString::from(format!("lnd-{nid}")), "trash-2", cx).size_7().on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             store::video_note_delete(nid);
+                                            crate::player::controller::player(cx).update(cx, |p, _| p.refresh_note_markers());
                                             cx.refresh_windows();
                                         })),
                                 )

@@ -42,6 +42,8 @@ impl ShortsPage {
         let sub = cx.subscribe(&player(cx), |this: &mut Self, _, ev: &crate::player::controller::PlayerEvent, cx| {
             if matches!(ev, crate::player::controller::PlayerEvent::Ended) && store::settings_snapshot().shorts_autoadvance {
                 this.advance(cx);
+            } else if matches!(ev, crate::player::controller::PlayerEvent::Loaded) {
+                cx.notify();
             }
         });
         cx.on_release(|_, cx| {

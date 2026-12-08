@@ -599,6 +599,8 @@ pub struct AppView {
     subs_expanded: bool,
     /// downloads dropdown under the topbar button
     dl_panel: bool,
+    qr_cache: Option<(String, Arc<RenderImage>)>,
+    dock_bar_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -788,6 +790,8 @@ impl AppView {
             subs_expanded: false,
             dl_panel: false,
             space_down: false,
+            qr_cache: None,
+            dock_bar_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             _subs: subs,
         }
     }
@@ -2196,6 +2200,9 @@ impl AppView {
         if let Ok(e) = p.clone().downcast::<subscriptions::ChannelsPage>() {
             return e.read(cx).input_focused(window, cx);
         }
+        if let Ok(e) = p.clone().downcast::<downloads::DownloadsPage>() {
+            return e.read(cx).input_focused(window, cx);
+        }
         false
     }
 
@@ -2341,7 +2348,9 @@ impl AppView {
             self.forward(window, cx);
             return;
         }
-        if (cmd && (k == "l" || k == "k")) || (k == "/" && !m.shift && !m.control && !m.platform) {
+        if (cmd && (k == "l" || k == "k"))
+            || (k == "/" && !m.shift && !m.control && !m.platform && !m.alt && !self.any_text_input_focused(window, cx))
+        {
             let fh = self.search.read(cx).focus_handle(cx);
             window.focus(&fh, cx);
             return;
@@ -2536,6 +2545,7 @@ impl AppView {
                         let t = pl.time.max(0.0);
                         let label = format!("Bookmark at {}", crate::api::json::format_duration(t as u64));
                         store::video_note_add(&v, t, &label);
+                        pl.refresh_note_markers();
                         pl.show_osd("bookmark-plus", format!("Bookmarked {}", crate::api::json::format_duration(t as u64)), cx);
                     }
                     true
@@ -2977,7 +2987,7 @@ impl AppView {
             .h_full()
             .px_2()
             .pt_2()
-            .pb_4()
+            .pb_24()
             .overflow_y_scroll()
             .child(entry("s-home", "house", crate::i18n::t("nav.home"), Route::Home, route == Route::Home, cx))
             .when(!s.hide_shorts, |d| d.child(entry("s-shorts", "zap", crate::i18n::t("nav.shorts"), Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
@@ -3117,15 +3127,25 @@ impl AppView {
         )
     }
 
+    fn is_audio_dock_player(pr: &Player) -> bool {
+        let Some(v) = &pr.video else {
+            return false;
+        };
+        pr.local_file
+            .as_deref()
+            .is_some_and(|p| downloads::is_audio_ext(std::path::Path::new(p)))
+            || (v.id.starts_with("local:") && pr.audio_only)
+    }
+
     fn render_mini_player(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let pl = player(cx);
-        let (video, paused, time, duration, repeat_mode) = {
+        let (video, is_audio_dock, paused, time, duration, repeat_mode) = {
             let pr = pl.read(cx);
             let Some(v) = pr.video.clone() else {
                 return None;
             };
-            (v, pr.paused, pr.time, pr.duration, pr.repeat_mode)
+            (v, Self::is_audio_dock_player(&pr), pr.paused, pr.time, pr.duration, pr.repeat_mode)
         };
         if matches!(self.route, Route::Watch { .. } | Route::Shorts(_)) {
             return None;
@@ -3134,16 +3154,19 @@ impl AppView {
             return None;
         }
         let id = video.id.clone();
-        if id.starts_with("local:") {
+        if is_audio_dock {
             let frac = if duration > 0.0 { (time / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
             let cur_s = crate::api::json::format_duration(time.max(0.0) as u64);
             let tot_s = crate::api::json::format_duration(duration.max(0.0) as u64);
             let rep_icon = if repeat_mode == crate::player::controller::RepeatMode::One { "repeat-1" } else { "repeat" };
             let rep_on = repeat_mode != crate::player::controller::RepeatMode::Off;
             let nav_id = id.clone();
+            let dock_b = self.dock_bar_bounds.clone();
+            let dock_b2 = self.dock_bar_bounds.clone();
             return Some(
                 div()
                     .id("music-dock")
+                    .occlude()
                     .absolute()
                     .left(px(16.))
                     .right(px(16.))
@@ -3159,10 +3182,25 @@ impl AppView {
                     .flex_col()
                     .child(
                         div()
+                            .id("md-seek")
+                            .relative()
                             .w_full()
-                            .h(px(3.))
+                            .h(px(6.))
                             .bg(p.chip)
-                            .child(div().h_full().w(relative(frac)).bg(p.accent)),
+                            .cursor_pointer()
+                            .child(div().h_full().w(relative(frac)).bg(p.accent))
+                            .child(canvas(move |b, _, _| dock_b.set(b), |_, _, _, _| {}).absolute().size_full())
+                            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let b = dock_b2.get();
+                                if b.size.width > px(0.) && duration > 0.0 {
+                                    let f = ((f32::from(ev.position.x - b.origin.x)) / f32::from(b.size.width)).clamp(0.0, 1.0) as f64;
+                                    player(cx).update(cx, |p, cx| {
+                                        p.seek_to(f * duration);
+                                        cx.notify();
+                                    });
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -3940,6 +3978,7 @@ impl AppView {
                             let t = p.time.max(0.0);
                             let label = format!("Bookmark at {}", crate::api::json::format_duration(t as u64));
                             store::video_note_add(&v, t, &label);
+                            p.refresh_note_markers();
                             p.show_osd("bookmark-plus", format!("Bookmarked {}", crate::api::json::format_duration(t as u64)), cx);
                         }
                     });
@@ -4226,6 +4265,8 @@ impl AppView {
             None,
             Arc::new(|_, _, cx| {
                 player(cx).update(cx, |p, _| p.save_progress(true));
+                crate::os_desktop::mark_quitting();
+                crate::remote::stop();
                 crate::os_desktop::shutdown();
                 cx.quit();
             }),
@@ -4405,36 +4446,34 @@ impl AppView {
         let (running, port, ips, pin) = crate::remote::status_summary();
         let active = s.remote_enabled && running;
         let uri = crate::remote::pairing_uri();
-        let qr = crate::qr::QrCode::encode(uri.as_bytes());
         let addr_str = if ips.is_empty() {
             format!("127.0.0.1:{port}")
         } else {
             ips.iter().map(|ip| format!("{ip}:{port}")).collect::<Vec<_>>().join("  •  ")
         };
 
-        let qr_widget: AnyElement = if let Some(code) = qr {
-            let cell = if code.size <= 33 { 5.0 } else { 4.0 };
-            let mut rows = div().flex().flex_col().bg(white());
-            for y in 0..code.size {
-                let mut row = div().flex();
-                for x in 0..code.size {
-                    let dark = code.is_dark(x, y);
-                    row = row.child(
-                        div()
-                            .w(px(cell))
-                            .h(px(cell))
-                            .bg(if dark { black() } else { white() }),
-                    );
-                }
-                rows = rows.child(row);
+        let cached_qr = if let Some((cached_uri, cached_img)) = &self.qr_cache
+            && cached_uri == &uri
+        {
+            Some(cached_img.clone())
+        } else if let Some(code) = crate::qr::QrCode::encode(uri.as_bytes()) {
+            let rgba = code.to_rgba_image(6, 4);
+            let next_img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)]));
+            if let Some((_, old_img)) = self.qr_cache.replace((uri.clone(), next_img.clone())) {
+                cx.drop_image(old_img, None);
             }
+            Some(next_img)
+        } else {
+            None
+        };
+
+        let qr_widget: AnyElement = if let Some(qr_img) = cached_qr {
             div()
-                .p_3()
-                .rounded_xl()
+                .p_1()
                 .bg(white())
                 .border_1()
                 .border_color(p.border)
-                .child(rows)
+                .child(img(ImageSource::Render(qr_img)).w(px(204.)).h(px(204.)))
                 .into_any_element()
         } else {
             div()
@@ -4485,6 +4524,7 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_5()
                     .child(qr_widget)
@@ -4565,8 +4605,8 @@ impl AppView {
     fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let d = self.dialog.as_ref()?;
-        let wide = matches!(d, Dialog::SignIn | Dialog::WebSignIn | Dialog::RemoteCast);
-        let extra_wide = matches!(d, Dialog::CommandPalette | Dialog::Shortcuts);
+        let wide = matches!(d, Dialog::SignIn | Dialog::WebSignIn);
+        let extra_wide = matches!(d, Dialog::CommandPalette | Dialog::Shortcuts | Dialog::RemoteCast);
         let hero = matches!(d, Dialog::Update);
         let body: AnyElement = match d {
             Dialog::SignIn => self.render_sign_in(cx),
@@ -4737,11 +4777,15 @@ impl AppView {
         let reduced_motion = store::settings_snapshot().reduced_motion;
         let max_width = (cx.global::<UiState>().viewport.width - px(32.)).max(px(240.)).min(px(560.));
         let toasts = cx.default_global::<Toasts>().items.clone();
+        let dock_visible = !matches!(self.route, Route::Watch { .. } | Route::Shorts(_))
+            && crate::ui::pip::handle(cx).is_none()
+            && Self::is_audio_dock_player(&player(cx).read(cx));
         deferred(
             div()
                 .absolute()
                 .left_4()
-                .bottom_4()
+                .when(dock_visible, |d| d.bottom(px(88.)))
+                .when(!dock_visible, |d| d.bottom_4())
                 .flex()
                 .flex_col()
                 .gap_2()

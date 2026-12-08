@@ -753,7 +753,7 @@ mod win {
 #[cfg(target_os = "linux")]
 mod win {
     use super::DesktopEvent;
-    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use futures::channel::mpsc::UnboundedReceiver;
     use gpui_kit::Window;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -761,49 +761,7 @@ mod win {
     static MEDIA_KEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 
     pub fn start() -> Option<UnboundedReceiver<DesktopEvent>> {
-        let (tx, rx) = unbounded();
-        // Lightweight MPRIS2/playerctl bridge for Linux desktop media keys (no external crates).
-        std::thread::Builder::new()
-            .name("wetube-linux-media".into())
-            .spawn(move || {
-                let mut child = std::process::Command::new("dbus-monitor")
-                    .args([
-                        "--session",
-                        "type='signal',interface='org.mpris.MediaPlayer2.Player'",
-                    ])
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-                let Ok(ref mut proc) = child else { return };
-                let Some(stdout) = proc.stdout.take() else { return };
-                use std::io::BufRead;
-                let reader = std::io::BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if QUITTING.load(Ordering::Relaxed) {
-                        let _ = proc.kill();
-                        break;
-                    }
-                    if !MEDIA_KEYS_ENABLED.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let ev = if line.contains("member=PlayPause") {
-                        Some(DesktopEvent::PlayPause)
-                    } else if line.contains("member=Next") {
-                        Some(DesktopEvent::Next)
-                    } else if line.contains("member=Previous") {
-                        Some(DesktopEvent::Prev)
-                    } else if line.contains("member=Stop") {
-                        Some(DesktopEvent::Stop)
-                    } else {
-                        None
-                    };
-                    if let Some(ev) = ev {
-                        let _ = tx.unbounded_send(ev);
-                    }
-                }
-            })
-            .ok();
-        Some(rx)
+        None
     }
 
     pub fn set_main_window(_window: &Window) {}
@@ -821,6 +779,7 @@ mod win {
         QUITTING.store(true, Ordering::SeqCst);
     }
     pub fn is_quitting() -> bool {
+        let _ = MEDIA_KEYS_ENABLED.load(Ordering::Relaxed);
         QUITTING.load(Ordering::Relaxed)
     }
     pub fn shutdown() {

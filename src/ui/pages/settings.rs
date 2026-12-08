@@ -93,6 +93,14 @@ impl SettingsPage {
             subs.push(cx.subscribe_in(&st, window, move |this: &mut Self, st, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let v = st.read(cx).value().trim().to_string();
+                    if key == "remote_port"
+                        && v.parse::<u16>().ok().filter(|&p| p >= 1024).is_none()
+                    {
+                        toast(cx, "Port must be 1024–65535");
+                        let prev = store::settings_snapshot().remote_port.to_string();
+                        st.update(cx, |i, cx| i.set_value(prev, window, cx));
+                        return;
+                    }
                     let sb_changed = key == "sb_user_id" && v != store::settings_snapshot().sb_user_id;
                     let ytdlp_changed = key == "ytdlp" && v != store::settings_snapshot().ytdlp_path;
                     let changed = v != current_input_value_for(key, &store::settings_snapshot());
@@ -230,7 +238,7 @@ fn after_change(id: &str, window: &mut Window, cx: &mut App) {
     let s = store::settings_snapshot();
     crate::os_desktop::sync_settings(s.minimize_to_tray, s.global_media_keys, s.accent);
     crate::player::controller::apply_settings(cx);
-    if matches!(id, "remote-enabled" | "remote_port" | "remote-pin-req" | "remote_device_name") {
+    if matches!(id, "remote-enabled" | "remote_port") {
         crate::remote::reload();
     }
     crate::ui::app::refresh_all_pages(cx);
@@ -1124,7 +1132,7 @@ impl SettingsPage {
         let s = store::settings_snapshot();
         let (running, port, ips, pin) = crate::remote::status_summary();
         let addr_label = if !running {
-            "Server inactive (restart required if port changed)".to_string()
+            "Server paused (enable above to accept connections)".to_string()
         } else if ips.is_empty() {
             format!(
                 "Listening on 0.0.0.0:{port} • UDP discovery :{}",
@@ -1790,8 +1798,23 @@ impl Render for SettingsPage {
                             .child(section_title(title, cx).text_2xl())
                             .when(can_reset, |d| {
                                 let sec = self.section;
+                                let weak = cx.entity().downgrade();
                                 d.child(pill("sec-reset", Some("rotate-ccw"), "Reset section", cx).on_click(cx.listener(move |this, _, window, cx| {
-                                    this.reset_section(sec, window, cx);
+                                    if sec == Section::Content {
+                                        let weak = weak.clone();
+                                        crate::ui::app::confirm(
+                                            "Reset Content & Blocklists?",
+                                            "This clears blocked keywords, blocked channels, and feed filters.",
+                                            "Reset",
+                                            window,
+                                            cx,
+                                            move |window, cx| {
+                                                let _ = weak.update(cx, |this, cx| this.reset_section(Section::Content, window, cx));
+                                            },
+                                        );
+                                    } else {
+                                        this.reset_section(sec, window, cx);
+                                    }
                                 })))
                             }),
                     )
@@ -1824,6 +1847,8 @@ impl SettingsPage {
                 s.always_scrollbars = def.always_scrollbars;
                 s.show_continue_watching = def.show_continue_watching;
                 s.restore_tabs = def.restore_tabs;
+                s.break_reminder_mins = def.break_reminder_mins;
+                s.hover_preview = def.hover_preview;
             }
             Section::Player => {
                 s.default_quality = def.default_quality;
@@ -1835,6 +1860,7 @@ impl SettingsPage {
                 s.volume = def.volume;
                 s.hwdec = def.hwdec;
                 s.audio_only = def.audio_only;
+                s.external_player = def.external_player;
                 s.captions_enabled = def.captions_enabled;
                 s.captions_lang = def.captions_lang;
                 s.loop_video = def.loop_video;
@@ -1878,7 +1904,6 @@ impl SettingsPage {
                 s.exit_fullscreen_at_end = def.exit_fullscreen_at_end;
                 s.controls_shade = def.controls_shade;
                 s.double_click_fullscreen = def.double_click_fullscreen;
-                s.hover_preview = def.hover_preview;
             }
             Section::SponsorBlock => {
                 s.sponsorblock = def.sponsorblock;
@@ -1913,10 +1938,6 @@ impl SettingsPage {
             Section::Privacy => {
                 s.history_enabled = def.history_enabled;
                 s.search_history_enabled = def.search_history_enabled;
-                s.check_updates = def.check_updates;
-                s.break_reminder_mins = def.break_reminder_mins;
-                s.auto_backup_days = def.auto_backup_days;
-                s.obs_now_playing = def.obs_now_playing;
             }
             Section::Network => {
                 s.stream_backend = def.stream_backend;
@@ -1933,7 +1954,6 @@ impl SettingsPage {
                 s.download_dir = def.download_dir;
                 s.download_dir_chosen = def.download_dir_chosen;
                 s.download_format = def.download_format;
-                s.external_player = def.external_player;
                 s.download_embed_meta = def.download_embed_meta;
                 s.download_sb_remove = def.download_sb_remove;
                 s.download_rate_limit = def.download_rate_limit;
@@ -1944,6 +1964,13 @@ impl SettingsPage {
         for (k, st) in &self.inputs {
             let val = current_input_value_for(k, &snap);
             st.update(cx, |i, cx| i.set_value(val, window, cx));
+        }
+        if sec == Section::General {
+            crate::ui::app_icon::apply(cx);
+        } else if sec == Section::Network {
+            crate::api::streams::reset_ytdlp_cache();
+            crate::api::streams::clear_cache();
+            self.check_tools(cx);
         }
         after_change(if sec == Section::Network { "remote-enabled" } else { "reset" }, window, cx);
         toast(cx, "Section reset to defaults");

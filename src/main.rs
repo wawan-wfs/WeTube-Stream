@@ -418,6 +418,7 @@ fn main() {
                 if cx.windows().iter().all(|w| Some(*w) == pip) {
                     os_desktop::mark_quitting();
                     player::controller::player(cx).update(cx, |p, _| p.save_progress(true));
+                    remote::stop();
                     os_desktop::shutdown();
                     cx.quit();
                 }
