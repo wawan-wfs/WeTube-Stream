@@ -5,11 +5,13 @@ use crate::api::types::*;
 use crate::player::controller::player;
 use crate::store;
 use crate::ui::app::{Route, UiState, navigate};
-use crate::ui::*;
 use crate::ui::pages::watch::{reply_parents, thread_branch};
 use crate::ui::widgets::{Load, comment_body};
+use crate::ui::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+
+pub(super) type CommentReplyPage = (Vec<Comment>, Option<String>);
 
 pub struct ShortsPage {
     list: Vec<VideoItem>,
@@ -31,7 +33,7 @@ pub struct ShortsPage {
     comments_for: String,
     comments_more: bool,
     /// opened reply threads, by comment id
-    replies: HashMap<String, Load<(Vec<Comment>, Option<String>)>>,
+    replies: HashMap<String, Load<CommentReplyPage>>,
     /// where the comments panel was drawn: the wheel scrolls comments there, not Shorts
     comments_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     _sub: Subscription,
@@ -39,13 +41,18 @@ pub struct ShortsPage {
 
 impl ShortsPage {
     pub fn new(start: Option<String>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sub = cx.subscribe(&player(cx), |this: &mut Self, _, ev: &crate::player::controller::PlayerEvent, cx| {
-            if matches!(ev, crate::player::controller::PlayerEvent::Ended) && store::settings_snapshot().shorts_autoadvance {
-                this.advance(cx);
-            } else if matches!(ev, crate::player::controller::PlayerEvent::Loaded) {
-                cx.notify();
-            }
-        });
+        let sub = cx.subscribe(
+            &player(cx),
+            |this: &mut Self, _, ev: &crate::player::controller::PlayerEvent, cx| {
+                if matches!(ev, crate::player::controller::PlayerEvent::Ended)
+                    && store::settings_snapshot().shorts_autoadvance
+                {
+                    this.advance(cx);
+                } else if matches!(ev, crate::player::controller::PlayerEvent::Loaded) {
+                    cx.notify();
+                }
+            },
+        );
         cx.on_release(|_, cx| {
             let l = store::settings_snapshot().loop_video;
             player(cx).update(cx, |p, _| p.set_loop(l));
@@ -72,7 +79,12 @@ impl ShortsPage {
             _sub: sub,
         };
         if let Some(id) = &start {
-            s.list.push(VideoItem { id: id.clone(), is_short: true, thumbnail: innertube::default_thumb(id), ..Default::default() });
+            s.list.push(VideoItem {
+                id: id.clone(),
+                is_short: true,
+                thumbnail: innertube::default_thumb(id),
+                ..Default::default()
+            });
             s.play_current(cx);
         }
         let start2 = start.clone();
@@ -80,18 +92,30 @@ impl ShortsPage {
             let res = blocking(move || {
                 // YouTube's own Shorts sequence: the account's recommendations with the
                 // browser sign-in, otherwise one that follows on from the last Short watched
-                let seed = crate::store::history_list("", 60).into_iter().find(|h| h.video.is_short).map(|h| h.video.id);
-                let seeded = seed.as_deref().and_then(|s| innertube::shorts_feed(None, Some(s)).ok());
-                let feed = seeded.filter(|(i, _)| !i.is_empty()).or_else(|| innertube::shorts_feed(None, None).ok());
-                if let Some((items, cont)) = feed {
-                    if !items.is_empty() {
-                        return (items, cont, true);
-                    }
+                let seed = crate::store::history_list("", 60)
+                    .into_iter()
+                    .find(|h| h.video.is_short)
+                    .map(|h| h.video.id);
+                let seeded = seed
+                    .as_deref()
+                    .and_then(|s| innertube::shorts_feed(None, Some(s)).ok());
+                let feed = seeded
+                    .filter(|(i, _)| !i.is_empty())
+                    .or_else(|| innertube::shorts_feed(None, None).ok());
+                if let Some((items, cont)) = feed
+                    && !items.is_empty()
+                {
+                    return (items, cont, true);
                 }
                 // fallback: subscription shorts, then a shorts search
                 let (feed, _) = crate::feed::cached_feed(None);
-                let mut out: Vec<VideoItem> = feed.into_iter().filter(|v| v.is_short).take(30).collect();
-                let f = SearchFilter { duration: 1, kind: 1, ..Default::default() };
+                let mut out: Vec<VideoItem> =
+                    feed.into_iter().filter(|v| v.is_short).take(30).collect();
+                let f = SearchFilter {
+                    duration: 1,
+                    kind: 1,
+                    ..Default::default()
+                };
                 let mut cont = None;
                 if let Ok(p) = innertube::search("#shorts", &f) {
                     cont = p.continuation;
@@ -109,9 +133,17 @@ impl ShortsPage {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 let s = store::settings_snapshot();
-                let mut seen: std::collections::HashSet<String> = this.list.iter().map(|v| v.id.clone()).collect();
+                let mut seen: std::collections::HashSet<String> =
+                    this.list.iter().map(|v| v.id.clone()).collect();
                 for v in res.0 {
-                    if !store::is_filtered(&VideoItem { is_short: false, ..v.clone() }, &s) && seen.insert(v.id.clone()) {
+                    if !store::is_filtered(
+                        &VideoItem {
+                            is_short: false,
+                            ..v.clone()
+                        },
+                        &s,
+                    ) && seen.insert(v.id.clone())
+                    {
                         this.list.push(v);
                     }
                 }
@@ -128,7 +160,9 @@ impl ShortsPage {
     }
 
     fn play_current(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.list.get(self.idx).cloned() else { return };
+        let Some(v) = self.list.get(self.idx).cloned() else {
+            return;
+        };
         let pl = player(cx);
         pl.update(cx, |p, cx| {
             p.queue.clear();
@@ -157,45 +191,45 @@ impl ShortsPage {
             .detach();
         }
         // prefetch more when near the end
-        if self.idx + 3 >= self.list.len() {
-            if let Some(tok) = self.continuation.take() {
-                let reel = self.reel_feed;
-                cx.spawn(async move |this, cx| {
-                    let res = blocking(move || {
-                        if reel {
-                            innertube::shorts_feed(Some(&tok), None)
-                        } else {
-                            innertube::search_continue(&tok).map(|p| {
-                                let items = p
-                                    .items
-                                    .into_iter()
-                                    .filter_map(|i| match i {
-                                        Item::Video(mut v) => {
-                                            v.is_short = true;
-                                            Some(v)
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect();
-                                (items, p.continuation)
-                            })
-                        }
-                    })
-                    .await;
-                    if let Ok((items, cont)) = res {
-                        let _ = this.update(cx, |t, cx| {
-                            t.continuation = cont;
-                            for v in items {
-                                if !t.list.iter().any(|x| x.id == v.id) {
-                                    t.list.push(v);
-                                }
-                            }
-                            cx.notify();
-                        });
+        if self.idx + 3 >= self.list.len()
+            && let Some(tok) = self.continuation.take()
+        {
+            let reel = self.reel_feed;
+            cx.spawn(async move |this, cx| {
+                let res = blocking(move || {
+                    if reel {
+                        innertube::shorts_feed(Some(&tok), None)
+                    } else {
+                        innertube::search_continue(&tok).map(|p| {
+                            let items = p
+                                .items
+                                .into_iter()
+                                .filter_map(|i| match i {
+                                    Item::Video(mut v) => {
+                                        v.is_short = true;
+                                        Some(v)
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            (items, p.continuation)
+                        })
                     }
                 })
-                .detach();
-            }
+                .await;
+                if let Ok((items, cont)) = res {
+                    let _ = this.update(cx, |t, cx| {
+                        t.continuation = cont;
+                        for v in items {
+                            if !t.list.iter().any(|x| x.id == v.id) {
+                                t.list.push(v);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -204,7 +238,13 @@ impl ShortsPage {
         if self.meta.contains_key(&id) {
             return;
         }
-        self.meta.insert(id.clone(), WatchInfo { id: id.clone(), ..Default::default() });
+        self.meta.insert(
+            id.clone(),
+            WatchInfo {
+                id: id.clone(),
+                ..Default::default()
+            },
+        );
         cx.spawn(async move |this, cx| {
             let id2 = id.clone();
             let res = blocking(move || innertube::watch_next(&id2, None)).await;
@@ -244,7 +284,9 @@ impl ShortsPage {
 
     /// Loads comments for the current Short into the side panel.
     fn open_comments(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.list.get(self.idx) else { return };
+        let Some(v) = self.list.get(self.idx) else {
+            return;
+        };
         let id = v.id.clone();
         self.show_comments = true;
         if self.comments_for == id && self.comments.is_some() {
@@ -256,8 +298,16 @@ impl ShortsPage {
         let token = self.meta.get(&id).and_then(|w| w.comments_token.clone());
         let Some(token) = token else {
             // still waiting for the watch info, or comments are off
-            let pending = self.meta.get(&id).map(|w| w.title.is_empty()).unwrap_or(true);
-            self.comments = if pending { None } else { Some(Load::Error("Comments are turned off.".into())) };
+            let pending = self
+                .meta
+                .get(&id)
+                .map(|w| w.title.is_empty())
+                .unwrap_or(true);
+            self.comments = if pending {
+                None
+            } else {
+                Some(Load::Error("Comments are turned off.".into()))
+            };
             cx.notify();
             return;
         };
@@ -266,7 +316,11 @@ impl ShortsPage {
             let res = blocking(move || innertube::comments(&token)).await;
             let _ = this.update(cx, |t, cx| {
                 if t.comments_for == id {
-                    let sort = t.meta.get(&id).map(|w| w.comments_sort.clone()).unwrap_or_default();
+                    let sort = t
+                        .meta
+                        .get(&id)
+                        .map(|w| w.comments_sort.clone())
+                        .unwrap_or_default();
                     t.comments = Some(match res {
                         Ok(mut p) => {
                             if p.sort_top_token.is_none() && p.sort_new_token.is_none() {
@@ -303,7 +357,11 @@ impl ShortsPage {
                 match (res, append) {
                     (Ok(mut p), false) => {
                         if p.sort_top_token.is_none() && p.sort_new_token.is_none() {
-                            (p.sort_top_token, p.sort_new_token) = t.meta.get(&id).map(|w| w.comments_sort.clone()).unwrap_or_default();
+                            (p.sort_top_token, p.sort_new_token) = t
+                                .meta
+                                .get(&id)
+                                .map(|w| w.comments_sort.clone())
+                                .unwrap_or_default();
                         }
                         t.comments = Some(Load::Ready(p))
                     }
@@ -345,7 +403,8 @@ impl ShortsPage {
                             list.extend(p.comments);
                             *cont = p.continuation;
                         } else {
-                            t.replies.insert(comment_id, Load::Ready((p.comments, p.continuation)));
+                            t.replies
+                                .insert(comment_id, Load::Ready((p.comments, p.continuation)));
                         }
                     }
                     Err(e) => {
@@ -360,52 +419,94 @@ impl ShortsPage {
     }
 
     /// A reply and, hanging under it, the replies that answer it.
-    fn reply_subtree(&mut self, list: &[Comment], parents: &[Option<usize>], i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn reply_subtree(
+        &mut self,
+        list: &[Comment],
+        parents: &[Option<usize>],
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
-        let kids: Vec<usize> = (i + 1..list.len()).filter(|&j| parents[j] == Some(i)).collect();
+        let kids: Vec<usize> = (i + 1..list.len())
+            .filter(|&j| parents[j] == Some(i))
+            .collect();
         let me = self.comment_row(&list[i], true, !kids.is_empty(), cx);
         if kids.is_empty() {
             return me;
         }
         let mut col = div().flex().flex_col().child(me);
         for (k, &j) in kids.iter().enumerate() {
-            col = col.child(thread_branch(self.reply_subtree(list, parents, j, cx), k + 1 == kids.len(), 24., p.border));
+            col = col.child(thread_branch(
+                self.reply_subtree(list, parents, j, cx),
+                k + 1 == kids.len(),
+                24.,
+                p.border,
+            ));
         }
         col.into_any_element()
     }
 
     /// One comment; an opened one has its replies hanging under it on a thread line.
-    fn comment_row(&mut self, c: &Comment, is_reply: bool, thread: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_row(
+        &mut self,
+        c: &Comment,
+        is_reply: bool,
+        thread: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
         let cid = c.id.clone();
         let open = self.replies.contains_key(&c.id);
         let size = if is_reply { 24. } else { 32. };
         let a = avatar(c.author_avatar.as_deref(), px(size), &c.author, cx).into_any_element();
         let a = if thread || (!is_reply && open) {
-            div().flex().flex_col().items_center().flex_none().child(a).child(div().flex_1().w(px(2.)).mt_1().bg(p.border)).into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .flex_none()
+                .child(a)
+                .child(div().flex_1().w(px(2.)).mt_1().bg(p.border))
+                .into_any_element()
         } else {
             a
         };
-        let toggle = c.replies_token.clone().filter(|_| !is_reply && !c.reply_count.is_empty() && c.reply_count != "0").map(|tok| {
-            let cid2 = cid.clone();
-            div()
-                .id(SharedString::from(format!("scr-btn-{}", c.id)))
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_color(p.link)
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .child(icon(if open { "chevron-up" } else { "chevron-down" }).size_4().text_color(p.link))
-                .child(format!("{} {}", c.reply_count, if c.reply_count == "1" { "reply" } else { "replies" }))
-                .on_click(cx.listener(move |t, _, _, cx| {
-                    if t.replies.remove(&cid2).is_some() {
-                        cx.notify();
-                    } else {
-                        t.load_replies(cid2.clone(), tok.clone(), cx);
-                    }
-                }))
-        });
+        let toggle = c
+            .replies_token
+            .clone()
+            .filter(|_| !is_reply && !c.reply_count.is_empty() && c.reply_count != "0")
+            .map(|tok| {
+                let cid2 = cid.clone();
+                div()
+                    .id(SharedString::from(format!("scr-btn-{}", c.id)))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(p.link)
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .child(
+                        icon(if open { "chevron-up" } else { "chevron-down" })
+                            .size_4()
+                            .text_color(p.link),
+                    )
+                    .child(format!(
+                        "{} {}",
+                        c.reply_count,
+                        if c.reply_count == "1" {
+                            "reply"
+                        } else {
+                            "replies"
+                        }
+                    ))
+                    .on_click(cx.listener(move |t, _, _, cx| {
+                        if t.replies.remove(&cid2).is_some() {
+                            cx.notify();
+                        } else {
+                            t.load_replies(cid2.clone(), tok.clone(), cx);
+                        }
+                    }))
+            });
         let el = div()
             .flex()
             .gap_3()
@@ -423,10 +524,19 @@ impl ShortsPage {
                             .items_center()
                             .gap_2()
                             .text_xs()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(c.author.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(c.author.clone()),
+                            )
                             .child(div().text_color(p.text2).child(c.published.clone())),
                     )
-                    .child(div().text_sm().text_color(p.text).child(comment_body(format!("sct-{}", c.id), c, cx)))
+                    .child(div().text_sm().text_color(p.text).child(comment_body(
+                        format!("sct-{}", c.id),
+                        c,
+                        cx,
+                    )))
                     .child(
                         div()
                             .flex()
@@ -434,29 +544,63 @@ impl ShortsPage {
                             .gap_3()
                             .text_xs()
                             .text_color(p.text2)
-                            .child(div().flex().items_center().gap_1().child(icon("thumbs-up").size_4().text_color(p.text2)).child(c.likes.clone()))
-                            .when(c.hearted, |d| d.child(icon("heart").size_4().text_color(rgb(0xff0033))))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon("thumbs-up").size_4().text_color(p.text2))
+                                    .child(c.likes.clone()),
+                            )
+                            .when(c.hearted, |d| {
+                                d.child(icon("heart").size_4().text_color(rgb(0xff0033)))
+                            })
                             .children(toggle),
                     ),
             )
             .into_any_element();
-        let Some(r) = self.replies.get(&c.id) else { return el };
-        let r: Option<Result<(Vec<Comment>, Option<String>), String>> = match r {
+        let Some(r) = self.replies.get(&c.id) else {
+            return el;
+        };
+        let r: Option<Result<CommentReplyPage, String>> = match r {
             Load::Loading => None,
             Load::Error(e) => Some(Err(e.clone())),
             Load::Ready((l, c)) => Some(Ok((l.clone(), c.clone()))),
         };
         let mut col = div().flex().flex_col();
         match r {
-            None => col = col.child(thread_branch(spinner(cx).into_any_element(), true, size, p.border)),
-            Some(Err(e)) => col = col.child(thread_branch(div().text_xs().text_color(p.text2).child(e).into_any_element(), true, size, p.border)),
+            None => {
+                col = col.child(thread_branch(
+                    spinner(cx).into_any_element(),
+                    true,
+                    size,
+                    p.border,
+                ))
+            }
+            Some(Err(e)) => {
+                col = col.child(thread_branch(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .child(e)
+                        .into_any_element(),
+                    true,
+                    size,
+                    p.border,
+                ))
+            }
             Some(Ok((list, cont))) => {
                 // replies to replies nest under the reply they answer
                 let parents = reply_parents(&list);
                 let roots: Vec<usize> = (0..list.len()).filter(|&i| parents[i].is_none()).collect();
                 for (k, &i) in roots.iter().enumerate() {
                     let last = k + 1 == roots.len() && cont.is_none();
-                    col = col.child(thread_branch(self.reply_subtree(&list, &parents, i, cx), last, size, p.border));
+                    col = col.child(thread_branch(
+                        self.reply_subtree(&list, &parents, i, cx),
+                        last,
+                        size,
+                        p.border,
+                    ));
                 }
                 if let Some(tok) = cont {
                     col = col.child(thread_branch(
@@ -467,7 +611,9 @@ impl ShortsPage {
                             .text_color(p.link)
                             .cursor_pointer()
                             .child("Show more replies")
-                            .on_click(cx.listener(move |t, _, _, cx| t.load_replies(cid.clone(), tok.clone(), cx)))
+                            .on_click(cx.listener(move |t, _, _, cx| {
+                                t.load_replies(cid.clone(), tok.clone(), cx)
+                            }))
                             .into_any_element(),
                         true,
                         size,
@@ -476,7 +622,12 @@ impl ShortsPage {
                 }
             }
         }
-        div().flex().flex_col().child(el).child(col).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .child(el)
+            .child(col)
+            .into_any_element()
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
@@ -487,28 +638,38 @@ impl ShortsPage {
         }
     }
 
-    fn render_comments(&mut self, panel_w: Pixels, h: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comments(
+        &mut self,
+        panel_w: Pixels,
+        h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
         let ready = self.comments.as_ref().and_then(|c| c.ready());
         let count = ready.and_then(|c| c.count_text.clone());
         let top_tok = ready.and_then(|c| c.sort_top_token.clone());
         let new_tok = ready.and_then(|c| c.sort_new_token.clone());
-        let sort_chip = |id: &'static str, label: &'static str, tok: Option<String>, cx: &mut Context<Self>| {
-            let p = pal(cx);
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .bg(p.chip)
-                .text_color(p.text)
-                .cursor_pointer()
-                .hover(move |s| s.bg(p.hover))
-                .child(label)
-                .when_some(tok, |d, tok| d.on_click(cx.listener(move |t, _, _, cx| t.load_comment_page(tok.clone(), false, cx))))
-        };
+        let sort_chip =
+            |id: &'static str, label: &'static str, tok: Option<String>, cx: &mut Context<Self>| {
+                let p = pal(cx);
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(p.chip)
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.hover))
+                    .child(label)
+                    .when_some(tok, |d, tok| {
+                        d.on_click(cx.listener(move |t, _, _, cx| {
+                            t.load_comment_page(tok.clone(), false, cx)
+                        }))
+                    })
+            };
         let header = div()
             .flex()
             .flex_col()
@@ -527,25 +688,59 @@ impl ShortsPage {
                             .flex()
                             .items_baseline()
                             .gap_2()
-                            .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child("Comments"))
-                            .when_some(count, |d, c| d.child(div().text_sm().text_color(p.text2).child(c))),
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child("Comments"),
+                            )
+                            .when_some(count, |d, c| {
+                                d.child(div().text_sm().text_color(p.text2).child(c))
+                            }),
                     )
-                    .child(icon_button("sh-cm-close", "x", cx).on_click(cx.listener(|t, _, _, cx| {
-                        t.show_comments = false;
-                        cx.notify();
-                    }))),
+                    .child(icon_button("sh-cm-close", "x", cx).on_click(cx.listener(
+                        |t, _, _, cx| {
+                            t.show_comments = false;
+                            cx.notify();
+                        },
+                    ))),
             )
             .when(top_tok.is_some() || new_tok.is_some(), |d| {
-                d.child(div().flex().gap_2().child(sort_chip("sh-cm-top", "Top", top_tok, cx)).child(sort_chip("sh-cm-new", "Newest", new_tok, cx)))
+                d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(sort_chip("sh-cm-top", "Top", top_tok, cx))
+                        .child(sort_chip("sh-cm-new", "Newest", new_tok, cx)),
+                )
             });
-        let mut body = div().id("sh-cm-list").flex_1().min_h_0().overflow_y_scroll().px_4().py_3().flex().flex_col().gap_4();
+        let mut body = div()
+            .id("sh-cm-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_4();
         match &self.comments {
-            None | Some(Load::Loading) => body = body.child(div().py_8().flex().justify_center().child(spinner(cx))),
-            Some(Load::Error(e)) => body = body.child(div().text_sm().text_color(p.text2).child(e.clone())),
+            None | Some(Load::Loading) => {
+                body = body.child(div().py_8().flex().justify_center().child(spinner(cx)))
+            }
+            Some(Load::Error(e)) => {
+                body = body.child(div().text_sm().text_color(p.text2).child(e.clone()))
+            }
             Some(Load::Ready(page)) => {
                 let (list, more) = (page.comments.clone(), page.continuation.clone());
                 if list.is_empty() {
-                    body = body.child(div().text_sm().text_color(p.text2).child("No comments yet."));
+                    body = body.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text2)
+                            .child("No comments yet."),
+                    );
                 }
                 for c in &list {
                     body = body.child(self.comment_row(c, false, false, cx));
@@ -559,8 +754,14 @@ impl ShortsPage {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.link)
                             .cursor_pointer()
-                            .child(if self.comments_more { "Loading…" } else { "Show more comments" })
-                            .on_click(cx.listener(move |t, _, _, cx| t.load_comment_page(tok.clone(), true, cx))),
+                            .child(if self.comments_more {
+                                "Loading…"
+                            } else {
+                                "Show more comments"
+                            })
+                            .on_click(cx.listener(move |t, _, _, cx| {
+                                t.load_comment_page(tok.clone(), true, cx)
+                            })),
                     );
                 }
             }
@@ -599,11 +800,19 @@ impl Render for ShortsPage {
         let p = pal(cx);
         let ui = *cx.global::<UiState>();
         if self.list.is_empty() {
-            return div().size_full().child(if self.loading { spinner(cx).into_any_element() } else { empty_state("zap", "No Shorts found", "", cx).into_any_element() }).into_any_element();
+            return div()
+                .size_full()
+                .child(if self.loading {
+                    spinner(cx).into_any_element()
+                } else {
+                    empty_state("zap", "No Shorts found", "", cx).into_any_element()
+                })
+                .into_any_element();
         }
         let v = self.list[self.idx].clone();
         let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
-        let h = (ui.viewport.height - px(128.)).max(px(200.))
+        let h = (ui.viewport.height - px(128.))
+            .max(px(200.))
             .min((ui.content_width - px(192. * scale)).max(px(120.)) * (16. / 9.));
         let w = h * (9. / 16.);
         let inline_comments = ui.content_width >= w + px(592. * scale);
@@ -622,10 +831,30 @@ impl Render for ShortsPage {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
-                .child(div().flex().items_center().justify_center().size_12().rounded_full().bg(p.chip).hover(move |s| s.bg(p.hover)).child(icon(ic).size_6().text_color(p.text)))
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size_12()
+                        .rounded_full()
+                        .bg(p.chip)
+                        .hover(move |s| s.bg(p.hover))
+                        .child(icon(ic).size_6().text_color(p.text)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child(label),
+                )
         };
-        let comments_panel = if self.show_comments { self.render_comments(panel_w, h, cx) } else { div().into_any_element() };
+        let comments_panel = if self.show_comments {
+            self.render_comments(panel_w, h, cx)
+        } else {
+            div().into_any_element()
+        };
         let can_up = self.idx > 0;
         let can_down = self.idx + 1 < self.list.len();
         div()
@@ -640,7 +869,12 @@ impl Render for ShortsPage {
                 // A touchpad swipe is a stream of small deltas and a wheel notch one big one.
                 // Sum them, move one Short past a threshold, and ignore the rest of that
                 // gesture (it ends after a short pause).
-                if this.show_comments && this.comments_bounds.get().contains(&window.mouse_position()) {
+                if this.show_comments
+                    && this
+                        .comments_bounds
+                        .get()
+                        .contains(&window.mouse_position())
+                {
                     return;
                 }
                 let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
@@ -696,10 +930,27 @@ impl Render for ShortsPage {
                                                 navigate(Route::Channel(c), window, cx);
                                             }
                                         })
-                                        .child(avatar(v.channel_avatar.as_deref(), px(32.), &v.channel_name, cx))
-                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(white()).child(v.channel_name.clone())),
+                                        .child(avatar(
+                                            v.channel_avatar.as_deref(),
+                                            px(32.),
+                                            &v.channel_name,
+                                            cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(white())
+                                                .child(v.channel_name.clone()),
+                                        ),
                                 )
-                                .child(div().text_sm().text_color(white()).line_clamp(2).child(v.title.clone())),
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(white())
+                                        .line_clamp(2)
+                                        .child(v.title.clone()),
+                                ),
                         )
                         .with_priority(1),
                     ),
@@ -717,7 +968,10 @@ impl Render for ShortsPage {
                     .child({
                         let vid = v.id.clone();
                         let rated = store::rating(&vid);
-                        let lbl = votes.as_ref().map(|vo| compact_number(vo.likes + if rated == 1 { 1 } else { 0 })).unwrap_or_else(|| "Like".into());
+                        let lbl = votes
+                            .as_ref()
+                            .map(|vo| compact_number(vo.likes + if rated == 1 { 1 } else { 0 }))
+                            .unwrap_or_else(|| "Like".into());
                         action("sh-like", "thumbs-up", lbl, cx)
                             .when(rated == 1, |d| d.text_color(p.accent))
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -725,8 +979,14 @@ impl Render for ShortsPage {
                                 store::set_rating(&vid, next);
                                 if crate::api::auth::signed_in() {
                                     let vid2 = vid.clone();
-                                    let kind = match next { 1 => "like", -1 => "dislike", _ => "removelike" };
-                                    std::thread::spawn(move || { let _ = crate::api::auth::like(&vid2, kind); });
+                                    let kind = match next {
+                                        1 => "like",
+                                        -1 => "dislike",
+                                        _ => "removelike",
+                                    };
+                                    std::thread::spawn(move || {
+                                        let _ = crate::api::auth::like(&vid2, kind);
+                                    });
                                 }
                                 cx.notify();
                             }))
@@ -734,7 +994,10 @@ impl Render for ShortsPage {
                     .child({
                         let vid = v.id.clone();
                         let rated = store::rating(&vid);
-                        let lbl = votes.as_ref().map(|vo| compact_number(vo.dislikes + if rated == -1 { 1 } else { 0 })).unwrap_or_else(|| "Dislike".into());
+                        let lbl = votes
+                            .as_ref()
+                            .map(|vo| compact_number(vo.dislikes + if rated == -1 { 1 } else { 0 }))
+                            .unwrap_or_else(|| "Dislike".into());
                         action("sh-dislike", "thumbs-down", lbl, cx)
                             .when(rated == -1, |d| d.text_color(p.accent))
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -742,60 +1005,130 @@ impl Render for ShortsPage {
                                 store::set_rating(&vid, next);
                                 if crate::api::auth::signed_in() {
                                     let vid2 = vid.clone();
-                                    let kind = match next { 1 => "like", -1 => "dislike", _ => "removelike" };
-                                    std::thread::spawn(move || { let _ = crate::api::auth::like(&vid2, kind); });
+                                    let kind = match next {
+                                        1 => "like",
+                                        -1 => "dislike",
+                                        _ => "removelike",
+                                    };
+                                    std::thread::spawn(move || {
+                                        let _ = crate::api::auth::like(&vid2, kind);
+                                    });
                                 }
                                 cx.notify();
                             }))
                     })
                     .child({
-                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::i18n::t("shorts.comments").into());
-                        action("sh-comments", "message-square", n, cx).focusable().tab_index(0).role(Role::Button)
-                            .aria_label(crate::i18n::t("shorts.comments")).aria_expanded(self.show_comments)
-                            .border_1().border_color(transparent_black()).rounded_lg()
-                            .focus_visible(move |s| s.border_color(p.text))
-                            .on_click(cx.listener(|t, _, _, cx| {
-                            if t.show_comments {
-                                t.show_comments = false;
-                                cx.notify();
-                            } else {
-                                t.open_comments(cx);
-                            }
-                        }))
-                    })
-                    .child(action("sh-share", "share-2", crate::i18n::t("shorts.share").into(), cx).focusable().tab_index(0).role(Role::Button)
-                        .aria_label(crate::i18n::t("shorts.share")).border_1().border_color(transparent_black()).rounded_lg()
-                        .focus_visible(move |s| s.border_color(p.text))
-                        .on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
-                    .child(action("sh-watch", "monitor-play", crate::i18n::t("shorts.full_watch").into(), cx).focusable().tab_index(0).role(Role::Button)
-                        .aria_label(crate::i18n::t("shorts.full_watch")).border_1().border_color(transparent_black()).rounded_lg()
-                        .focus_visible(move |s| s.border_color(p.text))
-                        .on_click(move |_, window, cx| {
-                        navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
-                    }))
-                    .child({
-                        let auto_on = store::settings_snapshot().shorts_autoadvance;
-                        action("sh-auto", "fast-forward", if auto_on { "Auto" } else { "Loop" }.into(), cx)
+                        let n = self
+                            .meta
+                            .get(&v.id)
+                            .and_then(|w| w.comment_count_text.clone())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| crate::i18n::t("shorts.comments").into());
+                        action("sh-comments", "message-square", n, cx)
                             .focusable()
                             .tab_index(0)
                             .role(Role::Button)
-                            .aria_label("Toggle Shorts Auto-Advance")
+                            .aria_label(crate::i18n::t("shorts.comments"))
+                            .aria_expanded(self.show_comments)
                             .border_1()
                             .border_color(transparent_black())
                             .rounded_lg()
                             .focus_visible(move |s| s.border_color(p.text))
-                            .when(auto_on, |d| d.text_color(p.accent))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                let next = !store::settings_snapshot().shorts_autoadvance;
-                                store::update_settings(|s| s.shorts_autoadvance = next);
-                                player(cx).update(cx, |p, _| p.set_loop(!next));
-                                toast(cx, if next { "Shorts auto-advance enabled" } else { "Shorts loop enabled" });
-                                cx.notify();
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                if t.show_comments {
+                                    t.show_comments = false;
+                                    cx.notify();
+                                } else {
+                                    t.open_comments(cx);
+                                }
                             }))
+                    })
+                    .child(
+                        action(
+                            "sh-share",
+                            "share-2",
+                            crate::i18n::t("shorts.share").into(),
+                            cx,
+                        )
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(crate::i18n::t("shorts.share"))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .rounded_lg()
+                        .focus_visible(move |s| s.border_color(p.text))
+                        .on_click(move |_, _, cx| {
+                            copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)
+                        }),
+                    )
+                    .child(
+                        action(
+                            "sh-watch",
+                            "monitor-play",
+                            crate::i18n::t("shorts.full_watch").into(),
+                            cx,
+                        )
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(crate::i18n::t("shorts.full_watch"))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .rounded_lg()
+                        .focus_visible(move |s| s.border_color(p.text))
+                        .on_click(move |_, window, cx| {
+                            navigate(
+                                Route::Watch {
+                                    id: watch_id.clone(),
+                                    playlist: None,
+                                    start: None,
+                                },
+                                window,
+                                cx,
+                            )
+                        }),
+                    )
+                    .child({
+                        let auto_on = store::settings_snapshot().shorts_autoadvance;
+                        action(
+                            "sh-auto",
+                            "fast-forward",
+                            if auto_on { "Auto" } else { "Loop" }.into(),
+                            cx,
+                        )
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label("Toggle Shorts Auto-Advance")
+                        .border_1()
+                        .border_color(transparent_black())
+                        .rounded_lg()
+                        .focus_visible(move |s| s.border_color(p.text))
+                        .when(auto_on, |d| d.text_color(p.accent))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let next = !store::settings_snapshot().shorts_autoadvance;
+                            store::update_settings(|s| s.shorts_autoadvance = next);
+                            player(cx).update(cx, |p, _| p.set_loop(!next));
+                            toast(
+                                cx,
+                                if next {
+                                    "Shorts auto-advance enabled"
+                                } else {
+                                    "Shorts loop enabled"
+                                },
+                            );
+                            cx.notify();
+                        }))
                     })
                     .child({
                         let cc_on = player(cx).read(cx).caption.is_some();
-                        let has_cc = player(cx).read(cx).streams.as_ref().map(|s| !s.captions.is_empty()).unwrap_or(false);
+                        let has_cc = player(cx)
+                            .read(cx)
+                            .streams
+                            .as_ref()
+                            .map(|s| !s.captions.is_empty())
+                            .unwrap_or(false);
                         action("sh-cc", "captions", "CC".into(), cx)
                             .focusable()
                             .tab_index(0)
@@ -812,7 +1145,11 @@ impl Render for ShortsPage {
                                     if p.caption.is_some() {
                                         p.set_caption(None, cx);
                                         Some(false)
-                                    } else if p.streams.as_ref().is_some_and(|s| !s.captions.is_empty()) {
+                                    } else if p
+                                        .streams
+                                        .as_ref()
+                                        .is_some_and(|s| !s.captions.is_empty())
+                                    {
                                         p.set_caption(Some(0), cx);
                                         Some(true)
                                     } else {
@@ -833,7 +1170,11 @@ impl Render for ShortsPage {
                 let panel = div()
                     .relative()
                     .flex_none()
-                    .child(canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {}).absolute().size_full())
+                    .child(
+                        canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
                     .child(comments_panel);
                 if inline_comments {
                     d.child(panel)

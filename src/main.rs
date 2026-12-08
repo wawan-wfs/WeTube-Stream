@@ -16,7 +16,9 @@ use gpui_kit::*;
 /// Window placement from the last session (size, position, maximized), or a
 /// centered default sized to the screen.
 fn saved_window_bounds(cx: &App) -> WindowBounds {
-    if let Some(v) = store::kv_get("window").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+    if let Some(v) =
+        store::kv_get("window").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    {
         let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
         let (w, h) = (f("w"), f("h"));
         if w >= 640.0 && h >= 400.0 {
@@ -24,7 +26,11 @@ fn saved_window_bounds(cx: &App) -> WindowBounds {
             // ignore positions that are no longer on any display
             let visible = cx.displays().iter().any(|d| d.bounds().intersects(&b));
             if visible {
-                return if v.get("maximized").and_then(|m| m.as_bool()).unwrap_or(false) {
+                return if v
+                    .get("maximized")
+                    .and_then(|m| m.as_bool())
+                    .unwrap_or(false)
+                {
                     WindowBounds::Maximized(b)
                 } else {
                     WindowBounds::Windowed(b)
@@ -32,8 +38,14 @@ fn saved_window_bounds(cx: &App) -> WindowBounds {
             }
         }
     }
-    let display = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1600.), px(1000.)));
-    let sz = size((display.width * 0.82).min(px(1600.)), (display.height * 0.85).min(px(1000.)));
+    let display = cx
+        .primary_display()
+        .map(|d| d.bounds().size)
+        .unwrap_or(size(px(1600.), px(1000.)));
+    let sz = size(
+        (display.width * 0.82).min(px(1600.)),
+        (display.height * 0.85).min(px(1000.)),
+    );
     WindowBounds::Windowed(Bounds::centered(None, sz, cx))
 }
 
@@ -67,7 +79,11 @@ fn install_crash_log_hook() {
         } else {
             "non-string panic payload".into()
         };
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
             use std::io::Write;
             let _ = writeln!(f, "[{ts}] {loc}: {msg}");
         }
@@ -117,7 +133,11 @@ fn main() {
                 // taskbars can't match it to wetube-stream.desktop (StartupWMClass).
                 app_id: Some("wetube-stream".into()),
                 window_bounds: Some(saved_window_bounds(cx)),
-                titlebar: Some(TitlebarOptions { title: Some("WeTube Stream".into()), appears_transparent: true, ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("WeTube Stream".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };
@@ -137,9 +157,12 @@ fn main() {
                 cx.spawn(async move |cx| {
                     use futures::StreamExt;
                     while let Some(arg) = rx.next().await {
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let pip = ui::pip::handle(cx);
-                            let Some(main) = cx.windows().into_iter().find(|w| Some(*w) != pip) else { return };
+                            let Some(main) = cx.windows().into_iter().find(|w| Some(*w) != pip)
+                            else {
+                                return;
+                            };
                             let _ = main.update(cx, |_, window, cx| {
                                 os_desktop::show_main_window(window);
                                 ui::app::restore_window(window);
@@ -155,7 +178,7 @@ fn main() {
                 cx.spawn(async move |cx| {
                     use futures::StreamExt;
                     while let Some(ev) = rx.next().await {
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let pip = ui::pip::handle(cx);
                             let main = cx.windows().into_iter().find(|w| Some(*w) != pip);
                             match ev {
@@ -182,11 +205,14 @@ fn main() {
                                 }
                                 os_desktop::DesktopEvent::Next => {
                                     if let Some(w) = main {
-                                        let _ = w.update(cx, |_, window, cx| ui::app::play_next(window, cx));
+                                        let _ = w.update(cx, |_, window, cx| {
+                                            ui::app::play_next(window, cx)
+                                        });
                                     }
                                 }
                                 os_desktop::DesktopEvent::Prev => {
-                                    player::controller::player(cx).update(cx, |p, cx| p.play_prev(cx));
+                                    player::controller::player(cx)
+                                        .update(cx, |p, cx| p.play_prev(cx));
                                 }
                                 os_desktop::DesktopEvent::Stop => {
                                     player::controller::player(cx).update(cx, |p, cx| {
@@ -202,7 +228,8 @@ fn main() {
                                 }
                                 os_desktop::DesktopEvent::Quit => {
                                     os_desktop::mark_quitting();
-                                    player::controller::player(cx).update(cx, |p, _| p.save_progress(true));
+                                    player::controller::player(cx)
+                                        .update(cx, |p, _| p.save_progress(true));
                                     remote::stop();
                                     os_desktop::shutdown();
                                     cx.quit();
@@ -244,7 +271,11 @@ fn main() {
                                             ui::app::restore_window(window);
                                             window.activate_window();
                                             ui::app::navigate_direct(
-                                                ui::app::Route::Watch { id: vid, playlist: None, start: start_secs },
+                                                ui::app::Route::Watch {
+                                                    id: vid,
+                                                    playlist: None,
+                                                    start: start_secs,
+                                                },
                                                 window,
                                                 cx,
                                             );
@@ -263,10 +294,12 @@ fn main() {
                                     ui::toast(cx, format!("Remote queued: {title}"));
                                 }
                                 remote::RemoteCommand::QueuePlayIndex(idx) => {
-                                    player::controller::player(cx).update(cx, |p, cx| p.play_queue_index(idx, cx));
+                                    player::controller::player(cx)
+                                        .update(cx, |p, cx| p.play_queue_index(idx, cx));
                                 }
                                 remote::RemoteCommand::QueueRemove(idx) => {
-                                    player::controller::player(cx).update(cx, |p, cx| p.queue_remove_at(idx, cx));
+                                    player::controller::player(cx)
+                                        .update(cx, |p, cx| p.queue_remove_at(idx, cx));
                                 }
                                 remote::RemoteCommand::QueueClear => {
                                     player::controller::player(cx).update(cx, |p, cx| {
@@ -308,11 +341,14 @@ fn main() {
                                 }
                                 remote::RemoteCommand::Next => {
                                     if let Some(w) = main {
-                                        let _ = w.update(cx, |_, window, cx| ui::app::play_next(window, cx));
+                                        let _ = w.update(cx, |_, window, cx| {
+                                            ui::app::play_next(window, cx)
+                                        });
                                     }
                                 }
                                 remote::RemoteCommand::Prev => {
-                                    player::controller::player(cx).update(cx, |p, cx| p.play_prev(cx));
+                                    player::controller::player(cx)
+                                        .update(cx, |p, cx| p.play_prev(cx));
                                 }
                                 remote::RemoteCommand::SetVolume(vol) => {
                                     player::controller::player(cx).update(cx, |p, cx| {
@@ -347,7 +383,9 @@ fn main() {
                                 }
                                 remote::RemoteCommand::ToggleFullscreen => {
                                     if let Some(w) = main {
-                                        let _ = w.update(cx, |_, window, cx| ui::app::toggle_fullscreen(window, cx));
+                                        let _ = w.update(cx, |_, window, cx| {
+                                            ui::app::toggle_fullscreen(window, cx)
+                                        });
                                     }
                                 }
                                 remote::RemoteCommand::Search(q) => {
@@ -356,7 +394,11 @@ fn main() {
                                             os_desktop::show_main_window(window);
                                             ui::app::restore_window(window);
                                             window.activate_window();
-                                            ui::app::navigate_direct(ui::app::Route::Search(q), window, cx);
+                                            ui::app::navigate_direct(
+                                                ui::app::Route::Search(q),
+                                                window,
+                                                cx,
+                                            );
                                         });
                                     }
                                 }
@@ -368,7 +410,9 @@ fn main() {
 
                 cx.spawn(async move |cx| {
                     loop {
-                        cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(450))
+                            .await;
                         if !store::settings_snapshot().remote_enabled {
                             continue;
                         }

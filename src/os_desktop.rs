@@ -20,7 +20,13 @@ pub enum DesktopEvent {
 pub fn truncate_tray_tip(text: &str) -> String {
     let cleaned: String = text
         .chars()
-        .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string();
@@ -213,13 +219,28 @@ mod win {
         fn DispatchMessageW(msg: *const MsgW) -> isize;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn PostQuitMessage(code: i32);
-        fn LoadImageW(inst: isize, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> isize;
+        fn LoadImageW(
+            inst: isize,
+            name: *const u16,
+            kind: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> isize;
         fn LoadIconW(inst: isize, name: *const u16) -> isize;
         fn DestroyIcon(icon: isize) -> i32;
         fn CreatePopupMenu() -> isize;
         fn AppendMenuW(menu: isize, flags: u32, id: usize, item: *const u16) -> i32;
         fn DestroyMenu(menu: isize) -> i32;
-        fn TrackPopupMenu(menu: isize, flags: u32, x: i32, y: i32, reserved: i32, hwnd: isize, rect: *const c_void) -> u32;
+        fn TrackPopupMenu(
+            menu: isize,
+            flags: u32,
+            x: i32,
+            y: i32,
+            reserved: i32,
+            hwnd: isize,
+            rect: *const c_void,
+        ) -> u32;
         fn GetCursorPos(pt: *mut PointW) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn RegisterHotKey(hwnd: isize, id: i32, modifiers: u32, vk: u32) -> i32;
@@ -418,14 +439,24 @@ mod win {
                 return rt.taskbar;
             }
             let mut ptr: *mut c_void = std::ptr::null_mut();
-            let hr = unsafe { CoCreateInstance(&CLSID_TASKBAR_LIST, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_ITASKBAR_LIST3, &mut ptr) };
+            let hr = unsafe {
+                CoCreateInstance(
+                    &CLSID_TASKBAR_LIST,
+                    std::ptr::null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &IID_ITASKBAR_LIST3,
+                    &mut ptr,
+                )
+            };
             if hr >= 0 && !ptr.is_null() {
                 let vtbl = unsafe { *(ptr as *const *const *const c_void) };
-                let hr_init: unsafe extern "system" fn(*mut c_void) -> i32 = unsafe { std::mem::transmute(*vtbl.add(3)) };
+                let hr_init: unsafe extern "system" fn(*mut c_void) -> i32 =
+                    unsafe { std::mem::transmute(*vtbl.add(3)) };
                 if unsafe { hr_init(ptr) } >= 0 {
                     rt.taskbar = ptr;
                 } else {
-                    let release: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { std::mem::transmute(*vtbl.add(2)) };
+                    let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                        unsafe { std::mem::transmute(*vtbl.add(2)) };
                     unsafe { release(ptr) };
                 }
             }
@@ -444,8 +475,10 @@ mod win {
         }
         let progress = state().lock().progress;
         let vtbl = unsafe { *(tb as *const *const *const c_void) };
-        let set_val: unsafe extern "system" fn(*mut c_void, isize, u64, u64) -> i32 = unsafe { std::mem::transmute(*vtbl.add(9)) };
-        let set_state: unsafe extern "system" fn(*mut c_void, isize, u32) -> i32 = unsafe { std::mem::transmute(*vtbl.add(10)) };
+        let set_val: unsafe extern "system" fn(*mut c_void, isize, u64, u64) -> i32 =
+            unsafe { std::mem::transmute(*vtbl.add(9)) };
+        let set_state: unsafe extern "system" fn(*mut c_void, isize, u32) -> i32 =
+            unsafe { std::mem::transmute(*vtbl.add(10)) };
         match progress {
             Some((frac, error)) => {
                 let state_flag = if error { TBPF_ERROR } else { TBPF_NORMAL };
@@ -483,7 +516,15 @@ mod win {
             let mut pt = PointW { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             SetForegroundWindow(hwnd);
-            let picked = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, std::ptr::null());
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                hwnd,
+                std::ptr::null(),
+            );
             DestroyMenu(menu);
             PostMessageW(hwnd, WM_NULL, 0, 0);
 
@@ -537,14 +578,20 @@ mod win {
             }
             if !rt.taskbar.is_null() {
                 let vtbl = unsafe { *(rt.taskbar as *const *const *const c_void) };
-                let release: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { std::mem::transmute(*vtbl.add(2)) };
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    unsafe { std::mem::transmute(*vtbl.add(2)) };
                 unsafe { release(rt.taskbar) };
                 rt.taskbar = std::ptr::null_mut();
             }
         });
     }
 
-    unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe extern "system" fn wnd_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
         match msg {
             WM_TRAY => {
                 let ev = (lparam as u32) & 0xFFFF;
@@ -898,7 +945,10 @@ mod tests {
     #[test]
     fn tray_tooltip_normalizes_and_bounds_length() {
         assert_eq!(truncate_tray_tip("   \n\t "), "WeTube Stream");
-        assert_eq!(truncate_tray_tip("Line 1\nLine 2\tPlaying"), "Line 1 Line 2 Playing");
+        assert_eq!(
+            truncate_tray_tip("Line 1\nLine 2\tPlaying"),
+            "Line 1 Line 2 Playing"
+        );
         let long = "a".repeat(160);
         let truncated = truncate_tray_tip(&long);
         assert_eq!(truncated.chars().count(), 120);

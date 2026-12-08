@@ -24,14 +24,19 @@ fn default_pip_bounds(cx: &App) -> Bounds<Pixels> {
         .primary_display()
         .map(|d| {
             let b = d.bounds();
-            point(b.origin.x + b.size.width - sz.width - px(24.), b.origin.y + b.size.height - sz.height - px(72.))
+            point(
+                b.origin.x + b.size.width - sz.width - px(24.),
+                b.origin.y + b.size.height - sz.height - px(72.),
+            )
         })
         .unwrap_or(point(px(80.), px(80.)));
     Bounds::new(origin, sz)
 }
 
 fn load_pip_bounds(cx: &App) -> Bounds<Pixels> {
-    if let Some(v) = store::kv_get("pip_geom").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+    if let Some(v) =
+        store::kv_get("pip_geom").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    {
         let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
         let (w, h) = (f("w"), f("h"));
         if w >= 256.0 && h >= 144.0 {
@@ -70,10 +75,11 @@ pub fn toggle(cx: &mut App) {
 }
 
 pub fn open(cx: &mut App) {
-    if let Some(h) = handle(cx) {
-        if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
-            return;
-        }
+    if let Some(h) = handle(cx)
+        && h.update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
     }
     let bounds = load_pip_bounds(cx);
     let opts = WindowOptions {
@@ -120,7 +126,11 @@ pub fn return_to_watch(window: &mut Window, cx: &mut App) {
             win.activate_window();
             if let Some(id) = vid {
                 crate::ui::app::navigate(
-                    crate::ui::app::Route::Watch { id, playlist: None, start: None },
+                    crate::ui::app::Route::Watch {
+                        id,
+                        playlist: None,
+                        start: None,
+                    },
                     win,
                     cx,
                 );
@@ -131,7 +141,12 @@ pub fn return_to_watch(window: &mut Window, cx: &mut App) {
 
 impl Render for PipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = player(cx).read(cx).video.as_ref().map(|v| v.title.clone()).unwrap_or_default();
+        let title = player(cx)
+            .read(cx)
+            .video
+            .as_ref()
+            .map(|v| v.title.clone())
+            .unwrap_or_default();
         let top_btn = |id: &'static str, name: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -143,7 +158,9 @@ impl Render for PipView {
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|s| s.bg(hsla(0., 0., 1., 0.16)))
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
                 .child(icon(name).size_4().text_color(white()))
         };
         div()
@@ -176,7 +193,11 @@ impl Render for PipView {
                     ("m", false) => {
                         p.toggle_mute();
                         let ic = if p.muted { "volume-x" } else { "volume-2" };
-                        let txt = if p.muted { "Muted".into() } else { format!("Volume {:.0}%", p.volume) };
+                        let txt = if p.muted {
+                            "Muted".into()
+                        } else {
+                            format!("Volume {:.0}%", p.volume)
+                        };
                         p.show_osd(ic, txt, cx);
                         true
                     }
@@ -203,21 +224,37 @@ impl Render for PipView {
                     ("up", _) => {
                         let v = (p.volume + 5.0).round().clamp(0.0, 150.0);
                         p.set_volume(v);
-                        let ic = if v <= 0.0 { "volume-x" } else if v < 50.0 { "volume-1" } else { "volume-2" };
+                        let ic = if v <= 0.0 {
+                            "volume-x"
+                        } else if v < 50.0 {
+                            "volume-1"
+                        } else {
+                            "volume-2"
+                        };
                         p.show_osd(ic, format!("Volume {v:.0}%"), cx);
                         true
                     }
                     ("down", _) => {
                         let v = (p.volume - 5.0).round().clamp(0.0, 150.0);
                         p.set_volume(v);
-                        let ic = if v <= 0.0 { "volume-x" } else if v < 50.0 { "volume-1" } else { "volume-2" };
+                        let ic = if v <= 0.0 {
+                            "volume-x"
+                        } else if v < 50.0 {
+                            "volume-1"
+                        } else {
+                            "volume-2"
+                        };
                         p.show_osd(ic, format!("Volume {v:.0}%"), cx);
                         true
                     }
                     ("a", false) => {
                         let a = !p.audio_only;
                         p.set_audio_only(a, cx);
-                        p.show_osd("headphones", if a { "Audio only on" } else { "Video on" }, cx);
+                        p.show_osd(
+                            "headphones",
+                            if a { "Audio only on" } else { "Video on" },
+                            cx,
+                        );
                         true
                     }
                     ("a", true) => {
@@ -245,7 +282,11 @@ impl Render for PipView {
                     .gap_1()
                     .invisible()
                     .group_hover("pip", |s| s.visible())
-                    .bg(linear_gradient(180., linear_color_stop(hsla(0., 0., 0., 0.72), 0.), linear_color_stop(hsla(0., 0., 0., 0.), 1.)))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(hsla(0., 0., 0., 0.72), 0.),
+                        linear_color_stop(hsla(0., 0., 0., 0.), 1.),
+                    ))
                     .child(
                         div()
                             .id("pip-drag")
@@ -257,20 +298,31 @@ impl Render for PipView {
                             .items_center()
                             .window_control_area(WindowControlArea::Drag)
                             .when(!title.is_empty(), |d| {
-                                d.child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(hsla(0., 0., 1., 0.85)).truncate().child(title))
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(hsla(0., 0., 1., 0.85))
+                                        .truncate()
+                                        .child(title),
+                                )
                             }),
                     )
                     .child(
-                        top_btn("pip-return", "maximize-2", "Return to Watch").on_click(|_, window, cx| {
-                            cx.stop_propagation();
-                            return_to_watch(window, cx);
-                        }),
+                        top_btn("pip-return", "maximize-2", "Return to Watch").on_click(
+                            |_, window, cx| {
+                                cx.stop_propagation();
+                                return_to_watch(window, cx);
+                            },
+                        ),
                     )
                     .child(
-                        top_btn("pip-close", "x", "Close Picture-in-Picture").on_click(|_, window, cx| {
-                            cx.stop_propagation();
-                            close(window, cx);
-                        }),
+                        top_btn("pip-close", "x", "Close Picture-in-Picture").on_click(
+                            |_, window, cx| {
+                                cx.stop_propagation();
+                                close(window, cx);
+                            },
+                        ),
                     ),
             )
     }

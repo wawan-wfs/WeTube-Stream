@@ -29,7 +29,8 @@ pub(crate) fn collect_all_page_ids<T: Copy>(
     tabs: &[(Option<T>, Vec<T>, Vec<T>)],
     active_tab: usize,
 ) -> Vec<T> {
-    let mut ids = Vec::with_capacity(1 + active_history.len() + active_forward.len() + tabs.len() * 2);
+    let mut ids =
+        Vec::with_capacity(1 + active_history.len() + active_forward.len() + tabs.len() * 2);
     ids.push(active_page);
     ids.extend_from_slice(active_history);
     ids.extend_from_slice(active_forward);
@@ -114,7 +115,10 @@ pub(crate) fn strip_download_section(notes: &str) -> String {
 /// Keeps the mini player (right, bottom, width) inside a vw x vh window while clearing the topbar.
 pub(crate) fn clamp_mini((right, bottom, w): (f32, f32, f32), vw: f32, vh: f32) -> (f32, f32, f32) {
     let max_h_fit_w = ((vh - 80.0 - 52.0) * 16.0 / 9.0).clamp(160.0, MINI_MAX_W);
-    let w = w.clamp(MINI_MIN_W, MINI_MAX_W).min((vw - 16.0).max(MINI_MIN_W)).min(max_h_fit_w.max(MINI_MIN_W));
+    let w = w
+        .clamp(MINI_MIN_W, MINI_MAX_W)
+        .min((vw - 16.0).max(MINI_MIN_W))
+        .min(max_h_fit_w.max(MINI_MIN_W));
     // video plus the title strip
     let h = w * 9.0 / 16.0 + 52.0;
     let right = right.clamp(8.0, (vw - w - 8.0).max(8.0));
@@ -135,7 +139,11 @@ pub(crate) fn route_to_json(r: &Route) -> serde_json::Value {
         Route::Playlist(id) => serde_json::json!({ "k": "pl", "id": id }),
         Route::Search(q) => serde_json::json!({ "k": "search", "q": q }),
         Route::Channel(id) => serde_json::json!({ "k": "channel", "id": id }),
-        Route::Watch { id, playlist, start } => serde_json::json!({ "k": "watch", "id": id, "pl": playlist, "t": start }),
+        Route::Watch {
+            id,
+            playlist,
+            start,
+        } => serde_json::json!({ "k": "watch", "id": id, "pl": playlist, "t": start }),
         Route::Settings => serde_json::json!({ "k": "settings" }),
         Route::Downloads => serde_json::json!({ "k": "downloads" }),
     }
@@ -145,20 +153,34 @@ pub(crate) fn route_from_json(v: &serde_json::Value) -> Option<Route> {
     match v.get("k")?.as_str()? {
         "home" => Some(Route::Home),
         "explore" => Some(Route::Explore(v.get("i")?.as_u64()? as usize)),
-        "shorts" => Some(Route::Shorts(v.get("id").and_then(|x| x.as_str()).map(str::to_string))),
+        "shorts" => Some(Route::Shorts(
+            v.get("id").and_then(|x| x.as_str()).map(str::to_string),
+        )),
         "subs" => Some(Route::Subscriptions),
         "channels" => Some(Route::Channels),
         "history" => Some(Route::History),
         "library" => Some(Route::Library),
         "local_pl" => Some(Route::LocalPlaylist(v.get("id")?.as_i64()?)),
-        "pl" => v.get("id")?.as_str().filter(|s| !s.is_empty()).map(|s| Route::Playlist(s.to_string())),
+        "pl" => v
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| Route::Playlist(s.to_string())),
         "search" => v.get("q")?.as_str().map(|s| Route::Search(s.to_string())),
-        "channel" => v.get("id")?.as_str().filter(|s| !s.is_empty()).map(|s| Route::Channel(s.to_string())),
-        "watch" => v.get("id")?.as_str().filter(|s| !s.is_empty()).map(|id| Route::Watch {
-            id: id.to_string(),
-            playlist: v.get("pl").and_then(|x| x.as_str()).map(str::to_string),
-            start: v.get("t").and_then(|x| x.as_f64()),
-        }),
+        "channel" => v
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| Route::Channel(s.to_string())),
+        "watch" => v
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|id| Route::Watch {
+                id: id.to_string(),
+                playlist: v.get("pl").and_then(|x| x.as_str()).map(str::to_string),
+                start: v.get("t").and_then(|x| x.as_f64()),
+            }),
         "settings" => Some(Route::Settings),
         "downloads" => Some(Route::Downloads),
         _ => None,
@@ -171,15 +193,14 @@ pub(crate) fn serialize_session_tabs(routes: &[(Route, bool)], active: usize) ->
         .take(MAX_TABS)
         .map(|(r, pinned)| {
             let mut obj = route_to_json(r);
-            if *pinned {
-                if let Some(m) = obj.as_object_mut() {
-                    m.insert("pinned".into(), serde_json::Value::Bool(true));
-                }
+            if *pinned && let Some(m) = obj.as_object_mut() {
+                m.insert("pinned".into(), serde_json::Value::Bool(true));
             }
             obj
         })
         .collect();
-    serde_json::json!({ "active": active.min(tabs.len().saturating_sub(1)), "tabs": tabs }).to_string()
+    serde_json::json!({ "active": active.min(tabs.len().saturating_sub(1)), "tabs": tabs })
+        .to_string()
 }
 
 pub(crate) fn deserialize_session_tabs(raw: &str) -> Option<(Vec<(Route, bool)>, usize)> {
@@ -189,7 +210,10 @@ pub(crate) fn deserialize_session_tabs(raw: &str) -> Option<(Vec<(Route, bool)>,
         .iter()
         .filter_map(|item| {
             let r = route_from_json(item)?;
-            let pinned = item.get("pinned").and_then(|p| p.as_bool()).unwrap_or(false);
+            let pinned = item
+                .get("pinned")
+                .and_then(|p| p.as_bool())
+                .unwrap_or(false);
             Some((r, pinned))
         })
         .take(MAX_TABS)
@@ -205,8 +229,8 @@ pub(crate) fn deserialize_session_tabs(raw: &str) -> Option<(Vec<(Route, bool)>,
 mod tests {
     use super::{
         MINI_MAX_W, MINI_MIN_W, Route, clamp_mini, collect_all_page_ids, deserialize_session_tabs,
-        filter_command_indices, menu_nav_index, pop_closed_tab, push_closed_tab, serialize_session_tabs,
-        strip_download_section,
+        filter_command_indices, menu_nav_index, pop_closed_tab, push_closed_tab,
+        serialize_session_tabs, strip_download_section,
     };
 
     #[test]
@@ -283,7 +307,7 @@ mod tests {
     fn clamp_mini_keeps_player_inside_viewport() {
         let (r, b, w) = clamp_mini((900.0, 900.0, 500.0), 800.0, 600.0);
         let h = w * 9.0 / 16.0 + 52.0;
-        assert!(w <= MINI_MAX_W && w >= MINI_MIN_W);
+        assert!((MINI_MIN_W..=MINI_MAX_W).contains(&w));
         assert!(r + w + 8.0 <= 800.0);
         assert!(b >= 8.0 && b + h + 72.0 <= 600.0);
     }

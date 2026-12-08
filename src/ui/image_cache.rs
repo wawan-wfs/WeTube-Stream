@@ -59,7 +59,9 @@ impl Slot {
             _ => return Slot::Gpui(ImageCacheItem::new(resource, cx)),
         };
         let state = Rc::new(RefCell::new(Own::Loading(HashSet::default())));
-        let work = cx.background_executor().spawn(async move { fetch_decode(&url) });
+        let work = cx
+            .background_executor()
+            .spawn(async move { fetch_decode(&url) });
         let weak = Rc::downgrade(&state);
         let task = cx.spawn(async move |cx| {
             let result = work.await.map_err(|e| ImageCacheError::Other(Arc::new(e)));
@@ -87,15 +89,25 @@ fn fetch_decode(url: &str) -> anyhow::Result<Arc<RenderImage>> {
     let (w, h) = (img.width(), img.height());
     let mut rgba = if w > MAX_W || h > MAX_H {
         let k = (MAX_W as f32 / w as f32).min(MAX_H as f32 / h as f32);
-        let (nw, nh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
-        image::imageops::resize(&img.into_rgba8(), nw, nh, image::imageops::FilterType::Triangle)
+        let (nw, nh) = (
+            ((w as f32 * k).round() as u32).max(1),
+            ((h as f32 * k).round() as u32).max(1),
+        );
+        image::imageops::resize(
+            &img.into_rgba8(),
+            nw,
+            nh,
+            image::imageops::FilterType::Triangle,
+        )
     } else {
         img.into_rgba8()
     };
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    Ok(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)])))
+    Ok(Arc::new(RenderImage::new(smallvec::smallvec![
+        image::Frame::new(rgba)
+    ])))
 }
 
 /// Animated images are kept this small (they're drawn at most 240px wide), cut
@@ -110,13 +122,21 @@ fn animated(bytes: &[u8]) -> Option<smallvec::SmallVec<[image::Frame; 1]>> {
     use image::AnimationDecoder;
     use std::io::Cursor;
     let frames: Vec<image::Frame> = match image::guess_format(bytes).ok()? {
-        image::ImageFormat::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?.into_frames().take(ANIM_FRAMES).collect::<Result<_, _>>().ok()?,
+        image::ImageFormat::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+            .ok()?
+            .into_frames()
+            .take(ANIM_FRAMES)
+            .collect::<Result<_, _>>()
+            .ok()?,
         image::ImageFormat::WebP => {
             let d = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if !d.has_animation() {
                 return None;
             }
-            d.into_frames().take(ANIM_FRAMES).collect::<Result<_, _>>().ok()?
+            d.into_frames()
+                .take(ANIM_FRAMES)
+                .collect::<Result<_, _>>()
+                .ok()?
         }
         _ => return None,
     };
@@ -128,7 +148,10 @@ fn animated(bytes: &[u8]) -> Option<smallvec::SmallVec<[image::Frame; 1]>> {
     let count = frames.len().div_ceil(step);
     let (fw, fh) = frames[0].buffer().dimensions();
     let fit = (ANIM_BUDGET / (count as f32 * 4.0 * fw.max(1) as f32 * fh.max(1) as f32)).sqrt();
-    let k = (ANIM_MAX as f32 / fw.max(1) as f32).min(ANIM_MAX as f32 / fh.max(1) as f32).min(fit).min(1.0);
+    let k = (ANIM_MAX as f32 / fw.max(1) as f32)
+        .min(ANIM_MAX as f32 / fh.max(1) as f32)
+        .min(fit)
+        .min(1.0);
     Some(
         frames
             .into_iter()
@@ -136,16 +159,25 @@ fn animated(bytes: &[u8]) -> Option<smallvec::SmallVec<[image::Frame; 1]>> {
             .map(|f| {
                 // a frame time of 0-10 ms means "default" in GIFs; browsers show those for 100 ms
                 let (n, d) = f.delay().numer_denom_ms();
-                let (n, d) = if d == 0 || n as f32 / (d as f32) <= 10.0 { (100, 1) } else { (n, d) };
+                let (n, d) = if d == 0 || n as f32 / (d as f32) <= 10.0 {
+                    (100, 1)
+                } else {
+                    (n, d)
+                };
                 let delay = image::Delay::from_numer_denom_ms(n * step as u32, d);
                 let buf = f.into_buffer();
                 let (w, h) = buf.dimensions();
                 let mut buf = if k < 1.0 {
-                    image::imageops::resize(&buf, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle)
+                    image::imageops::resize(
+                        &buf,
+                        ((w as f32 * k) as u32).max(1),
+                        ((h as f32 * k) as u32).max(1),
+                        image::imageops::FilterType::Triangle,
+                    )
                 } else {
                     buf
                 };
-                for px in buf.chunks_exact_mut(4) {
+                for px in buf.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                 }
                 image::Frame::from_parts(buf, 0, 0, delay)
@@ -177,28 +209,50 @@ pub struct Images(pub Entity<LruImageCache>);
 impl Global for Images {}
 
 pub fn init(cx: &mut App) -> Entity<LruImageCache> {
-    let e = cx.new(|_| LruImageCache { items: HashMap::new(), gen_: 0, tick: 0 });
+    let e = cx.new(|_| LruImageCache {
+        items: HashMap::new(),
+        gen_: 0,
+        tick: 0,
+    });
     cx.set_global(Images(e.clone()));
     // STREAMTUBE_IMAGE_STATS=<file>: write what the cache holds every few seconds (diagnostics)
     if let Some(path) = std::env::var_os("STREAMTUBE_IMAGE_STATS") {
         let e2 = e.clone();
-        cx.spawn(async move |cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-            let line = cx.update(|cx| {
-                let c = e2.read(cx);
-                let mut sizes: Vec<(usize, String)> = c
-                    .items
-                    .values()
-                    .filter_map(|e| e.item.get().and_then(|r| r.ok()).map(|i| (size_of(&i), format!("{:?}", i.size(0)))))
-                    .collect();
-                sizes.sort_by(|a, b| b.0.cmp(&a.0));
-                let total: usize = sizes.iter().map(|s| s.0).sum();
-                format!("images={} decoded={}MB largest={:?}
-", sizes.len(), total / 1048576, sizes.iter().take(5).map(|s| &s.1).collect::<Vec<_>>())
-            });
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = f.write_all(line.as_bytes());
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(4))
+                    .await;
+                let line = cx.update(|cx| {
+                    let c = e2.read(cx);
+                    let mut sizes: Vec<(usize, String)> = c
+                        .items
+                        .values()
+                        .filter_map(|e| {
+                            e.item
+                                .get()
+                                .and_then(|r| r.ok())
+                                .map(|i| (size_of(&i), format!("{:?}", i.size(0))))
+                        })
+                        .collect();
+                    sizes.sort_by_key(|a| std::cmp::Reverse(a.0));
+                    let total: usize = sizes.iter().map(|s| s.0).sum();
+                    format!(
+                        "images={} decoded={}MB largest={:?}
+",
+                        sizes.len(),
+                        total / 1048576,
+                        sizes.iter().take(5).map(|s| &s.1).collect::<Vec<_>>()
+                    )
+                });
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                {
+                    let _ = f.write_all(line.as_bytes());
+                }
             }
         })
         .detach();
@@ -218,17 +272,27 @@ fn size_of(img: &Arc<RenderImage>) -> usize {
 }
 
 impl ImageCache for LruImageCache {
-    fn load(&mut self, resource: &Resource, window: &mut Window, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         self.tick += 1;
         let (g, t) = (self.gen_, self.tick);
-        let e = self.items.entry(key(resource)).or_insert_with(|| Entry { item: Slot::new(resource, cx), used_gen: g, used_tick: t, bytes: 0 });
+        let e = self.items.entry(key(resource)).or_insert_with(|| Entry {
+            item: Slot::new(resource, cx),
+            used_gen: g,
+            used_tick: t,
+            bytes: 0,
+        });
         e.used_gen = g;
         e.used_tick = t;
         let r = e.item.use_image(window);
-        if e.bytes == 0 {
-            if let Some(Ok(img)) = &r {
-                e.bytes = size_of(img);
-            }
+        if e.bytes == 0
+            && let Some(Ok(img)) = &r
+        {
+            e.bytes = size_of(img);
         }
         r
     }
@@ -246,7 +310,12 @@ impl LruImageCache {
             return false;
         }
         let gen_ = self.gen_;
-        let mut old: Vec<(u64, u64, u64)> = self.items.iter().filter(|(_, e)| e.used_gen < gen_).map(|(k, e)| (e.used_gen, e.used_tick, *k)).collect();
+        let mut old: Vec<(u64, u64, u64)> = self
+            .items
+            .iter()
+            .filter(|(_, e)| e.used_gen < gen_)
+            .map(|(k, e)| (e.used_gen, e.used_tick, *k))
+            .collect();
         old.sort_unstable();
         let mut freed = false;
         for (_, _, k) in old {
@@ -269,11 +338,15 @@ impl LruImageCache {
 /// A moment later (once the new page has drawn), images over budget are freed and
 /// the pages kept for Back/Forward are told to redraw, so they reload what they need.
 pub fn on_navigate(cx: &mut App) {
-    let Some(images) = cx.try_global::<Images>().map(|i| i.0.clone()) else { return };
+    let Some(images) = cx.try_global::<Images>().map(|i| i.0.clone()) else {
+        return;
+    };
     images.update(cx, |c, _| c.gen_ += 1);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-        let _ = cx.update(|cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(1500))
+            .await;
+        cx.update(|cx| {
             let freed = images.update(cx, |c, cx| c.trim(cx));
             if freed {
                 crate::ui::app::refresh_all_pages(cx);

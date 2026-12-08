@@ -8,8 +8,8 @@ pub mod pip;
 pub mod slot;
 pub mod widgets;
 
-use gpui_kit::*;
 pub use gpui_kit::prelude::*;
+use gpui_kit::*;
 use std::sync::Arc;
 
 // ───────────────────────── palette ─────────────────────────
@@ -113,13 +113,21 @@ impl Pal {
 fn luminance(color: u32) -> f64 {
     let channel = |shift: u32| {
         let v = ((color >> shift) & 255u32) as f64 / 255.;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
     };
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
 fn contrast_foreground(color: u32) -> u32 {
-    if luminance(color) > 0.179 { 0x000000 } else { 0xffffff }
+    if luminance(color) > 0.179 {
+        0x000000
+    } else {
+        0xffffff
+    }
 }
 
 pub fn pal(cx: &App) -> Pal {
@@ -129,7 +137,9 @@ pub fn pal(cx: &App) -> Pal {
 fn theme_is_dark(theme: &str, appearance: Option<WindowAppearance>) -> bool {
     match theme {
         "light" => false,
-        "system" => appearance.map(|a| matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)).unwrap_or(true),
+        "system" => appearance
+            .map(|a| matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark))
+            .unwrap_or(true),
         _ => true,
     }
 }
@@ -140,7 +150,11 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
     let p = Pal::with_options(dark, s.accent, s.oled_black, s.high_contrast);
     cx.set_global(p);
     gpui_kit::component::Theme::change(
-        if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
+        if dark {
+            gpui_kit::component::ThemeMode::Dark
+        } else {
+            gpui_kit::component::ThemeMode::Light
+        },
         window,
         cx,
     );
@@ -155,13 +169,18 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
 // ───────────────────────── icons ─────────────────────────
 
 pub fn icon(name: &str) -> Svg {
-    svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none().size_5()
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .flex_none()
+        .size_5()
 }
 
 // ───────────────────────── background work ─────────────────────────
 
 /// Runs blocking work on a dedicated OS thread and returns a future for its result.
-pub fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = T> {
+pub fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> impl std::future::Future<Output = T> {
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
@@ -177,7 +196,9 @@ pub struct UreqHttp {
 
 impl UreqHttp {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { ua: http_client::http::HeaderValue::from_static(crate::api::http::BROWSER_UA) })
+        Arc::new(Self {
+            ua: http_client::http::HeaderValue::from_static(crate::api::http::BROWSER_UA),
+        })
     }
 }
 
@@ -193,7 +214,10 @@ impl http_client::HttpClient for UreqHttp {
     fn send(
         &self,
         req: http_client::Request<http_client::AsyncBody>,
-    ) -> futures::future::BoxFuture<'static, anyhow::Result<http_client::Response<http_client::AsyncBody>>> {
+    ) -> futures::future::BoxFuture<
+        'static,
+        anyhow::Result<http_client::Response<http_client::AsyncBody>>,
+    > {
         let uri = req.uri().to_string();
         Box::pin(async move {
             let bytes = blocking(move || crate::api::http::get_bytes(&uri, &[])).await?;
@@ -206,13 +230,17 @@ impl http_client::HttpClient for UreqHttp {
 
 // ───────────────────────── toasts ─────────────────────────
 
+pub type ToastCallback = Arc<dyn Fn(&mut Window, &mut App)>;
+pub type ToastAction = (SharedString, ToastCallback);
+pub type ToastActions = Vec<ToastAction>;
+
 #[derive(Clone)]
 pub struct Toast {
     pub id: u64,
     pub text: SharedString,
-    pub action: Option<(SharedString, Arc<dyn Fn(&mut Window, &mut App)>)>,
+    pub action: Option<ToastAction>,
     /// further buttons after `action`
-    pub extra: Vec<(SharedString, Arc<dyn Fn(&mut Window, &mut App)>)>,
+    pub extra: ToastActions,
 }
 
 #[derive(Default)]
@@ -241,27 +269,34 @@ pub fn toast(cx: &mut App, text: impl Into<SharedString>) {
     toast_with_action(cx, text, None);
 }
 
-pub fn toast_with_action(
-    cx: &mut App,
-    text: impl Into<SharedString>,
-    action: Option<(SharedString, Arc<dyn Fn(&mut Window, &mut App)>)>,
-) {
+pub fn toast_with_action(cx: &mut App, text: impl Into<SharedString>, action: Option<ToastAction>) {
     toast_with_actions(cx, text, action.into_iter().collect());
 }
 
-pub fn toast_with_actions(cx: &mut App, text: impl Into<SharedString>, mut actions: Vec<(SharedString, Arc<dyn Fn(&mut Window, &mut App)>)>) {
-    let action = if actions.is_empty() { None } else { Some(actions.remove(0)) };
+pub fn toast_with_actions(cx: &mut App, text: impl Into<SharedString>, mut actions: ToastActions) {
+    let action = if actions.is_empty() {
+        None
+    } else {
+        Some(actions.remove(0))
+    };
     let t = cx.default_global::<Toasts>();
     t.next += 1;
     let id = t.next;
-    t.items.push(Toast { id, text: text.into(), action, extra: actions });
+    t.items.push(Toast {
+        id,
+        text: text.into(),
+        action,
+        extra: actions,
+    });
     if t.items.len() > 4 {
         t.items.remove(0);
     }
     cx.refresh_windows();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-        let _ = cx.update(|cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(4))
+            .await;
+        cx.update(|cx| {
             cx.default_global::<Toasts>().items.retain(|x| x.id != id);
             cx.refresh_windows();
         });
@@ -303,7 +338,12 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<D
 }
 
 /// Secondary action with an optional icon.
-pub fn pill(id: impl Into<ElementId>, icon_name: Option<&str>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+pub fn pill(
+    id: impl Into<ElementId>,
+    icon_name: Option<&str>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let p = pal(cx);
     let label: SharedString = label.into();
     div()
@@ -328,12 +368,23 @@ pub fn pill(id: impl Into<ElementId>, icon_name: Option<&str>, label: impl Into<
         .hover(move |s| s.bg(p.hover))
         .active(move |s| s.bg(p.hover))
         .focus_visible(move |s| s.border_color(p.text))
-        .aria_label(if label.is_empty() { SharedString::from("More options") } else { label.clone() })
-        .when_some(icon_name.map(str::to_string), |d, n| d.child(icon(&n).size_4().text_color(p.text)))
+        .aria_label(if label.is_empty() {
+            SharedString::from("More options")
+        } else {
+            label.clone()
+        })
+        .when_some(icon_name.map(str::to_string), |d, n| {
+            d.child(icon(&n).size_4().text_color(p.text))
+        })
         .when(!label.is_empty(), |d| d.child(label))
 }
 
-pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool, cx: &App) -> Stateful<Div> {
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let p = pal(cx);
     div()
         .id(id.into())
@@ -353,8 +404,14 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .when(active, |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
-        .when(!active, move |d| d.bg(p.chip).text_color(p.text).hover(move |s| s.bg(p.hover)))
+        .when(active, |d| {
+            d.bg(p.chip_active_bg).text_color(p.chip_active_fg)
+        })
+        .when(!active, move |d| {
+            d.bg(p.chip)
+                .text_color(p.text)
+                .hover(move |s| s.bg(p.hover))
+        })
         .child(label.into())
 }
 
@@ -362,7 +419,10 @@ pub fn spinner(cx: &App) -> impl IntoElement {
     let p = pal(cx);
     let reduced = crate::store::settings_snapshot().reduced_motion;
     let body = if reduced {
-        icon("loader-circle").size_8().text_color(p.text2).into_any_element()
+        icon("loader-circle")
+            .size_8()
+            .text_color(p.text2)
+            .into_any_element()
     } else {
         icon("loader-circle")
             .size_8()
@@ -388,12 +448,30 @@ pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Di
         .py_20()
         .w_full()
         .child(icon(icon_name).size_10().text_color(p.text3))
-        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()))
-        .child(div().text_sm().text_color(p.text2).max_w(px(480.)).text_center().child(subtitle.to_string()))
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(p.text2)
+                .max_w(px(480.))
+                .text_center()
+                .child(subtitle.to_string()),
+        )
 }
 
 pub fn error_state(err: &str, cx: &App) -> Div {
-    empty_state("circle-alert", "Something went wrong", &friendly_error(err), cx)
+    empty_state(
+        "circle-alert",
+        "Something went wrong",
+        &friendly_error(err),
+        cx,
+    )
 }
 
 /// One readable line instead of raw HTTP bodies or error chains.
@@ -407,11 +485,23 @@ pub fn friendly_error(err: &str) -> String {
     match status {
         Some(404) => return "This page isn't available.".into(),
         Some(429) => return "YouTube is rate limiting requests. Try again in a minute.".into(),
-        Some(s) if (400..500).contains(&s) => return format!("YouTube rejected the request (HTTP {s})."),
+        Some(s) if (400..500).contains(&s) => {
+            return format!("YouTube rejected the request (HTTP {s}).");
+        }
         Some(s) if s >= 500 => return format!("YouTube had a problem (HTTP {s}). Try again."),
         _ => {}
     }
-    if ["dns", "timed out", "timeout", "connect", "network", "resolve"].iter().any(|k| lower.contains(k)) {
+    if [
+        "dns",
+        "timed out",
+        "timeout",
+        "connect",
+        "network",
+        "resolve",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
         return "Couldn't reach YouTube. Check your connection.".into();
     }
     if lower.contains("recording is not available") {
@@ -431,7 +521,11 @@ pub fn friendly_error(err: &str) -> String {
     let line = ["visionOS: ", "Android VR: ", "Innertube: ", "yt-dlp: "]
         .iter()
         .fold(line, |l, p| l.strip_prefix(p).unwrap_or(l));
-    if line.chars().count() > 160 { format!("{}…", line.chars().take(160).collect::<String>()) } else { line.to_string() }
+    if line.chars().count() > 160 {
+        format!("{}…", line.chars().take(160).collect::<String>())
+    } else {
+        line.to_string()
+    }
 }
 
 pub fn avatar(url: Option<&str>, size: Pixels, name: &str, cx: &App) -> AnyElement {
@@ -446,8 +540,24 @@ pub fn avatar(url: Option<&str>, size: Pixels, name: &str, cx: &App) -> AnyEleme
             .rounded_full()
             .object_fit(ObjectFit::Cover)
             .with_fallback({
-                let n = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                move || div().size_full().rounded_full().bg(rgb(0x5c6bc0)).flex().items_center().justify_center().text_color(white()).child(n.clone()).into_any_element()
+                let n = name
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string();
+                move || {
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(rgb(0x5c6bc0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(white())
+                        .child(n.clone())
+                        .into_any_element()
+                }
             })
             .into_any_element(),
         _ => div()
@@ -459,7 +569,13 @@ pub fn avatar(url: Option<&str>, size: Pixels, name: &str, cx: &App) -> AnyEleme
             .items_center()
             .justify_center()
             .text_color(p.text)
-            .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+            .child(
+                name.chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string(),
+            )
             .into_any_element(),
     }
 }
@@ -483,7 +599,9 @@ pub const BRAND_VIOLET: u32 = 0x7A3CF5;
 /// The logo, in the current accent colour.
 pub fn logo(size: Pixels) -> Img {
     let accent = app_icon::icon_accent(crate::store::settings_snapshot().accent);
-    img(SharedString::from(format!("brand/logo-{accent:06x}.svg"))).size(size).flex_none()
+    img(SharedString::from(format!("brand/logo-{accent:06x}.svg")))
+        .size(size)
+        .flex_none()
 }
 
 /// "WeTube Stream" wordmark next to the logo.
@@ -542,8 +660,12 @@ mod palette_tests {
                     for background in [p.bg, p.surface, p.surface2, p.hover, p.chip] {
                         let a = luminance(hex(foreground));
                         let b = luminance(hex(background));
-                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                            "dark={dark} oled={oled} hc={hc}, {:06x} on {:06x}", hex(foreground), hex(background));
+                        assert!(
+                            (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                            "dark={dark} oled={oled} hc={hc}, {:06x} on {:06x}",
+                            hex(foreground),
+                            hex(background)
+                        );
                     }
                 }
             }
@@ -552,7 +674,10 @@ mod palette_tests {
 
     #[test]
     fn accent_labels_meet_text_contrast() {
-        for color in super::app_icon::ACCENTS.into_iter().chain([0, 0xffffff, 0x757575, 0x767676]) {
+        for color in super::app_icon::ACCENTS
+            .into_iter()
+            .chain([0, 0xffffff, 0x757575, 0x767676])
+        {
             let a = luminance(color);
             let b = luminance(contrast_foreground(color));
             assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{color:06x}");
@@ -565,7 +690,10 @@ mod palette_tests {
         for appearance in [Light, VibrantLight, Dark, VibrantDark] {
             assert!(!super::theme_is_dark("light", Some(appearance)));
             assert!(super::theme_is_dark("dark", Some(appearance)));
-            assert_eq!(super::theme_is_dark("system", Some(appearance)), matches!(appearance, Dark | VibrantDark));
+            assert_eq!(
+                super::theme_is_dark("system", Some(appearance)),
+                matches!(appearance, Dark | VibrantDark)
+            );
         }
         assert!(super::theme_is_dark("system", None));
         assert!(super::theme_is_dark("unknown", Some(Light)));

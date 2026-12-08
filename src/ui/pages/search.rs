@@ -73,8 +73,13 @@ impl SearchPage {
                 match res {
                     Ok(p) => {
                         if let Some(items) = this.items.ready_mut() {
-                            let seen: std::collections::HashSet<String> = items.iter().filter_map(|i| i.as_video().map(|v| v.id.clone())).collect();
-                            items.extend(p.items.into_iter().filter(|i| i.as_video().map(|v| !seen.contains(&v.id)).unwrap_or(true)));
+                            let seen: std::collections::HashSet<String> = items
+                                .iter()
+                                .filter_map(|i| i.as_video().map(|v| v.id.clone()))
+                                .collect();
+                            items.extend(p.items.into_iter().filter(|i| {
+                                i.as_video().map(|v| !seen.contains(&v.id)).unwrap_or(true)
+                            }));
                         }
                         this.continuation = p.continuation;
                     }
@@ -86,14 +91,26 @@ impl SearchPage {
         .detach();
     }
 
-    fn filter_group(&self, title: &str, options: &[(&str, u8)], current: u8, set: fn(&mut SearchFilter, u8), cx: &mut Context<Self>) -> Div {
+    fn filter_group(
+        &self,
+        title: &str,
+        options: &[(&str, u8)],
+        current: u8,
+        set: fn(&mut SearchFilter, u8),
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(150.))
-            .child(div().pb_3().mb_2().border_b_1().border_color(p.border).text_xs().font_weight(FontWeight::BOLD).text_color(p.text).child(title.to_uppercase()));
+        let mut col = div().flex().flex_col().flex_1().min_w(px(150.)).child(
+            div()
+                .pb_3()
+                .mb_2()
+                .border_b_1()
+                .border_color(p.border)
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text)
+                .child(title.to_uppercase()),
+        );
         for (label, v) in options {
             let v = *v;
             let active = current == v && v != 0;
@@ -117,7 +134,13 @@ impl SearchPage {
         col
     }
 
-    fn feature(&self, label: &str, on: bool, toggle: fn(&mut SearchFilter), cx: &mut Context<Self>) -> Stateful<Div> {
+    fn feature(
+        &self,
+        label: &str,
+        on: bool,
+        toggle: fn(&mut SearchFilter),
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let p = pal(cx);
         div()
             .id(SharedString::from(format!("feat-{label}")))
@@ -140,7 +163,13 @@ impl Render for SearchPage {
         let p = pal(cx);
         let s = store::settings_snapshot();
         let has_more = self.continuation.is_some();
-        maybe_load_more(&self.scroll, &mut self.loading_more, has_more, cx, |this, cx| this.load_more(cx));
+        maybe_load_more(
+            &self.scroll,
+            &mut self.loading_more,
+            has_more,
+            cx,
+            |this, cx| this.load_more(cx),
+        );
         let width = content_width(cx).min(px(1280.));
         let thumb_w = if width < px(900.) { px(240.) } else { px(360.) };
         let f = self.filter;
@@ -163,11 +192,21 @@ impl Render for SearchPage {
             .pb_2()
             .child(
                 div().flex().flex_wrap().gap_2().children(
-                    [("All", 0u8), ("Videos", 1), ("Channels", 2), ("Playlists", 3), ("Movies", 4)].into_iter().map(|(l, k)| {
-                        chip(SharedString::from(format!("t-{l}")), l, f.kind == k, cx).on_click(cx.listener(move |this, _, _, cx| {
-                            this.filter.kind = k;
-                            this.load(cx);
-                        }))
+                    [
+                        ("All", 0u8),
+                        ("Videos", 1),
+                        ("Channels", 2),
+                        ("Playlists", 3),
+                        ("Movies", 4),
+                    ]
+                    .into_iter()
+                    .map(|(l, k)| {
+                        chip(SharedString::from(format!("t-{l}")), l, f.kind == k, cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.filter.kind = k;
+                                this.load(cx);
+                            }),
+                        )
                     }),
                 ),
             )
@@ -177,10 +216,18 @@ impl Render for SearchPage {
                     .items_center()
                     .gap_2()
                     .when(active_filters > 0, |d| {
-                        d.child(pill("filters-reset", Some("rotate-ccw"), crate::i18n::t("search.reset"), cx).on_click(cx.listener(|this, _, _, cx| {
-                            this.filter = SearchFilter::default();
-                            this.load(cx);
-                        })))
+                        d.child(
+                            pill(
+                                "filters-reset",
+                                Some("rotate-ccw"),
+                                crate::i18n::t("search.reset"),
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filter = SearchFilter::default();
+                                this.load(cx);
+                            })),
+                        )
                     })
                     .child(
                         pill(
@@ -208,24 +255,83 @@ impl Render for SearchPage {
                 .mb_4()
                 .rounded_xl()
                 .bg(p.surface)
-                .child(self.filter_group("Upload date", &[("Last hour", 1), ("Today", 2), ("This week", 3), ("This month", 4), ("This year", 5)], f.date, |f, v| f.date = v, cx))
-                .child(self.filter_group("Type", &[("Video", 1), ("Channel", 2), ("Playlist", 3), ("Movie", 4)], f.kind, |f, v| f.kind = v, cx))
-                .child(self.filter_group("Duration", &[("Under 4 minutes", 1), ("4 - 20 minutes", 3), ("Over 20 minutes", 2)], f.duration, |f, v| f.duration = v, cx))
+                .child(self.filter_group(
+                    "Upload date",
+                    &[
+                        ("Last hour", 1),
+                        ("Today", 2),
+                        ("This week", 3),
+                        ("This month", 4),
+                        ("This year", 5),
+                    ],
+                    f.date,
+                    |f, v| f.date = v,
+                    cx,
+                ))
+                .child(self.filter_group(
+                    "Type",
+                    &[("Video", 1), ("Channel", 2), ("Playlist", 3), ("Movie", 4)],
+                    f.kind,
+                    |f, v| f.kind = v,
+                    cx,
+                ))
+                .child(self.filter_group(
+                    "Duration",
+                    &[
+                        ("Under 4 minutes", 1),
+                        ("4 - 20 minutes", 3),
+                        ("Over 20 minutes", 2),
+                    ],
+                    f.duration,
+                    |f, v| f.duration = v,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_w(px(150.))
-                        .child(div().pb_3().mb_2().border_b_1().border_color(p.border).text_xs().font_weight(FontWeight::BOLD).text_color(p.text).child("FEATURES"))
+                        .child(
+                            div()
+                                .pb_3()
+                                .mb_2()
+                                .border_b_1()
+                                .border_color(p.border)
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child("FEATURES"),
+                        )
                         .child(self.feature("Live", f.live, |f| f.live ^= true, cx))
                         .child(self.feature("4K", f.four_k, |f| f.four_k ^= true, cx))
                         .child(self.feature("HD", f.hd, |f| f.hd ^= true, cx))
-                        .child(self.feature("Subtitles/CC", f.subtitles, |f| f.subtitles ^= true, cx))
-                        .child(self.feature("Creative Commons", f.creative_commons, |f| f.creative_commons ^= true, cx))
+                        .child(self.feature(
+                            "Subtitles/CC",
+                            f.subtitles,
+                            |f| f.subtitles ^= true,
+                            cx,
+                        ))
+                        .child(self.feature(
+                            "Creative Commons",
+                            f.creative_commons,
+                            |f| f.creative_commons ^= true,
+                            cx,
+                        ))
                         .child(self.feature("HDR", f.hdr, |f| f.hdr ^= true, cx)),
                 )
-                .child(self.filter_group("Sort by", &[("Relevance", 0), ("Upload date", 2), ("View count", 3), ("Rating", 1)], f.sort, |f, v| f.sort = v, cx))
+                .child(self.filter_group(
+                    "Sort by",
+                    &[
+                        ("Relevance", 0),
+                        ("Upload date", 2),
+                        ("View count", 3),
+                        ("Rating", 1),
+                    ],
+                    f.sort,
+                    |f, v| f.sort = v,
+                    cx,
+                ))
         });
         let body: AnyElement = match &self.items {
             Load::Loading => spinner(cx).into_any_element(),
@@ -252,7 +358,14 @@ impl Render for SearchPage {
                             .border_t_1()
                             .border_b_1()
                             .border_color(p.border)
-                            .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon("zap").text_color(p.accent))
+                                    .child(section_title("Shorts", cx)),
+                            )
                             .child(
                                 div()
                                     .id("search-shorts-row")
@@ -260,12 +373,19 @@ impl Render for SearchPage {
                                     .gap_4()
                                     .w_full()
                                     .overflow_x_scroll()
-                                    .children(shorts.iter().take(6).map(|v| shorts_card(v, px(190.), cx))),
+                                    .children(
+                                        shorts.iter().take(6).map(|v| shorts_card(v, px(190.), cx)),
+                                    ),
                             ),
                     );
                 }
                 if items.is_empty() {
-                    col = col.child(empty_state("search-x", "No results found", "Try different keywords or remove filters", cx));
+                    col = col.child(empty_state(
+                        "search-x",
+                        "No results found",
+                        "Try different keywords or remove filters",
+                        cx,
+                    ));
                 }
                 if self.loading_more {
                     col = col.child(spinner(cx));
@@ -274,13 +394,15 @@ impl Render for SearchPage {
             }
         };
         page_scroll("search-scroll", &self.scroll).child(
-            div()
-                .flex()
-                .justify_center()
-                .px_6()
-                .pt_4()
-                .pb_24()
-                .child(div().w(width).flex().flex_col().child(header).children(filters).child(body)),
+            div().flex().justify_center().px_6().pt_4().pb_24().child(
+                div()
+                    .w(width)
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .children(filters)
+                    .child(body),
+            ),
         )
     }
 }

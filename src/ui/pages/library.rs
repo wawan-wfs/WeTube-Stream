@@ -24,8 +24,16 @@ pub struct HistoryPage {
     yt_loading_more: bool,
 }
 
-fn only_videos(items: Vec<crate::api::types::Item>) -> impl Iterator<Item = crate::api::types::VideoItem> {
-    items.into_iter().filter_map(|i| if let crate::api::types::Item::Video(v) = i { Some(v) } else { None })
+fn only_videos(
+    items: Vec<crate::api::types::Item>,
+) -> impl Iterator<Item = crate::api::types::VideoItem> {
+    items.into_iter().filter_map(|i| {
+        if let crate::api::types::Item::Video(v) = i {
+            Some(v)
+        } else {
+            None
+        }
+    })
 }
 
 impl HistoryPage {
@@ -41,7 +49,11 @@ impl HistoryPage {
             filter,
             scroll: ScrollHandle::new(),
             limit: 100,
-            tab: if signed_in { HistTab::Account } else { HistTab::Device },
+            tab: if signed_in {
+                HistTab::Account
+            } else {
+                HistTab::Device
+            },
             show_insights: true,
             yt: None,
             yt_cont: None,
@@ -80,7 +92,8 @@ impl HistoryPage {
                 if let Ok(page) = res {
                     t.yt_cont = page.continuation;
                     if let Some(Load::Ready(list)) = &mut t.yt {
-                        let seen: std::collections::HashSet<String> = list.iter().map(|v| v.id.clone()).collect();
+                        let seen: std::collections::HashSet<String> =
+                            list.iter().map(|v| v.id.clone()).collect();
                         list.extend(only_videos(page.items).filter(|v| !seen.contains(&v.id)));
                     }
                 }
@@ -94,19 +107,48 @@ impl HistoryPage {
         let mut list = div().flex().flex_col().gap_4().flex_1().min_w_0();
         let has_more = self.yt_cont.is_some();
         let shown: Vec<crate::api::types::VideoItem> = match &self.yt {
-            None => return list.child(empty_state("history", "Sign in to see your YouTube watch history", "", cx)),
+            None => {
+                return list.child(empty_state(
+                    "history",
+                    "Sign in to see your YouTube watch history",
+                    "",
+                    cx,
+                ));
+            }
             Some(Load::Loading) => return list.child(loading_row(cx)),
             Some(Load::Error(e)) => {
                 let e = e.clone();
-                return list.child(empty_state("cloud-off", "Could not load your YouTube history", &e, cx));
+                return list.child(empty_state(
+                    "cloud-off",
+                    "Could not load your YouTube history",
+                    &e,
+                    cx,
+                ));
             }
             Some(Load::Ready(videos)) => {
                 let ql = q.to_lowercase();
-                videos.iter().filter(|v| ql.is_empty() || v.title.to_lowercase().contains(&ql) || v.channel_name.to_lowercase().contains(&ql)).cloned().collect()
+                videos
+                    .iter()
+                    .filter(|v| {
+                        ql.is_empty()
+                            || v.title.to_lowercase().contains(&ql)
+                            || v.channel_name.to_lowercase().contains(&ql)
+                    })
+                    .cloned()
+                    .collect()
             }
         };
         if shown.is_empty() {
-            list = list.child(empty_state("history", if q.is_empty() { "Your YouTube watch history is empty" } else { "No matches" }, "", cx));
+            list = list.child(empty_state(
+                "history",
+                if q.is_empty() {
+                    "Your YouTube watch history is empty"
+                } else {
+                    "No matches"
+                },
+                "",
+                cx,
+            ));
         }
         for v in &shown {
             let id = v.id.clone();
@@ -116,10 +158,14 @@ impl HistoryPage {
                     .items_start()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(video_row(v, thumb_w, cx)))
-                    .child(icon_button(SharedString::from(format!("yhx-{}", v.id)), "x", cx).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove_account_entry(id.clone(), cx);
-                    }))),
+                    .child(
+                        icon_button(SharedString::from(format!("yhx-{}", v.id)), "x", cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_account_entry(id.clone(), cx);
+                            }),
+                        ),
+                    ),
             );
         }
         if has_more {
@@ -130,8 +176,12 @@ impl HistoryPage {
 
     /// Removes an entry from the YouTube history (and this device's), restoring it if that fails.
     fn remove_account_entry(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(Load::Ready(list)) = &mut self.yt else { return };
-        let Some(pos) = list.iter().position(|v| v.id == id) else { return };
+        let Some(Load::Ready(list)) = &mut self.yt else {
+            return;
+        };
+        let Some(pos) = list.iter().position(|v| v.id == id) else {
+            return;
+        };
         let removed = list.remove(pos);
         store::history_remove(&id);
         cx.default_global::<Watched>().0.remove(&id);
@@ -145,7 +195,13 @@ impl HistoryPage {
                     if let Some(Load::Ready(list)) = &mut t.yt {
                         list.insert(pos.min(list.len()), removed);
                     }
-                    toast(cx, format!("Couldn't remove it from YouTube: {}", crate::ui::friendly_error(&e.to_string())));
+                    toast(
+                        cx,
+                        format!(
+                            "Couldn't remove it from YouTube: {}",
+                            crate::ui::friendly_error(&e.to_string())
+                        ),
+                    );
                     cx.notify();
                 }
             });
@@ -157,9 +213,21 @@ impl HistoryPage {
         let p = pal(cx);
         let mut list = div().flex().flex_col().gap_1().flex_1().min_w_0();
         let ql = q.to_lowercase();
-        let items: Vec<String> = store::search_history("", 500).into_iter().filter(|s| ql.is_empty() || s.to_lowercase().contains(&ql)).collect();
+        let items: Vec<String> = store::search_history("", 500)
+            .into_iter()
+            .filter(|s| ql.is_empty() || s.to_lowercase().contains(&ql))
+            .collect();
         if items.is_empty() {
-            return list.child(empty_state("search", if q.is_empty() { "No searches yet" } else { "No matches" }, "Searches made in this app show here", cx));
+            return list.child(empty_state(
+                "search",
+                if q.is_empty() {
+                    "No searches yet"
+                } else {
+                    "No matches"
+                },
+                "Searches made in this app show here",
+                cx,
+            ));
         }
         for (i, item) in items.into_iter().enumerate() {
             let (a, b) = (item.clone(), item.clone());
@@ -176,12 +244,23 @@ impl HistoryPage {
                     .hover(|d| d.bg(p.hover))
                     .on_click(move |_, window, cx| navigate(Route::Search(a.clone()), window, cx))
                     .child(icon("history").size_4().text_color(p.text2))
-                    .child(div().flex_1().min_w_0().truncate().text_color(p.text).child(item))
-                    .child(icon_button(SharedString::from(format!("shx-{i}")), "x", cx).on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        store::search_history_remove(&b);
-                        cx.notify();
-                    }))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.text)
+                            .child(item),
+                    )
+                    .child(
+                        icon_button(SharedString::from(format!("shx-{i}")), "x", cx).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                store::search_history_remove(&b);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             );
         }
         list
@@ -190,7 +269,12 @@ impl HistoryPage {
 
 fn loading_row(cx: &App) -> Div {
     let p = pal(cx);
-    div().py_6().flex().justify_center().text_color(p.text2).child("Loading…")
+    div()
+        .py_6()
+        .flex()
+        .justify_center()
+        .text_color(p.text2)
+        .child("Loading…")
 }
 
 impl Render for HistoryPage {
@@ -198,7 +282,11 @@ impl Render for HistoryPage {
         let p = pal(cx);
         let s = store::settings_snapshot();
         let q = self.filter.read(cx).value().to_string();
-        let mut entries = if self.tab == HistTab::Device { store::history_list(&q, self.limit) } else { Vec::new() };
+        let mut entries = if self.tab == HistTab::Device {
+            store::history_list(&q, self.limit)
+        } else {
+            Vec::new()
+        };
         if near_bottom(&self.scroll, 800.0) {
             match self.tab {
                 HistTab::Device if entries.len() >= self.limit => {
@@ -218,24 +306,50 @@ impl Render for HistoryPage {
         let signed_in = crate::api::auth::signed_in();
         let mut tabs = div().flex().flex_wrap().gap_2();
         let tab_defs: Vec<(HistTab, &str)> = if signed_in {
-            vec![(HistTab::Account, "YouTube history"), (HistTab::Device, "On this device"), (HistTab::Searches, "Searches")]
+            vec![
+                (HistTab::Account, "YouTube history"),
+                (HistTab::Device, "On this device"),
+                (HistTab::Searches, "Searches"),
+            ]
         } else {
-            vec![(HistTab::Device, "Watched"), (HistTab::Searches, "Searches")]
+            vec![
+                (HistTab::Device, "Watched"),
+                (HistTab::Searches, "Searches"),
+            ]
         };
         for (t, label) in tab_defs {
-            tabs = tabs.child(chip(SharedString::from(format!("ht-{label}")), label, self.tab == t, cx).on_click(cx.listener(move |this, _, _, cx| {
-                this.tab = t;
-                cx.notify();
-            })));
+            tabs = tabs.child(
+                chip(
+                    SharedString::from(format!("ht-{label}")),
+                    label,
+                    self.tab == t,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = t;
+                    cx.notify();
+                })),
+            );
         }
         let mut list = div().flex().flex_col().gap_4().flex_1().min_w_0();
         let mut cur_day = String::new();
         for h in &entries {
             let day = chrono::DateTime::from_timestamp(h.watched_at, 0)
-                .map(|d| d.with_timezone(&chrono::Local).format("%A, %B %-d, %Y").to_string())
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%A, %B %-d, %Y")
+                        .to_string()
+                })
                 .unwrap_or_default();
             if day != cur_day {
-                list = list.child(div().pt_4().text_lg().font_weight(FontWeight::BOLD).text_color(p.text).child(day.clone()));
+                list = list.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(day.clone()),
+                );
                 cur_day = day;
             }
             let id = h.video.id.clone();
@@ -244,13 +358,21 @@ impl Render for HistoryPage {
                     .flex()
                     .items_start()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(video_row(&h.video, thumb_w, cx)))
-                    .child(icon_button(SharedString::from(format!("hx-{}", h.video.id)), "x", cx).on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        store::history_remove(&id);
-                        cx.default_global::<Watched>().0.remove(&id);
-                        crate::ui::app::refresh_all_pages(cx);
-                    }))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(video_row(&h.video, thumb_w, cx)),
+                    )
+                    .child(
+                        icon_button(SharedString::from(format!("hx-{}", h.video.id)), "x", cx)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                store::history_remove(&id);
+                                cx.default_global::<Watched>().0.remove(&id);
+                                crate::ui::app::refresh_all_pages(cx);
+                            })),
+                    ),
             );
         }
         if self.tab == HistTab::Account {
@@ -258,7 +380,16 @@ impl Render for HistoryPage {
         } else if self.tab == HistTab::Searches {
             list = self.search_list(&q, cx);
         } else if entries.is_empty() {
-            list = list.child(empty_state("history", if q.is_empty() { "Your watch history is empty" } else { "No matches" }, "", cx));
+            list = list.child(empty_state(
+                "history",
+                if q.is_empty() {
+                    "Your watch history is empty"
+                } else {
+                    "No matches"
+                },
+                "",
+                cx,
+            ));
         }
         let side = div()
             .flex()
@@ -290,12 +421,19 @@ impl Render for HistoryPage {
                     cx.notify();
                 })),
             );
-        let insights = self.show_insights.then(store::watch_insights).filter(|i| i.total_videos > 0);
+        let insights = self
+            .show_insights
+            .then(store::watch_insights)
+            .filter(|i| i.total_videos > 0);
         let fmt_time = |secs: f64| {
             let s = secs.max(0.0) as u64;
             let h = s / 3600;
             let m = (s % 3600) / 60;
-            if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+            if h > 0 {
+                format!("{h}h {m}m")
+            } else {
+                format!("{m}m")
+            }
         };
         let insights_card = insights.map(|ins| {
             let kpi = |ic: &'static str, label: &'static str, val: String| {
@@ -320,7 +458,13 @@ impl Render for HistoryPage {
                             .child(icon(ic).size_3p5().text_color(p.accent))
                             .child(label),
                     )
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(p.text).child(val))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text)
+                            .child(val),
+                    )
             };
             let max_ch_secs = ins
                 .top_channels
@@ -337,28 +481,46 @@ impl Render for HistoryPage {
                 .border_1()
                 .border_color(p.border)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon("chart-column").size_4().text_color(p.accent))
-                                .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(crate::i18n::t("hist.insights"))),
-                        ),
+                    div().flex().items_center().justify_between().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon("chart-column").size_4().text_color(p.accent))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(crate::i18n::t("hist.insights")),
+                            ),
+                    ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_3()
-                        .child(kpi("play", crate::i18n::t("hist.videos"), ins.total_videos.to_string()))
-                        .child(kpi("clock", crate::i18n::t("hist.watch_time"), fmt_time(ins.total_watched_secs)))
-                        .child(kpi("award", crate::i18n::t("hist.completed"), ins.completed_videos.to_string()))
-                        .child(kpi("flame", crate::i18n::t("hist.streak"), format!("{}d", ins.streak_days))),
+                        .child(kpi(
+                            "play",
+                            crate::i18n::t("hist.videos"),
+                            ins.total_videos.to_string(),
+                        ))
+                        .child(kpi(
+                            "clock",
+                            crate::i18n::t("hist.watch_time"),
+                            fmt_time(ins.total_watched_secs),
+                        ))
+                        .child(kpi(
+                            "award",
+                            crate::i18n::t("hist.completed"),
+                            ins.completed_videos.to_string(),
+                        ))
+                        .child(kpi(
+                            "flame",
+                            crate::i18n::t("hist.streak"),
+                            format!("{}d", ins.streak_days),
+                        )),
                 )
                 .when(!ins.top_channels.is_empty(), |d| {
                     d.child(
@@ -367,16 +529,49 @@ impl Render for HistoryPage {
                             .flex_col()
                             .gap_1p5()
                             .pt_1()
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text2).child(crate::i18n::t("hist.top_channels")))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text2)
+                                    .child(crate::i18n::t("hist.top_channels")),
+                            )
                             .children(ins.top_channels.iter().map(|ch| {
                                 let ratio = (ch.watched_secs / max_ch_secs).clamp(0.06, 1.0) as f32;
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(div().w(px(160.)).text_xs().text_color(p.text).truncate().child(ch.channel_name.clone()))
-                                    .child(div().flex_1().h(px(6.)).rounded_full().bg(p.chip).child(div().h_full().w(relative(ratio)).rounded_full().bg(p.accent)))
-                                    .child(div().w(px(88.)).flex_none().text_right().text_xs().text_color(p.text2).child(format!("{} • {}", ch.videos, fmt_time(ch.watched_secs))))
+                                    .child(
+                                        div()
+                                            .w(px(160.))
+                                            .text_xs()
+                                            .text_color(p.text)
+                                            .truncate()
+                                            .child(ch.channel_name.clone()),
+                                    )
+                                    .child(
+                                        div().flex_1().h(px(6.)).rounded_full().bg(p.chip).child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(ratio))
+                                                .rounded_full()
+                                                .bg(p.accent),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(88.))
+                                            .flex_none()
+                                            .text_right()
+                                            .text_xs()
+                                            .text_color(p.text2)
+                                            .child(format!(
+                                                "{} • {}",
+                                                ch.videos,
+                                                fmt_time(ch.watched_secs)
+                                            )),
+                                    )
                             })),
                     )
                 })
@@ -401,7 +596,13 @@ impl Render for HistoryPage {
                             .flex_col()
                             .gap_1p5()
                             .pt_1()
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text2).child(crate::i18n::t("hist.activity")))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text2)
+                                    .child(crate::i18n::t("hist.activity")),
+                            )
                             .child(weeks),
                     )
                 })
@@ -421,10 +622,24 @@ impl Render for HistoryPage {
                             .flex_wrap()
                             .gap_2()
                             .child(section_title(crate::i18n::t("nav.history"), cx).text_3xl())
-                            .child(pill("h-insights", Some("chart-column"), if self.show_insights { crate::i18n::t("hist.hide_insights") } else { crate::i18n::t("hist.show_insights") }, cx).on_click(cx.listener(|this, _, _, cx| {
-                                this.show_insights ^= true;
-                                cx.notify();
-                            }))),
+                            .child(
+                                pill(
+                                    "h-insights",
+                                    Some("chart-column"),
+                                    if self.show_insights {
+                                        crate::i18n::t("hist.hide_insights")
+                                    } else {
+                                        crate::i18n::t("hist.show_insights")
+                                    },
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.show_insights ^= true;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     )
                     .child(tabs)
                     .children(insights_card)
@@ -449,11 +664,15 @@ pub struct LibraryPage {
 
 impl LibraryPage {
     pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.note_filter.read(cx).focus_handle(cx).is_focused(window)
+        self.note_filter
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let note_filter = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("lib.search_notes")));
+        let note_filter = cx
+            .new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("lib.search_notes")));
         let note_sub = cx.observe(&note_filter, |_, _, cx| cx.notify());
         let mut s = Self {
             scroll: ScrollHandle::new(),
@@ -498,14 +717,36 @@ impl Render for LibraryPage {
                     .w(w)
                     .cursor_pointer()
                     .on_click(move |_, window, cx| navigate(Route::LocalPlaylist(id), window, cx))
-                    .child(playlist_thumb(pl.thumbnail.clone(), Some(format!("{} videos", pl.count)), w, w * (9. / 16.), cx))
+                    .child(playlist_thumb(
+                        pl.thumbnail.clone(),
+                        Some(format!("{} videos", pl.count)),
+                        w,
+                        w * (9. / 16.),
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(pl.protected, |d| d.child(icon(if pl.name == "Watch later" { "clock" } else { "heart" }).size_4().text_color(p.text2)))
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(pl.name.clone())),
+                            .when(pl.protected, |d| {
+                                d.child(
+                                    icon(if pl.name == "Watch later" {
+                                        "clock"
+                                    } else {
+                                        "heart"
+                                    })
+                                    .size_4()
+                                    .text_color(p.text2),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(pl.name.clone()),
+                            ),
                     )
                     .child(div().text_xs().text_color(p.text2).child("Local • Private"))
                     .into_any_element()
@@ -530,10 +771,16 @@ impl Render for LibraryPage {
                 .child(icon("plus").size_8().text_color(p.text2))
                 .child(div().text_sm().text_color(p.text2).child("New playlist"))
                 .on_click(|_, window, cx| {
-                    prompt_text("New playlist", "Playlist name", window, cx, |name, _, cx| {
-                        store::playlist_create(&name);
-                        cx.refresh_windows();
-                    });
+                    prompt_text(
+                        "New playlist",
+                        "Playlist name",
+                        window,
+                        cx,
+                        |name, _, cx| {
+                            store::playlist_create(&name);
+                            cx.refresh_windows();
+                        },
+                    );
                 })
                 .into_any_element(),
         );
@@ -550,13 +797,23 @@ impl Render for LibraryPage {
             for n in &notes {
                 let secs = n.timestamp_secs.max(0.0) as u64;
                 let ts = crate::api::json::format_duration(secs);
-                let title = if n.video_title.is_empty() { &n.video_id } else { &n.video_title };
-                out.push_str(&format!("- **{title}** ([{ts}](https://youtu.be/{}?t={secs})): {}\n", n.video_id, n.note));
+                let title = if n.video_title.is_empty() {
+                    &n.video_id
+                } else {
+                    &n.video_title
+                };
+                out.push_str(&format!(
+                    "- **{title}** ([{ts}](https://youtu.be/{}?t={secs})): {}\n",
+                    n.video_id, n.note
+                ));
             }
             out
         });
         let has_any_notes = !store::video_notes_all("", 1).is_empty();
-        let history: Vec<_> = store::history_list("", 12).into_iter().map(|h| h.video).collect();
+        let history: Vec<_> = store::history_list("", 12)
+            .into_iter()
+            .map(|h| h.video)
+            .collect();
         let (_, hw) = grid_columns(width, 220.0);
         page_scroll("lib-scroll", &self.scroll).child(
             div()
@@ -578,70 +835,139 @@ impl Render for LibraryPage {
                                     .items_center()
                                     .justify_between()
                                     .child(section_title("History", cx))
-                                    .child(pill("lib-hist", None, "View all", cx).on_click(|_, window, cx| navigate(Route::History, window, cx))),
+                                    .child(pill("lib-hist", None, "View all", cx).on_click(
+                                        |_, window, cx| navigate(Route::History, window, cx),
+                                    )),
                             )
-                            .child(div().flex().gap_4().overflow_hidden().children(history.iter().take(6).map(|v| video_card(v, hw, true, cx)))),
+                            .child(div().flex().gap_4().overflow_hidden().children(
+                                history.iter().take(6).map(|v| video_card(v, hw, true, cx)),
+                            )),
                     )
                 })
-                .when_some(self.yt.as_ref().map(|l| match l {
-                    Load::Loading => spinner(cx).into_any_element(),
-                    Load::Error(e) => div().text_sm().text_color(p.text2).child(format!("Could not load your YouTube playlists: {e}")).into_any_element(),
-                    Load::Ready(l) if l.is_empty() => div().text_sm().text_color(p.text2).child("No playlists on your account yet").into_any_element(),
-                    Load::Ready(l) => grid(l.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width).into_any_element(),
-                }), |d, body| {
-                    d.child(div().flex().flex_col().gap_4().child(section_title("Your YouTube playlists", cx)).child(body))
-                })
-                .child(div().flex().flex_col().gap_4().child(section_title("On this computer", cx)).child(grid(cards, width)))
-                .when(has_any_notes, |d| {
-                    let note_cards = notes
-                        .into_iter()
-                        .map(|n| {
-                            let nid = n.id;
-                            let vid = n.video_id.clone();
-                            let ts = n.timestamp_secs;
+                .when_some(
+                    self.yt.as_ref().map(|l| match l {
+                        Load::Loading => spinner(cx).into_any_element(),
+                        Load::Error(e) => div()
+                            .text_sm()
+                            .text_color(p.text2)
+                            .child(format!("Could not load your YouTube playlists: {e}"))
+                            .into_any_element(),
+                        Load::Ready(l) if l.is_empty() => div()
+                            .text_sm()
+                            .text_color(p.text2)
+                            .child("No playlists on your account yet")
+                            .into_any_element(),
+                        Load::Ready(l) => {
+                            grid(l.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width)
+                                .into_any_element()
+                        }
+                    }),
+                    |d, body| {
+                        d.child(
                             div()
-                                .id(SharedString::from(format!("ln-{nid}")))
                                 .flex()
                                 .flex_col()
-                                .gap_2()
-                                .w(w)
-                                .p_3()
-                                .rounded_xl()
-                                .bg(p.surface)
-                                .border_1()
-                                .border_color(p.border)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.hover))
-                                .on_click(move |_, window, cx| navigate(Route::Watch { id: vid.clone(), playlist: None, start: Some(ts) }, window, cx))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(p.accent)
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.on_accent)
-                                                .child(crate::api::json::format_duration(ts as u64)),
+                                .gap_4()
+                                .child(section_title("Your YouTube playlists", cx))
+                                .child(body),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(section_title("On this computer", cx))
+                        .child(grid(cards, width)),
+                )
+                .when(has_any_notes, |d| {
+                    let note_cards =
+                        notes
+                            .into_iter()
+                            .map(|n| {
+                                let nid = n.id;
+                                let vid = n.video_id.clone();
+                                let ts = n.timestamp_secs;
+                                div()
+                                    .id(SharedString::from(format!("ln-{nid}")))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .w(w)
+                                    .p_3()
+                                    .rounded_xl()
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover))
+                                    .on_click(move |_, window, cx| {
+                                        navigate(
+                                            Route::Watch {
+                                                id: vid.clone(),
+                                                playlist: None,
+                                                start: Some(ts),
+                                            },
+                                            window,
+                                            cx,
                                         )
-                                        .child(icon_button(SharedString::from(format!("lnd-{nid}")), "trash-2", cx).size_7().on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            store::video_note_delete(nid);
-                                            crate::player::controller::player(cx).update(cx, |p, _| p.refresh_note_markers());
-                                            cx.refresh_windows();
-                                        })),
-                                )
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(n.note))
-                                .child(div().text_xs().text_color(p.text2).truncate().child(if n.video_title.is_empty() { n.video_id } else { n.video_title }))
-                                .into_any_element()
-                        })
-                        .collect();
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(p.accent)
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.on_accent)
+                                                    .child(crate::api::json::format_duration(
+                                                        ts as u64,
+                                                    )),
+                                            )
+                                            .child(
+                                                icon_button(
+                                                    SharedString::from(format!("lnd-{nid}")),
+                                                    "trash-2",
+                                                    cx,
+                                                )
+                                                .size_7()
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    store::video_note_delete(nid);
+                                                    crate::player::controller::player(cx)
+                                                        .update(cx, |p, _| {
+                                                            p.refresh_note_markers()
+                                                        });
+                                                    cx.refresh_windows();
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .line_clamp(2)
+                                            .child(n.note),
+                                    )
+                                    .child(div().text_xs().text_color(p.text2).truncate().child(
+                                        if n.video_title.is_empty() {
+                                            n.video_id
+                                        } else {
+                                            n.video_title
+                                        },
+                                    ))
+                                    .into_any_element()
+                            })
+                            .collect();
                     let tag_bar = div()
                         .flex()
                         .flex_wrap()
@@ -659,18 +985,50 @@ impl Render for LibraryPage {
                                 .rounded_full()
                                 .bg(p.chip)
                                 .child(icon("search").size_4().text_color(p.text2))
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.note_filter).appearance(false).cleanable(true))),
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.note_filter)
+                                            .appearance(false)
+                                            .cleanable(true),
+                                    ),
+                                ),
                         )
-                        .children([("", "All"), ("[key]", "Key"), ("[quote]", "Quote"), ("[code]", "Code")].into_iter().enumerate().map(|(ti, (tag, lbl))| {
-                            chip(SharedString::from(format!("lntg-{ti}")), lbl, note_tag == tag, cx).on_click(cx.listener(move |this, _, _, cx| {
-                                this.note_tag = tag;
-                                cx.notify();
-                            }))
-                        }))
+                        .children(
+                            [
+                                ("", "All"),
+                                ("[key]", "Key"),
+                                ("[quote]", "Quote"),
+                                ("[code]", "Code"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ti, (tag, lbl))| {
+                                chip(
+                                    SharedString::from(format!("lntg-{ti}")),
+                                    lbl,
+                                    note_tag == tag,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.note_tag = tag;
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        )
                         .when_some(notes_md_export, |el, md| {
-                            el.child(pill("lib-notes-exp", Some("copy"), "Export MD", cx).on_click(move |_, _, cx| {
-                                copy_to_clipboard_with_label(md.clone(), "All notes copied as Markdown", cx);
-                            }))
+                            el.child(
+                                pill("lib-notes-exp", Some("copy"), "Export MD", cx).on_click(
+                                    move |_, _, cx| {
+                                        copy_to_clipboard_with_label(
+                                            md.clone(),
+                                            "All notes copied as Markdown",
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )
                         });
                     d.child(
                         div()
@@ -697,7 +1055,10 @@ impl Render for LibraryPage {
                             .flex_col()
                             .gap_4()
                             .child(section_title("Saved playlists", cx))
-                            .child(grid(saved.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width)),
+                            .child(grid(
+                                saved.iter().map(|pl| playlist_card(pl, w, cx)).collect(),
+                                width,
+                            )),
                     )
                 }),
         )

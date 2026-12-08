@@ -28,7 +28,7 @@ fn sort_feed_videos(vids: &mut Vec<&VideoItem>, mode: u8) {
     match mode {
         1 => vids.sort_by_key(|v| v.duration_secs.unwrap_or(u64::MAX)),
         2 => vids.sort_by_key(|v| std::cmp::Reverse(v.duration_secs.unwrap_or(0))),
-        3 => vids.sort_by(|a, b| a.channel_name.to_lowercase().cmp(&b.channel_name.to_lowercase())),
+        3 => vids.sort_by_key(|a| a.channel_name.to_lowercase()),
         _ => {}
     }
 }
@@ -73,7 +73,10 @@ impl FeedPage {
             shown: 60,
         };
         s.load_cached();
-        let stale = s.last_updated.map(|t| crate::api::json::now() - t > 30 * 60).unwrap_or(true);
+        let stale = s
+            .last_updated
+            .map(|t| crate::api::json::now() - t > 30 * 60)
+            .unwrap_or(true);
         if crate::api::auth::signed_in() || (stale && !store::subscriptions().is_empty()) {
             s.refresh(cx);
         }
@@ -81,7 +84,12 @@ impl FeedPage {
     }
 
     fn filter(&self) -> Option<Vec<String>> {
-        self.profile.and_then(|id| store::profiles().into_iter().find(|p| p.id == id).map(|p| p.channels))
+        self.profile.and_then(|id| {
+            store::profiles()
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.channels)
+        })
     }
 
     fn load_cached(&mut self) {
@@ -99,12 +107,21 @@ impl FeedPage {
         self.progress.0.store(0, Ordering::SeqCst);
         let filter = self.filter();
         let account = crate::api::auth::signed_in() && filter.is_none();
-        self.progress.1.store(if account { 0 } else { store::subscriptions().len() }, Ordering::SeqCst);
+        self.progress.1.store(
+            if account {
+                0
+            } else {
+                store::subscriptions().len()
+            },
+            Ordering::SeqCst,
+        );
         let prog = self.progress.clone();
         // UI ticker for progress
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
                 let go = this
                     .update(cx, |t, cx| {
                         cx.notify();
@@ -120,15 +137,14 @@ impl FeedPage {
         cx.spawn(async move |this, cx| {
             let res = blocking(move || {
                 // signed in: the account's own subscriptions feed, one request instead of one per channel
-                if account {
-                    if let Ok(mut v) = crate::api::auth::subscriptions_videos(4) {
-                        if !v.is_empty() {
-                            // it isn't in date order, and the day headings repeat
-                            // ("Yesterday", "This week", "Yesterday") unless it is
-                            crate::feed::sort_feed(&mut v);
-                            return (v, 0);
-                        }
-                    }
+                if account
+                    && let Ok(mut v) = crate::api::auth::subscriptions_videos(4)
+                    && !v.is_empty()
+                {
+                    // it isn't in date order, and the day headings repeat
+                    // ("Yesterday", "This week", "Yesterday") unless it is
+                    crate::feed::sort_feed(&mut v);
+                    return (v, 0);
                 }
                 crate::feed::refresh(filter, move |d, t| {
                     prog.0.store(d, Ordering::SeqCst);
@@ -172,25 +188,50 @@ impl Render for FeedPage {
                             div()
                                 .flex()
                                 .gap_3()
-                                .child(pill("go-signin", Some("circle-user"), "Sign in", cx).on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx)))
-                                .child(pill("go-import", Some("upload"), "Import subscriptions", cx).on_click(|_, window, cx| navigate(Route::Settings, window, cx))),
+                                .child(
+                                    pill("go-signin", Some("circle-user"), "Sign in", cx).on_click(
+                                        |_, window, cx| crate::ui::app::open_sign_in(window, cx),
+                                    ),
+                                )
+                                .child(
+                                    pill("go-import", Some("upload"), "Import subscriptions", cx)
+                                        .on_click(|_, window, cx| {
+                                            navigate(Route::Settings, window, cx)
+                                        }),
+                                ),
                         ),
                 )
                 .into_any_element();
         }
         let profiles = store::profiles();
-        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", crate::i18n::t("subs.all_channels"), self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
-            t.profile = None;
-            t.load_cached();
-            cx.notify();
-        })));
-        for pr in &profiles {
-            let id = pr.id;
-            bar = bar.child(chip(SharedString::from(format!("pf-{id}")), pr.name.clone(), self.profile == Some(id), cx).on_click(cx.listener(move |t, _, _, cx| {
-                t.profile = Some(id);
+        let mut bar = div().flex().items_center().gap_2().flex_wrap().child(
+            chip(
+                "pf-all",
+                crate::i18n::t("subs.all_channels"),
+                self.profile.is_none(),
+                cx,
+            )
+            .on_click(cx.listener(|t, _, _, cx| {
+                t.profile = None;
                 t.load_cached();
                 cx.notify();
-            })));
+            })),
+        );
+        for pr in &profiles {
+            let id = pr.id;
+            bar = bar.child(
+                chip(
+                    SharedString::from(format!("pf-{id}")),
+                    pr.name.clone(),
+                    self.profile == Some(id),
+                    cx,
+                )
+                .on_click(cx.listener(move |t, _, _, cx| {
+                    t.profile = Some(id);
+                    t.load_cached();
+                    cx.notify();
+                })),
+            );
         }
         bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_2());
         for (k, id, l) in [
@@ -202,35 +243,71 @@ impl Render for FeedPage {
             if k == Kind::Shorts && s.hide_shorts {
                 continue;
             }
-            bar = bar.child(chip(SharedString::from(format!("k-{id}")), l, self.kind == k, cx).on_click(cx.listener(move |t, _, _, cx| {
-                t.kind = k;
-                cx.notify();
-            })));
+            bar = bar.child(
+                chip(SharedString::from(format!("k-{id}")), l, self.kind == k, cx).on_click(
+                    cx.listener(move |t, _, _, cx| {
+                        t.kind = k;
+                        cx.notify();
+                    }),
+                ),
+            );
         }
         bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_1());
-        for (d_id, label) in [(0u8, crate::i18n::t("subs.any_dur")), (1u8, "< 5m"), (2u8, "5–20m"), (3u8, "> 20m")] {
-            bar = bar.child(chip(SharedString::from(format!("dur-{d_id}")), label, self.dur_filter == d_id, cx).on_click(cx.listener(move |t, _, _, cx| {
-                t.dur_filter = d_id;
-                cx.notify();
-            })));
+        for (d_id, label) in [
+            (0u8, crate::i18n::t("subs.any_dur")),
+            (1u8, "< 5m"),
+            (2u8, "5–20m"),
+            (3u8, "> 20m"),
+        ] {
+            bar = bar.child(
+                chip(
+                    SharedString::from(format!("dur-{d_id}")),
+                    label,
+                    self.dur_filter == d_id,
+                    cx,
+                )
+                .on_click(cx.listener(move |t, _, _, cx| {
+                    t.dur_filter = d_id;
+                    cx.notify();
+                })),
+            );
         }
         bar = bar.child(div().w(px(1.)).h_6().bg(p.border).mx_1());
-        bar = bar.child(chip("unwatched-chip", crate::i18n::t("subs.unwatched_only"), self.unwatched_only, cx).on_click(cx.listener(|t, _, _, cx| {
-            t.unwatched_only ^= true;
-            cx.notify();
-        })));
+        bar = bar.child(
+            chip(
+                "unwatched-chip",
+                crate::i18n::t("subs.unwatched_only"),
+                self.unwatched_only,
+                cx,
+            )
+            .on_click(cx.listener(|t, _, _, cx| {
+                t.unwatched_only ^= true;
+                cx.notify();
+            })),
+        );
         for (sm, key) in [
             (0u8, "subs.sort_newest"),
             (1u8, "subs.sort_shortest"),
             (2u8, "subs.sort_longest"),
             (3u8, "subs.sort_channel"),
         ] {
-            bar = bar.child(chip(SharedString::from(format!("sort-{sm}")), crate::i18n::t(key), self.sort_mode == sm, cx).on_click(cx.listener(move |t, _, _, cx| {
-                t.sort_mode = sm;
-                cx.notify();
-            })));
+            bar = bar.child(
+                chip(
+                    SharedString::from(format!("sort-{sm}")),
+                    crate::i18n::t(key),
+                    self.sort_mode == sm,
+                    cx,
+                )
+                .on_click(cx.listener(move |t, _, _, cx| {
+                    t.sort_mode = sm;
+                    cx.notify();
+                })),
+            );
         }
-        let (done, total) = (self.progress.0.load(Ordering::SeqCst), self.progress.1.load(Ordering::SeqCst));
+        let (done, total) = (
+            self.progress.0.load(Ordering::SeqCst),
+            self.progress.1.load(Ordering::SeqCst),
+        );
         let q = self.search.read(cx).value().trim().to_lowercase();
         let kind = self.kind;
         let dur_filter = self.dur_filter;
@@ -240,7 +317,11 @@ impl Render for FeedPage {
             .iter()
             .filter(|v| !store::is_filtered(v, &s))
             .filter(|v| !((s.hide_watched_in_feed || unwatched_only) && is_watched(&v.id, cx)))
-            .filter(|v| q.is_empty() || v.title.to_lowercase().contains(&q) || v.channel_name.to_lowercase().contains(&q))
+            .filter(|v| {
+                q.is_empty()
+                    || v.title.to_lowercase().contains(&q)
+                    || v.channel_name.to_lowercase().contains(&q)
+            })
             .filter(|v| match kind {
                 Kind::All => true,
                 Kind::Videos => !v.is_short && !v.is_live,
@@ -251,55 +332,110 @@ impl Render for FeedPage {
             .collect();
         sort_feed_videos(&mut vids, self.sort_mode);
         let play_list: Vec<VideoItem> = vids.iter().take(100).map(|v| (*v).clone()).collect();
-        let header = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .pb_4()
-            .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .w(px(210.))
-                            .max_w_full()
-                            .px_3()
-                            .h_8()
-                            .rounded_full()
-                            .bg(p.chip)
-                            .child(icon("search").size_4().text_color(p.text2))
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false).cleanable(true))),
-                    )
-                    .when(!play_list.is_empty(), |d| {
-                        d.child(pill("feed-play", Some("play"), crate::i18n::t("subs.play_queue"), cx).on_click(move |_, window, cx| {
-                            let first = play_list[0].id.clone();
-                            crate::player::controller::player(cx).update(cx, |p, _| {
-                                p.queue = play_list.clone();
-                                p.queue_pos = Some(0);
-                            });
-                            navigate(Route::Watch { id: first, playlist: None, start: None }, window, cx);
-                        }))
-                    })
-                    .when_some(self.last_updated.filter(|_| !self.refreshing), |d, t| d.child(div().text_xs().text_color(p.text2).child(format!("Updated {}", crate::api::json::relative_from_ts(t)))))
-                    .when(self.refreshing, |d| d.child(div().text_xs().text_color(p.text2).child(if total == 0 { "Refreshing…".to_string() } else { format!("Refreshing {done}/{total}…") })))
-                    .child(
-                        pill("hide-watched", Some(if s.hide_watched_in_feed { "eye-off" } else { "eye" }), if s.hide_watched_in_feed { crate::i18n::t("subs.watched_hidden") } else { crate::i18n::t("subs.hide_watched") }, cx).on_click(|_, _, cx| {
-                            store::update_settings(|s| s.hide_watched_in_feed ^= true);
-                            cx.refresh_windows();
-                        }),
-                    )
-                    .child(pill("refresh", Some("refresh-cw"), crate::i18n::t("subs.refresh"), cx).on_click(cx.listener(|t, _, _, cx| t.refresh(cx))))
-                    .child(pill("manage", Some("users"), crate::i18n::t("nav.manage"), cx).on_click(|_, window, cx| navigate(Route::Channels, window, cx))),
-            );
+        let header =
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .pb_4()
+                .child(bar)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w(px(210.))
+                                .max_w_full()
+                                .px_3()
+                                .h_8()
+                                .rounded_full()
+                                .bg(p.chip)
+                                .child(icon("search").size_4().text_color(p.text2))
+                                .child(div().flex_1().min_w_0().child(
+                                    Input::new(&self.search).appearance(false).cleanable(true),
+                                )),
+                        )
+                        .when(!play_list.is_empty(), |d| {
+                            d.child(
+                                pill(
+                                    "feed-play",
+                                    Some("play"),
+                                    crate::i18n::t("subs.play_queue"),
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    let first = play_list[0].id.clone();
+                                    crate::player::controller::player(cx).update(cx, |p, _| {
+                                        p.queue = play_list.clone();
+                                        p.queue_pos = Some(0);
+                                    });
+                                    navigate(
+                                        Route::Watch {
+                                            id: first,
+                                            playlist: None,
+                                            start: None,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        })
+                        .when_some(self.last_updated.filter(|_| !self.refreshing), |d, t| {
+                            d.child(div().text_xs().text_color(p.text2).child(format!(
+                                "Updated {}",
+                                crate::api::json::relative_from_ts(t)
+                            )))
+                        })
+                        .when(self.refreshing, |d| {
+                            d.child(div().text_xs().text_color(p.text2).child(if total == 0 {
+                                "Refreshing…".to_string()
+                            } else {
+                                format!("Refreshing {done}/{total}…")
+                            }))
+                        })
+                        .child(
+                            pill(
+                                "hide-watched",
+                                Some(if s.hide_watched_in_feed {
+                                    "eye-off"
+                                } else {
+                                    "eye"
+                                }),
+                                if s.hide_watched_in_feed {
+                                    crate::i18n::t("subs.watched_hidden")
+                                } else {
+                                    crate::i18n::t("subs.hide_watched")
+                                },
+                                cx,
+                            )
+                            .on_click(|_, _, cx| {
+                                store::update_settings(|s| s.hide_watched_in_feed ^= true);
+                                cx.refresh_windows();
+                            }),
+                        )
+                        .child(
+                            pill(
+                                "refresh",
+                                Some("refresh-cw"),
+                                crate::i18n::t("subs.refresh"),
+                                cx,
+                            )
+                            .on_click(cx.listener(|t, _, _, cx| t.refresh(cx))),
+                        )
+                        .child(
+                            pill("manage", Some("users"), crate::i18n::t("nav.manage"), cx)
+                                .on_click(|_, window, cx| navigate(Route::Channels, window, cx)),
+                        ),
+                );
         let total_vids = vids.len();
         let body: AnyElement = if vids.is_empty() && self.refreshing {
             spinner(cx).into_any_element()
@@ -307,10 +443,20 @@ impl Render for FeedPage {
             empty_state("inbox", "No videos", "", cx).into_any_element()
         } else if kind == Kind::Shorts {
             let (_, w) = grid_columns(width, 200.0);
-            grid(vids.iter().take(self.shown).map(|v| shorts_card(v, w, cx)).collect(), width).into_any_element()
+            grid(
+                vids.iter()
+                    .take(self.shown)
+                    .map(|v| shorts_card(v, w, cx))
+                    .collect(),
+                width,
+            )
+            .into_any_element()
         } else if self.sort_mode != 0 {
             let mut col = div().flex().flex_col().gap_8().child(grid(
-                vids.iter().take(self.shown).map(|v| video_card(v, card_w, true, cx)).collect(),
+                vids.iter()
+                    .take(self.shown)
+                    .map(|v| video_card(v, card_w, true, cx))
+                    .collect(),
                 width,
             ));
             if self.shown < total_vids {
@@ -341,7 +487,14 @@ impl Render for FeedPage {
                 let b = bucket(v.published_ts);
                 if cur != Some(b) {
                     if let Some(c) = cur {
-                        col = col.child(div().flex().flex_col().gap_4().child(section_title(c, cx)).child(grid(std::mem::take(&mut group), width)));
+                        col = col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(section_title(c, cx))
+                                .child(grid(std::mem::take(&mut group), width)),
+                        );
                     }
                     cur = Some(b);
                 }
@@ -349,14 +502,23 @@ impl Render for FeedPage {
                 group.push(video_card(&v2, card_w, true, cx));
             }
             if let Some(c) = cur {
-                col = col.child(div().flex().flex_col().gap_4().child(section_title(c, cx)).child(grid(group, width)));
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(section_title(c, cx))
+                        .child(grid(group, width)),
+                );
             }
             if self.shown < total_vids {
                 col = col.child(spinner(cx));
             }
             col.into_any_element()
         };
-        page_scroll("feed-scroll", &self.scroll).child(div().px_6().pt_4().pb_24().child(header).child(body)).into_any_element()
+        page_scroll("feed-scroll", &self.scroll)
+            .child(div().px_6().pt_4().pb_24().child(header).child(body))
+            .into_any_element()
     }
 }
 
@@ -376,7 +538,11 @@ impl ChannelsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter channels"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-        Self { filter, scroll: ScrollHandle::new(), profile: None }
+        Self {
+            filter,
+            scroll: ScrollHandle::new(),
+            profile: None,
+        }
     }
 }
 
@@ -384,52 +550,89 @@ impl Render for ChannelsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let q = self.filter.read(cx).value().to_lowercase();
-        let subs: Vec<store::Subscription> = store::subscriptions().into_iter().filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q)).collect();
+        let subs: Vec<store::Subscription> = store::subscriptions()
+            .into_iter()
+            .filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q))
+            .collect();
         let profiles = store::profiles();
-        let cur_profile = self.profile.and_then(|id| profiles.iter().find(|p| p.id == id).cloned());
-        let mut pbar = div().flex().items_center().gap_2().flex_wrap().child(chip("mp-none", "All", self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
-            t.profile = None;
-            cx.notify();
-        })));
+        let cur_profile = self
+            .profile
+            .and_then(|id| profiles.iter().find(|p| p.id == id).cloned());
+        let mut pbar = div().flex().items_center().gap_2().flex_wrap().child(
+            chip("mp-none", "All", self.profile.is_none(), cx).on_click(cx.listener(
+                |t, _, _, cx| {
+                    t.profile = None;
+                    cx.notify();
+                },
+            )),
+        );
         for pr in &profiles {
             let id = pr.id;
             pbar = pbar.child(
-                chip(SharedString::from(format!("mp-{id}")), format!("{} ({})", pr.name, pr.channels.len()), self.profile == Some(id), cx).on_click(cx.listener(move |t, _, _, cx| {
+                chip(
+                    SharedString::from(format!("mp-{id}")),
+                    format!("{} ({})", pr.name, pr.channels.len()),
+                    self.profile == Some(id),
+                    cx,
+                )
+                .on_click(cx.listener(move |t, _, _, cx| {
                     t.profile = Some(id);
                     cx.notify();
                 })),
             );
         }
         pbar = pbar
-            .child(pill("mp-new", Some("plus"), "New profile", cx).on_click(|_, window, cx| {
-                prompt_text("New profile", "Profile name (e.g. Music, Tech)", window, cx, |name, _, cx| {
-                    let colors = [0x3ea6ff, 0xff4e45, 0x2ba640, 0xffa000, 0xab47bc, 0x26c6da];
-                    let c = colors[store::profiles().len() % colors.len()];
-                    store::create_profile(&name, c);
-                    cx.refresh_windows();
-                });
-            }))
+            .child(
+                pill("mp-new", Some("plus"), "New profile", cx).on_click(|_, window, cx| {
+                    prompt_text(
+                        "New profile",
+                        "Profile name (e.g. Music, Tech)",
+                        window,
+                        cx,
+                        |name, _, cx| {
+                            let colors =
+                                [0x3ea6ff, 0xff4e45, 0x2ba640, 0xffa000, 0xab47bc, 0x26c6da];
+                            let c = colors[store::profiles().len() % colors.len()];
+                            store::create_profile(&name, c);
+                            cx.refresh_windows();
+                        },
+                    );
+                }),
+            )
             .when_some(self.profile, |d, id| {
-                d.child(pill("mp-del", Some("trash-2"), "Delete profile", cx).on_click(cx.listener(move |t, _, window, cx| {
-                    let ent = cx.entity().downgrade();
-                    confirm("Delete profile?", "Channels stay subscribed.", "Delete", window, cx, move |_, cx| {
-                        store::delete_profile(id);
-                        if let Some(e) = ent.upgrade() {
-                            e.update(cx, |t, cx| {
-                                t.profile = None;
-                                cx.notify();
-                            });
-                        }
-                    });
-                    let _ = t;
-                })))
+                d.child(
+                    pill("mp-del", Some("trash-2"), "Delete profile", cx).on_click(cx.listener(
+                        move |t, _, window, cx| {
+                            let ent = cx.entity().downgrade();
+                            confirm(
+                                "Delete profile?",
+                                "Channels stay subscribed.",
+                                "Delete",
+                                window,
+                                cx,
+                                move |_, cx| {
+                                    store::delete_profile(id);
+                                    if let Some(e) = ent.upgrade() {
+                                        e.update(cx, |t, cx| {
+                                            t.profile = None;
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            );
+                            let _ = t;
+                        },
+                    )),
+                )
             });
         let mut list = div().flex().flex_col().gap_1();
         for s in &subs {
             let cid = s.channel_id.clone();
             let cid2 = s.channel_id.clone();
             let name = s.name.clone();
-            let in_profile = cur_profile.as_ref().map(|pr| pr.channels.contains(&s.channel_id));
+            let in_profile = cur_profile
+                .as_ref()
+                .map(|pr| pr.channels.contains(&s.channel_id));
             let pid = self.profile;
             list = list.child(
                 div()
@@ -451,27 +654,44 @@ impl Render for ChannelsPage {
                             .text_color(p.text)
                             .cursor_pointer()
                             .child(s.name.clone())
-                            .on_click(move |_, window, cx| navigate(Route::Channel(cid.clone()), window, cx)),
+                            .on_click(move |_, window, cx| {
+                                navigate(Route::Channel(cid.clone()), window, cx)
+                            }),
                     )
                     .when_some(in_profile.zip(pid), |d, (inp, pid)| {
                         let cid3 = s.channel_id.clone();
                         d.child(
-                            pill(SharedString::from(format!("mpt-{}", s.channel_id)), Some(if inp { "square-check" } else { "square" }), "In profile", cx).on_click(move |_, _, cx| {
+                            pill(
+                                SharedString::from(format!("mpt-{}", s.channel_id)),
+                                Some(if inp { "square-check" } else { "square" }),
+                                "In profile",
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
                                 store::set_profile_channel(pid, &cid3, !inp);
                                 cx.refresh_windows();
                             }),
                         )
                     })
                     .child(
-                        icon_button(SharedString::from(format!("mpm-{}", s.channel_id)), "ellipsis-vertical", cx).on_click(move |ev, window, cx| {
+                        icon_button(
+                            SharedString::from(format!("mpm-{}", s.channel_id)),
+                            "ellipsis-vertical",
+                            cx,
+                        )
+                        .on_click(move |ev, window, cx| {
                             let mut items = Vec::new();
                             for pr in store::profiles() {
                                 let member = pr.channels.contains(&cid2);
                                 let c = cid2.clone();
-                                items.push(MenuItem::new(if member { "square-check" } else { "square" }, format!("Profile: {}", pr.name), move |_, cx| {
-                                    store::set_profile_channel(pr.id, &c, !member);
-                                    cx.refresh_windows();
-                                }));
+                                items.push(MenuItem::new(
+                                    if member { "square-check" } else { "square" },
+                                    format!("Profile: {}", pr.name),
+                                    move |_, cx| {
+                                        store::set_profile_channel(pr.id, &c, !member);
+                                        cx.refresh_windows();
+                                    },
+                                ));
                             }
                             let c = cid2.clone();
                             let n = name.clone();
@@ -502,8 +722,23 @@ impl Render for ChannelsPage {
                             .justify_between()
                             .flex_wrap()
                             .gap_4()
-                            .child(section_title(format!("Subscriptions ({})", store::subscriptions().len()), cx))
-                            .child(div().w(px(260.)).max_w_full().px_3().py_1().rounded_full().border_1().border_color(p.border).child(Input::new(&self.filter).appearance(false).cleanable(true))),
+                            .child(section_title(
+                                format!("Subscriptions ({})", store::subscriptions().len()),
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(260.))
+                                    .max_w_full()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .child(
+                                        Input::new(&self.filter).appearance(false).cleanable(true),
+                                    ),
+                            ),
                     )
                     .child(pbar)
                     .child(list),
@@ -531,14 +766,35 @@ mod tests {
 
     #[test]
     fn sort_videos_orders_by_mode() {
-        let a = VideoItem { id: "1".into(), channel_name: "Beta".into(), duration_secs: Some(600), ..Default::default() };
-        let b = VideoItem { id: "2".into(), channel_name: "Alpha".into(), duration_secs: Some(120), ..Default::default() };
+        let a = VideoItem {
+            id: "1".into(),
+            channel_name: "Beta".into(),
+            duration_secs: Some(600),
+            ..Default::default()
+        };
+        let b = VideoItem {
+            id: "2".into(),
+            channel_name: "Alpha".into(),
+            duration_secs: Some(120),
+            ..Default::default()
+        };
         let mut refs = vec![&a, &b];
         sort_feed_videos(&mut refs, 1);
-        assert_eq!(refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), vec!["2", "1"]);
+        assert_eq!(
+            refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["2", "1"]
+        );
         sort_feed_videos(&mut refs, 2);
-        assert_eq!(refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), vec!["1", "2"]);
+        assert_eq!(
+            refs.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
         sort_feed_videos(&mut refs, 3);
-        assert_eq!(refs.iter().map(|v| v.channel_name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Beta"]);
+        assert_eq!(
+            refs.iter()
+                .map(|v| v.channel_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "Beta"]
+        );
     }
 }

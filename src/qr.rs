@@ -44,8 +44,7 @@ fn gf_mul(a: u8, b: u8) -> u8 {
 
 fn rs_generator(ec_len: usize) -> Vec<u8> {
     let mut poly = vec![1u8];
-    for i in 0..ec_len {
-        let root = GF_EXP[i];
+    for &root in &GF_EXP[..ec_len] {
         let mut next = vec![0u8; poly.len() + 1];
         for j in 0..poly.len() {
             next[j] ^= poly[j];
@@ -81,11 +80,46 @@ struct VersionSpec {
 
 // ISO/IEC 18004 ECC-L specs for Versions 2–6 (Byte mode).
 const SPECS: &[VersionSpec] = &[
-    VersionSpec { version: 2, blocks: 1, data_per_block: 34, ec_per_block: 10, max_bytes: 32, align_second: 18 },
-    VersionSpec { version: 3, blocks: 1, data_per_block: 55, ec_per_block: 15, max_bytes: 53, align_second: 22 },
-    VersionSpec { version: 4, blocks: 1, data_per_block: 80, ec_per_block: 20, max_bytes: 78, align_second: 26 },
-    VersionSpec { version: 5, blocks: 1, data_per_block: 108, ec_per_block: 26, max_bytes: 106, align_second: 30 },
-    VersionSpec { version: 6, blocks: 2, data_per_block: 68, ec_per_block: 18, max_bytes: 134, align_second: 34 },
+    VersionSpec {
+        version: 2,
+        blocks: 1,
+        data_per_block: 34,
+        ec_per_block: 10,
+        max_bytes: 32,
+        align_second: 18,
+    },
+    VersionSpec {
+        version: 3,
+        blocks: 1,
+        data_per_block: 55,
+        ec_per_block: 15,
+        max_bytes: 53,
+        align_second: 22,
+    },
+    VersionSpec {
+        version: 4,
+        blocks: 1,
+        data_per_block: 80,
+        ec_per_block: 20,
+        max_bytes: 78,
+        align_second: 26,
+    },
+    VersionSpec {
+        version: 5,
+        blocks: 1,
+        data_per_block: 108,
+        ec_per_block: 26,
+        max_bytes: 106,
+        align_second: 30,
+    },
+    VersionSpec {
+        version: 6,
+        blocks: 2,
+        data_per_block: 68,
+        ec_per_block: 18,
+        max_bytes: 134,
+        align_second: 34,
+    },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +141,8 @@ impl QrCode {
         let scale = scale.max(1);
         let total_mods = self.size as u32 + quiet_modules * 2;
         let px_dim = total_mods * scale;
-        let mut img = image::RgbaImage::from_pixel(px_dim, px_dim, image::Rgba([255, 255, 255, 255]));
+        let mut img =
+            image::RgbaImage::from_pixel(px_dim, px_dim, image::Rgba([255, 255, 255, 255]));
         for y in 0..self.size {
             for x in 0..self.size {
                 if self.is_dark(x, y) {
@@ -237,7 +272,10 @@ impl QrCode {
             }
         }
         let _ = best_mask;
-        Some(Self { size, modules: best_modules })
+        Some(Self {
+            size,
+            modules: best_modules,
+        })
     }
 }
 
@@ -286,7 +324,14 @@ fn place_alignment(grid: &mut [bool], reserved: &mut [bool], size: usize, second
             for dy in -2_isize..=2 {
                 for dx in -2_isize..=2 {
                     let dark = dx.abs().max(dy.abs()) != 1;
-                    set_fn(grid, reserved, size, (cx as isize + dx) as usize, (cy as isize + dy) as usize, dark);
+                    set_fn(
+                        grid,
+                        reserved,
+                        size,
+                        (cx as isize + dx) as usize,
+                        (cy as isize + dy) as usize,
+                        dark,
+                    );
                 }
             }
         }
@@ -362,8 +407,21 @@ fn place_format(grid: &mut [bool], size: usize, mask: u8) {
     let bit = |i: usize| ((bits >> i) & 1) == 1;
     // Around top-left finder
     let tl_coords = [
-        (0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (7, 8), (8, 8),
-        (8, 7), (8, 5), (8, 4), (8, 3), (8, 2), (8, 1), (8, 0),
+        (0, 8),
+        (1, 8),
+        (2, 8),
+        (3, 8),
+        (4, 8),
+        (5, 8),
+        (7, 8),
+        (8, 8),
+        (8, 7),
+        (8, 5),
+        (8, 4),
+        (8, 3),
+        (8, 2),
+        (8, 1),
+        (8, 0),
     ];
     for (i, &(x, y)) in tl_coords.iter().enumerate() {
         grid[y * size + x] = bit(14 - i);
@@ -412,7 +470,10 @@ fn penalty_score(grid: &[bool], size: usize) -> u32 {
     for r in 0..(size - 1) {
         for c in 0..(size - 1) {
             let v = grid[r * size + c];
-            if grid[r * size + c + 1] == v && grid[(r + 1) * size + c] == v && grid[(r + 1) * size + c + 1] == v {
+            if grid[r * size + c + 1] == v
+                && grid[(r + 1) * size + c] == v
+                && grid[(r + 1) * size + c + 1] == v
+            {
                 score += 3;
             }
         }

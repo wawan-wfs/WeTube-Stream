@@ -23,7 +23,9 @@ pub fn watched_progress(id: &str, cx: &App) -> Option<f32> {
 }
 
 pub fn is_watched(id: &str, cx: &App) -> bool {
-    cx.try_global::<Watched>().map(|w| w.0.contains_key(id)).unwrap_or(false)
+    cx.try_global::<Watched>()
+        .map(|w| w.0.contains_key(id))
+        .unwrap_or(false)
 }
 
 // ───────────────────────── DeArrow lazy lookups ─────────────────────────
@@ -41,7 +43,11 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
     }
     match crate::api::services::branding_cached(&v.id) {
         Some(Some(b)) => {
-            let title = if s.dearrow_titles { b.title.clone().unwrap_or(v.title.clone()) } else { v.title.clone() };
+            let title = if s.dearrow_titles {
+                b.title.clone().unwrap_or(v.title.clone())
+            } else {
+                v.title.clone()
+            };
             let thumb = match (s.dearrow_thumbnails, b.thumbnail_time) {
                 (true, Some(t)) => crate::api::services::dearrow_thumbnail_url(&v.id, t),
                 _ => v.thumbnail.clone(),
@@ -57,7 +63,7 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
                     blocking(move || crate::api::services::dearrow_branding(&id2)).await;
                     // cached now; dropping the mark lets it be looked up again if the cache is trimmed
                     pending().lock().remove(&id);
-                    let _ = cx.update(|cx| cx.refresh_windows());
+                    cx.update(|cx| cx.refresh_windows());
                 })
                 .detach();
             }
@@ -71,10 +77,10 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
 pub fn meta_line(v: &VideoItem) -> String {
     let s = store::settings_snapshot();
     let mut parts = Vec::new();
-    if !s.hide_view_counts {
-        if let Some(vw) = &v.views_text {
-            parts.push(vw.clone());
-        }
+    if !s.hide_view_counts
+        && let Some(vw) = &v.views_text
+    {
+        parts.push(vw.clone());
     }
     if v.is_live {
         if parts.is_empty() {
@@ -115,7 +121,14 @@ fn badge(v: &VideoItem, cx: &App) -> Option<AnyElement> {
     )
 }
 
-pub fn thumbnail(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixels, cx: &App) -> Div {
+pub fn thumbnail(
+    v: &VideoItem,
+    url: String,
+    w: Pixels,
+    h: Pixels,
+    radius: Pixels,
+    cx: &App,
+) -> Div {
     let p = pal(cx);
     let progress = watched_progress(&v.id, cx);
     div()
@@ -129,7 +142,12 @@ pub fn thumbnail(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixel
         // the card's ratio: otherwise the image's own (4:3 for letterboxed
         // sddefault/hqdefault) wins over the size, the image ends up taller than
         // the card and shows top-aligned with the bottom cut off
-        .child(img(SharedString::from(url)).size_full().aspect_ratio(w / h).object_fit(ObjectFit::Cover))
+        .child(
+            img(SharedString::from(url))
+                .size_full()
+                .aspect_ratio(w / h)
+                .object_fit(ObjectFit::Cover),
+        )
         .child(crate::player::preview::slot_marker(&v.id, cx))
         .children(badge(v, cx))
         .when_some(progress.filter(|p| *p > 0.01), |d, pr| {
@@ -149,68 +167,117 @@ pub fn thumbnail(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixel
 pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
     let mut items = Vec::new();
     {
-        let route = if v.is_short { Route::Shorts(Some(v.id.clone())) } else { Route::Watch { id: v.id.clone(), playlist: None, start: None } };
-        items.push(MenuItem::new("app-window", crate::i18n::t("cards.open_tab"), move |window, cx| {
-            crate::ui::app::open_in_new_tab(route.clone(), false, window, cx)
-        }));
+        let route = if v.is_short {
+            Route::Shorts(Some(v.id.clone()))
+        } else {
+            Route::Watch {
+                id: v.id.clone(),
+                playlist: None,
+                start: None,
+            }
+        };
+        items.push(MenuItem::new(
+            "app-window",
+            crate::i18n::t("cards.open_tab"),
+            move |window, cx| crate::ui::app::open_in_new_tab(route.clone(), false, window, cx),
+        ));
     }
     let v_next = v.clone();
-    items.push(MenuItem::new("list-start", crate::i18n::t("cards.play_next"), move |_, cx| {
-        crate::player::controller::enqueue_next(v_next.clone(), cx);
-        toast(cx, "Playing next");
-    }));
+    items.push(MenuItem::new(
+        "list-start",
+        crate::i18n::t("cards.play_next"),
+        move |_, cx| {
+            crate::player::controller::enqueue_next(v_next.clone(), cx);
+            toast(cx, "Playing next");
+        },
+    ));
     let v1 = v.clone();
-    items.push(MenuItem::new("list-plus", crate::i18n::t("cards.add_queue"), move |_, cx| {
-        crate::player::controller::enqueue(v1.clone(), cx);
-        toast(cx, "Added to queue");
-    }));
+    items.push(MenuItem::new(
+        "list-plus",
+        crate::i18n::t("cards.add_queue"),
+        move |_, cx| {
+            crate::player::controller::enqueue(v1.clone(), cx);
+            toast(cx, "Added to queue");
+        },
+    ));
     let v2 = v.clone();
-    items.push(MenuItem::new("clock", "Save to Watch later", move |_, cx| {
-        if let Some(wl) = store::playlists().into_iter().find(|p| p.protected && p.name == "Watch later") {
-            store::playlist_add(wl.id, &v2);
-            toast(cx, "Saved to Watch later");
-        }
-    }));
+    items.push(MenuItem::new(
+        "clock",
+        "Save to Watch later",
+        move |_, cx| {
+            if let Some(wl) = store::playlists()
+                .into_iter()
+                .find(|p| p.protected && p.name == "Watch later")
+            {
+                store::playlist_add(wl.id, &v2);
+                toast(cx, "Saved to Watch later");
+            }
+        },
+    ));
     let v3 = v.clone();
-    items.push(MenuItem::new("bookmark", crate::i18n::t("cards.save_playlist"), move |window, cx| {
-        crate::ui::app::open_save_dialog(v3.clone(), window, cx);
-    }));
+    items.push(MenuItem::new(
+        "bookmark",
+        crate::i18n::t("cards.save_playlist"),
+        move |window, cx| {
+            crate::ui::app::open_save_dialog(v3.clone(), window, cx);
+        },
+    ));
     let v4 = v.clone();
-    items.push(MenuItem::new("download", crate::i18n::t("cards.download"), move |_, cx| {
-        crate::downloads::start(v4.clone(), None, cx);
-    }));
+    items.push(MenuItem::new(
+        "download",
+        crate::i18n::t("cards.download"),
+        move |_, cx| {
+            crate::downloads::start(v4.clone(), None, cx);
+        },
+    ));
     let v5 = v.clone();
-    items.push(MenuItem::new("external-link", crate::i18n::t("player.external"), move |_, cx| {
-        crate::downloads::open_external(&v5.id, cx);
-    }));
+    items.push(MenuItem::new(
+        "external-link",
+        crate::i18n::t("player.external"),
+        move |_, cx| {
+            crate::downloads::open_external(&v5.id, cx);
+        },
+    ));
     let id = v.id.clone();
-    items.push(MenuItem::new("link", crate::i18n::t("cards.copy_link"), move |_, cx| {
-        copy_to_clipboard(format!("https://www.youtube.com/watch?v={id}"), cx);
-    }));
+    items.push(MenuItem::new(
+        "link",
+        crate::i18n::t("cards.copy_link"),
+        move |_, cx| {
+            copy_to_clipboard(format!("https://www.youtube.com/watch?v={id}"), cx);
+        },
+    ));
     let id2 = v.id.clone();
     items.push(MenuItem::new("globe", "Open on YouTube", move |_, _| {
         let _ = open::that(format!("https://www.youtube.com/watch?v={id2}"));
     }));
     if let Some(cid) = v.channel_id.clone() {
         let name = v.channel_name.clone();
-        items.push(MenuItem::new("ban", crate::i18n::t("cards.hide_channel"), move |_, cx| {
-            let (cid, name) = (cid.clone(), name.clone());
-            store::update_settings(|s| {
-                if !s.blocked_channels.iter().any(|(i, _)| *i == cid) {
-                    s.blocked_channels.push((cid, name));
-                }
-            });
-            toast(cx, "Channel blocked. Manage in Settings → Content filters");
-            cx.refresh_windows();
-        }));
+        items.push(MenuItem::new(
+            "ban",
+            crate::i18n::t("cards.hide_channel"),
+            move |_, cx| {
+                let (cid, name) = (cid.clone(), name.clone());
+                store::update_settings(|s| {
+                    if !s.blocked_channels.iter().any(|(i, _)| *i == cid) {
+                        s.blocked_channels.push((cid, name));
+                    }
+                });
+                toast(cx, "Channel blocked. Manage in Settings → Content filters");
+                cx.refresh_windows();
+            },
+        ));
     }
     if is_watched_in_history(&v.id) {
         let id3 = v.id.clone();
-        items.push(MenuItem::new("eye-off", "Remove from history", move |_, cx| {
-            store::history_remove(&id3);
-            cx.default_global::<Watched>().0.remove(&id3);
-            cx.refresh_windows();
-        }));
+        items.push(MenuItem::new(
+            "eye-off",
+            "Remove from history",
+            move |_, cx| {
+                store::history_remove(&id3);
+                cx.default_global::<Watched>().0.remove(&id3);
+                cx.refresh_windows();
+            },
+        ));
     }
     items
 }
@@ -248,7 +315,11 @@ fn more_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
 }
 
 fn watch_route(v: &VideoItem) -> Route {
-    Route::Watch { id: v.id.clone(), playlist: None, start: None }
+    Route::Watch {
+        id: v.id.clone(),
+        playlist: None,
+        start: None,
+    }
 }
 
 // ───────────────────────── grid card (home / subscriptions / channel) ─────────────────────────
@@ -303,7 +374,12 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                                     navigate(r, window, cx);
                                 }
                             })
-                            .child(avatar(v.channel_avatar.as_deref(), px(36.), &v.channel_name, cx)),
+                            .child(avatar(
+                                v.channel_avatar.as_deref(),
+                                px(36.),
+                                &v.channel_name,
+                                cx,
+                            )),
                     )
                 })
                 .child(
@@ -341,7 +417,11 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                         })
                         .child(div().text_sm().text_color(p.text2).truncate().child(meta)),
                 )
-                .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
+                .child(more_button(
+                    SharedString::from(format!("vm-{}", v.id)),
+                    v,
+                    cx,
+                )),
         )
         .into_any_element()
 }
@@ -360,7 +440,11 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
         .cursor_pointer()
         .on_click(move |_, window, cx| {
             let route = if store::settings_snapshot().shorts_in_player {
-                Route::Watch { id: id.clone(), playlist: None, start: None }
+                Route::Watch {
+                    id: id.clone(),
+                    playlist: None,
+                    start: None,
+                }
             } else {
                 Route::Shorts(Some(id.clone()))
             };
@@ -377,10 +461,23 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(title))
-                        .when_some(v.views_text.clone(), |d, vt| d.child(div().text_xs().text_color(p.text2).child(vt))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .line_clamp(2)
+                                .child(title),
+                        )
+                        .when_some(v.views_text.clone(), |d, vt| {
+                            d.child(div().text_xs().text_color(p.text2).child(vt))
+                        }),
                 )
-                .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
+                .child(more_button(
+                    SharedString::from(format!("sm-{}", v.id)),
+                    v,
+                    cx,
+                )),
         )
         .into_any_element()
 }
@@ -401,7 +498,14 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
         .w_full()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(route.clone(), window, cx))
-        .child(thumbnail(v, thumb, thumb_w, thumb_w * (9. / 16.), px(12.), cx))
+        .child(thumbnail(
+            v,
+            thumb,
+            thumb_w,
+            thumb_w * (9. / 16.),
+            px(12.),
+            cx,
+        ))
         .child(
             div()
                 .flex()
@@ -413,8 +517,19 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().flex_1().text_lg().text_color(p.text).line_clamp(2).child(title))
-                        .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_lg()
+                                .text_color(p.text)
+                                .line_clamp(2)
+                                .child(title),
+                        )
+                        .child(more_button(
+                            SharedString::from(format!("vrm-{}", v.id)),
+                            v,
+                            cx,
+                        )),
                 )
                 .child(div().text_xs().text_color(p.text2).child(meta))
                 .when(!v.channel_name.is_empty(), |d| {
@@ -435,7 +550,12 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
                                     navigate(r, window, cx);
                                 }
                             })
-                            .child(avatar(v.channel_avatar.as_deref(), px(24.), &v.channel_name, cx))
+                            .child(avatar(
+                                v.channel_avatar.as_deref(),
+                                px(24.),
+                                &v.channel_name,
+                                cx,
+                            ))
                             .child(v.channel_name.clone()),
                     )
                 })
@@ -447,7 +567,12 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
 }
 
 /// Compact row used for related videos / queues.
-pub fn compact_row(v: &VideoItem, active: bool, on_click: Option<Arc<dyn Fn(&mut Window, &mut App)>>, cx: &mut App) -> AnyElement {
+pub fn compact_row(
+    v: &VideoItem,
+    active: bool,
+    on_click: Option<crate::ui::ToastCallback>,
+    cx: &mut App,
+) -> AnyElement {
     let p = pal(cx);
     let (title, thumb) = branded(v, cx);
     let route = watch_route(v);
@@ -474,11 +599,34 @@ pub fn compact_row(v: &VideoItem, active: bool, on_click: Option<Arc<dyn Fn(&mut
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(title))
-                .child(div().text_xs().text_color(p.text2).truncate().child(v.channel_name.clone()))
-                .child(div().text_xs().text_color(p.text2).truncate().child(meta_line(v))),
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .line_clamp(2)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .truncate()
+                        .child(v.channel_name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .truncate()
+                        .child(meta_line(v)),
+                ),
         )
-        .child(more_button(SharedString::from(format!("crm-{}", v.id)), v, cx))
+        .child(more_button(
+            SharedString::from(format!("crm-{}", v.id)),
+            v,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -498,7 +646,12 @@ pub fn channel_row(c: &ChannelItem, cx: &mut App) -> AnyElement {
         .py_2()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Channel(id.clone()), window, cx))
-        .child(div().w(px(360.)).flex().justify_center().child(avatar(c.avatar.as_deref(), px(136.), &c.name, cx)))
+        .child(div().w(px(360.)).flex().justify_center().child(avatar(
+            c.avatar.as_deref(),
+            px(136.),
+            &c.name,
+            cx,
+        )))
         .child(
             div()
                 .flex()
@@ -509,16 +662,27 @@ pub fn channel_row(c: &ChannelItem, cx: &mut App) -> AnyElement {
                 .child(div().text_lg().text_color(p.text).child(c.name.clone()))
                 .child(
                     div().text_xs().text_color(p.text2).child(
-                        [c.handle.clone(), c.subscribers_text.clone(), c.video_count_text.clone()]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" • "),
+                        [
+                            c.handle.clone(),
+                            c.subscribers_text.clone(),
+                            c.video_count_text.clone(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" • "),
                     ),
                 )
-                .when_some(c.description.clone(), |d, s| d.child(div().text_xs().text_color(p.text2).line_clamp(2).child(s))),
+                .when_some(c.description.clone(), |d, s| {
+                    d.child(div().text_xs().text_color(p.text2).line_clamp(2).child(s))
+                }),
         )
-        .child(subscribe_button(SharedString::from(format!("chs-{}", c.id)), &c2, subscribed, cx))
+        .child(subscribe_button(
+            SharedString::from(format!("chs-{}", c.id)),
+            &c2,
+            subscribed,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -530,13 +694,23 @@ pub fn sync_subscription(channel_id: String, on: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let res = blocking(move || crate::api::auth::subscribe(&channel_id, on)).await;
         if res.is_err() {
-            let _ = cx.update(|cx| toast(cx, "Couldn't update the subscription on your YouTube account"));
+            cx.update(|cx| {
+                toast(
+                    cx,
+                    "Couldn't update the subscription on your YouTube account",
+                )
+            });
         }
     })
     .detach();
 }
 
-pub fn subscribe_button(id: SharedString, c: &ChannelItem, subscribed: bool, cx: &App) -> AnyElement {
+pub fn subscribe_button(
+    id: SharedString,
+    c: &ChannelItem,
+    subscribed: bool,
+    cx: &App,
+) -> AnyElement {
     let p = pal(cx);
     let c = c.clone();
     div()
@@ -551,8 +725,18 @@ pub fn subscribe_button(id: SharedString, c: &ChannelItem, subscribed: bool, cx:
         .cursor_pointer()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .when(subscribed, |d| d.bg(p.chip).text_color(p.text).hover(move |s| s.bg(p.hover)).child(icon("bell").size_4()).child("Subscribed"))
-        .when(!subscribed, |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg).child("Subscribe"))
+        .when(subscribed, |d| {
+            d.bg(p.chip)
+                .text_color(p.text)
+                .hover(move |s| s.bg(p.hover))
+                .child(icon("bell").size_4())
+                .child("Subscribed")
+        })
+        .when(!subscribed, |d| {
+            d.bg(p.chip_active_bg)
+                .text_color(p.chip_active_fg)
+                .child("Subscribe")
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -585,9 +769,23 @@ pub fn channel_card(c: &ChannelItem, width: Pixels, cx: &mut App) -> AnyElement 
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Channel(id.clone()), window, cx))
         .child(avatar(c.avatar.as_deref(), px(104.), &c.name, cx))
-        .child(div().text_base().text_color(p.text).text_center().line_clamp(1).child(c.name.clone()))
-        .when_some(c.subscribers_text.clone(), |d, s| d.child(div().text_xs().text_color(p.text2).child(s)))
-        .child(subscribe_button(SharedString::from(format!("ccs-{}", c.id)), c, subscribed, cx))
+        .child(
+            div()
+                .text_base()
+                .text_color(p.text)
+                .text_center()
+                .line_clamp(1)
+                .child(c.name.clone()),
+        )
+        .when_some(c.subscribers_text.clone(), |d, s| {
+            d.child(div().text_xs().text_color(p.text2).child(s))
+        })
+        .child(subscribe_button(
+            SharedString::from(format!("ccs-{}", c.id)),
+            c,
+            subscribed,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -603,20 +801,46 @@ pub fn playlist_card(pl: &PlaylistItem, width: Pixels, cx: &mut App) -> AnyEleme
         .gap_3()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Playlist(id.clone()), window, cx))
-        .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), width, h, cx))
+        .child(playlist_thumb(
+            pl.thumbnail.clone(),
+            pl.video_count_text.clone(),
+            width,
+            h,
+            cx,
+        ))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(pl.title.clone()))
-                .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_sm().text_color(p.text2).truncate().child(c)))
-                .child(div().text_sm().text_color(p.text2).child("View full playlist")),
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .line_clamp(2)
+                        .child(pl.title.clone()),
+                )
+                .when_some(pl.channel_name.clone(), |d, c| {
+                    d.child(div().text_sm().text_color(p.text2).truncate().child(c))
+                })
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.text2)
+                        .child("View full playlist"),
+                ),
         )
         .into_any_element()
 }
 
-pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h: Pixels, cx: &App) -> Div {
+pub fn playlist_thumb(
+    thumb: Option<String>,
+    count: Option<String>,
+    w: Pixels,
+    h: Pixels,
+    cx: &App,
+) -> Div {
     let p = pal(cx);
     div()
         .relative()
@@ -640,7 +864,13 @@ pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h
                 .rounded_xl()
                 .overflow_hidden()
                 .bg(p.surface)
-                .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().object_fit(ObjectFit::Cover)))
+                .when_some(thumb, |d, t| {
+                    d.child(
+                        img(SharedString::from(t))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
                 .child(
                     div()
                         .absolute()
@@ -670,7 +900,13 @@ pub fn playlist_row(pl: &PlaylistItem, cx: &mut App) -> AnyElement {
         .w_full()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Playlist(id.clone()), window, cx))
-        .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), px(360.), px(202.), cx))
+        .child(playlist_thumb(
+            pl.thumbnail.clone(),
+            pl.video_count_text.clone(),
+            px(360.),
+            px(202.),
+            cx,
+        ))
         .child(
             div()
                 .flex()
@@ -678,9 +914,23 @@ pub fn playlist_row(pl: &PlaylistItem, cx: &mut App) -> AnyElement {
                 .gap_1()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_lg().text_color(p.text).line_clamp(2).child(pl.title.clone()))
-                .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text2).child(c)))
-                .child(div().text_xs().text_color(p.text2).font_weight(FontWeight::MEDIUM).child("View full playlist")),
+                .child(
+                    div()
+                        .text_lg()
+                        .text_color(p.text)
+                        .line_clamp(2)
+                        .child(pl.title.clone()),
+                )
+                .when_some(pl.channel_name.clone(), |d, c| {
+                    d.child(div().text_xs().text_color(p.text2).child(c))
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("View full playlist"),
+                ),
         )
         .into_any_element()
 }
@@ -696,7 +946,13 @@ pub fn grid_item(item: &Item, width: Pixels, show_channel: bool, cx: &mut App) -
 
 /// Grid layout: computes columns from available width.
 pub fn grid(items: Vec<AnyElement>, _avail: Pixels) -> Div {
-    div().flex().flex_wrap().gap_x_4().gap_y(grid_row_gap()).w_full().children(items)
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y(grid_row_gap())
+        .w_full()
+        .children(items)
 }
 
 pub fn grid_row_gap() -> Pixels {
@@ -713,15 +969,29 @@ pub fn grid_columns(avail: Pixels, min_card: f32) -> (usize, Pixels) {
 }
 
 pub fn grid_columns_with_gap(avail: Pixels, min_card: f32, gap: Pixels) -> (usize, Pixels) {
-    grid_columns_for_config(avail, min_card, gap, store::settings_snapshot().grid_columns as usize)
+    grid_columns_for_config(
+        avail,
+        min_card,
+        gap,
+        store::settings_snapshot().grid_columns as usize,
+    )
 }
 
-fn grid_columns_for_config(avail: Pixels, min_card: f32, gap: Pixels, cfg: usize) -> (usize, Pixels) {
+fn grid_columns_for_config(
+    avail: Pixels,
+    min_card: f32,
+    gap: Pixels,
+    cfg: usize,
+) -> (usize, Pixels) {
     let gap: f32 = gap.into();
     let w: f32 = avail.into();
     let auto_cols = (((w + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
     let max_fit_cols = (((w + gap) / (min_card * 0.6 + gap)).floor() as usize).clamp(1, 6);
-    let cols = if cfg > 0 { cfg.clamp(1, max_fit_cols) } else { auto_cols };
+    let cols = if cfg > 0 {
+        cfg.clamp(1, max_fit_cols)
+    } else {
+        auto_cols
+    };
     let card = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     (cols, px((card.floor() - 1.0).max(80.0)))
 }
@@ -733,13 +1003,21 @@ mod grid_tests {
 
     #[test]
     fn scaled_gap_fits_within_available_width() {
-        for (avail, gap) in [(900.0f32, 16.0f32), (900.0, 20.0), (1280.0, 20.0), (320.0, 20.0)] {
+        for (avail, gap) in [
+            (900.0f32, 16.0f32),
+            (900.0, 20.0),
+            (1280.0, 20.0),
+            (320.0, 20.0),
+        ] {
             let (cols, card_w) = grid_columns_for_config(px(avail), 280.0, px(gap), 0);
             let card: f32 = card_w.into();
             assert!(card >= 80.0);
             if avail >= 280.0 {
                 let total = cols as f32 * card + (cols.saturating_sub(1) as f32) * gap;
-                assert!(total <= avail, "cols={cols} card={card} gap={gap} avail={avail}");
+                assert!(
+                    total <= avail,
+                    "cols={cols} card={card} gap={gap} avail={avail}"
+                );
             }
         }
     }

@@ -32,7 +32,11 @@ impl SlotFollower {
     pub fn with_slot(slot: Rc<Cell<Option<Bounds<Pixels>>>>, view: AnyView) -> Self {
         let laid_size = slot.get().map(|b| b.size);
         let child = laid_size.map(|s| div().w(s.width).h(s.height).child(view).into_any_element());
-        Self { slot, child, laid_size }
+        Self {
+            slot,
+            child,
+            laid_size,
+        }
     }
 }
 
@@ -62,11 +66,18 @@ impl Element for SlotFollower {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
-        let children: Vec<LayoutId> = self.child.as_mut().map(|c| c.request_layout(window, cx)).into_iter().collect();
+        let children: Vec<LayoutId> = self
+            .child
+            .as_mut()
+            .map(|c| c.request_layout(window, cx))
+            .into_iter()
+            .collect();
         (window.request_layout(style, children, cx), ())
     }
 

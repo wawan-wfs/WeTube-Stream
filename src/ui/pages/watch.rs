@@ -46,7 +46,7 @@ pub struct WatchPage {
     timed_ticker: Option<Task<()>>,
     /// How many timed comments were last shown (repaint only when it changes)
     timed_shown: usize,
-    replies: HashMap<String, Load<(Vec<Comment>, Option<String>)>>,
+    replies: HashMap<String, Load<crate::ui::pages::shorts::CommentReplyPage>>,
     related_more_loading: bool,
     scroll: ScrollHandle,
     local_playlist: Option<(i64, String, Vec<VideoItem>)>,
@@ -114,7 +114,13 @@ fn jump_to(t: f64, window: &mut Window, cx: &mut App) {
 }
 
 impl WatchPage {
-    pub fn new(id: String, playlist_id: Option<String>, start: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: String,
+        playlist_id: Option<String>,
+        start: Option<f64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let pl = player(cx);
         let sub = cx.subscribe(&pl, |_, _, ev: &PlayerEvent, cx| {
             if matches!(ev, PlayerEvent::Ambient | PlayerEvent::Loaded) {
@@ -123,8 +129,16 @@ impl WatchPage {
         });
         // local playlist "local:<id>"
         let mut local_playlist = None;
-        if let Some(lp) = playlist_id.as_deref().and_then(|p| p.strip_prefix("local:")).and_then(|n| n.parse::<i64>().ok()) {
-            let name = store::playlists().into_iter().find(|p| p.id == lp).map(|p| p.name).unwrap_or_default();
+        if let Some(lp) = playlist_id
+            .as_deref()
+            .and_then(|p| p.strip_prefix("local:"))
+            .and_then(|n| n.parse::<i64>().ok())
+        {
+            let name = store::playlists()
+                .into_iter()
+                .find(|p| p.id == lp)
+                .map(|p| p.name)
+                .unwrap_or_default();
             local_playlist = Some((lp, name, store::playlist_items(lp)));
         }
         let playing = pl.read(cx).video.as_ref().map(|v| v.id.clone());
@@ -133,12 +147,25 @@ impl WatchPage {
                 let p = std::path::Path::new(local_path);
                 VideoItem {
                     id: id.clone(),
-                    title: p.file_stem().and_then(|s| s.to_str()).unwrap_or("Offline media").to_string(),
-                    channel_name: p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("Local file").to_string(),
+                    title: p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Offline media")
+                        .to_string(),
+                    channel_name: p
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Local file")
+                        .to_string(),
                     ..Default::default()
                 }
             } else {
-                VideoItem { id: id.clone(), thumbnail: innertube::default_thumb(&id), ..Default::default() }
+                VideoItem {
+                    id: id.clone(),
+                    thumbnail: innertube::default_thumb(&id),
+                    ..Default::default()
+                }
             };
             pl.update(cx, |p, cx| {
                 // keep queue if this video is in it
@@ -161,16 +188,22 @@ impl WatchPage {
             pl.update(cx, |p, _| p.seek_to(t));
         }
         cx.set_global(AutoplayNext(None));
-        let transcript_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search transcript…"));
+        let transcript_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search transcript…"));
         let tr_sub = cx.observe(&transcript_filter, |_, _, cx| cx.notify());
-        let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add note at current time…"));
-        let note_sub = cx.subscribe_in(&note_input, window, |this: &mut Self, st, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let text = st.read(cx).value().to_string();
-                st.update(cx, |s, cx| s.set_value("", window, cx));
-                this.add_note_text(&text, cx);
-            }
-        });
+        let note_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add note at current time…"));
+        let note_sub = cx.subscribe_in(
+            &note_input,
+            window,
+            |this: &mut Self, st, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let text = st.read(cx).value().to_string();
+                    st.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.add_note_text(&text, cx);
+                }
+            },
+        );
         let mut s = Self {
             id,
             playlist_id,
@@ -216,13 +249,17 @@ impl WatchPage {
 
     fn current_video_item(&self, cx: &App) -> VideoItem {
         let info = self.info.ready();
-        player(cx).read(cx).video.clone().unwrap_or_else(|| VideoItem {
-            id: self.id.clone(),
-            title: info.map(|w| w.title.clone()).unwrap_or_default(),
-            channel_name: info.map(|w| w.channel.name.clone()).unwrap_or_default(),
-            thumbnail: innertube::default_thumb(&self.id),
-            ..Default::default()
-        })
+        player(cx)
+            .read(cx)
+            .video
+            .clone()
+            .unwrap_or_else(|| VideoItem {
+                id: self.id.clone(),
+                title: info.map(|w| w.title.clone()).unwrap_or_default(),
+                channel_name: info.map(|w| w.channel.name.clone()).unwrap_or_default(),
+                thumbnail: innertube::default_thumb(&self.id),
+                ..Default::default()
+            })
     }
 
     fn add_note_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -239,7 +276,13 @@ impl WatchPage {
         let item = self.current_video_item(cx);
         store::video_note_add(&item, now, &body);
         player(cx).update(cx, |p, _| p.refresh_note_markers());
-        toast(cx, format!("Saved note at {}", crate::api::json::format_duration(now as u64)));
+        toast(
+            cx,
+            format!(
+                "Saved note at {}",
+                crate::api::json::format_duration(now as u64)
+            ),
+        );
         cx.refresh_windows();
     }
 
@@ -275,13 +318,23 @@ impl WatchPage {
 
     fn make_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let signed_in = crate::api::auth::signed_in();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if signed_in { "Chat…" } else { "Sign in to chat" }));
-        let sub = cx.subscribe_in(&input, window, |this: &mut Self, st, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let text = st.read(cx).value().to_string();
-                this.send_chat(text, window, cx);
-            }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if signed_in {
+                "Chat…"
+            } else {
+                "Sign in to chat"
+            })
         });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, st, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let text = st.read(cx).value().to_string();
+                    this.send_chat(text, window, cx);
+                }
+            },
+        );
         self.chat = Some(LiveChat {
             messages: Vec::new(),
             error: None,
@@ -297,7 +350,9 @@ impl WatchPage {
 
     /// Starts (or restarts, after a view switch) polling the live chat.
     fn start_chat(&mut self, cx: &mut Context<Self>) {
-        let Some((top_tok, all_tok)) = self.info.ready().and_then(|w| w.live_chat.clone()) else { return };
+        let Some((top_tok, all_tok)) = self.info.ready().and_then(|w| w.live_chat.clone()) else {
+            return;
+        };
         let Some(chat) = &mut self.chat else { return };
         chat.generation += 1;
         chat.messages.clear();
@@ -311,7 +366,9 @@ impl WatchPage {
                 let mut wait = 5000;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        let Some(chat) = &mut this.chat else { return false };
+                        let Some(chat) = &mut this.chat else {
+                            return false;
+                        };
                         if chat.generation != generation {
                             return false;
                         }
@@ -323,8 +380,18 @@ impl WatchPage {
                         let go = match res {
                             Ok(b) => {
                                 chat.error = None;
-                                let seen: std::collections::HashSet<String> = chat.messages.iter().rev().take(300).map(|m| m.id.clone()).collect();
-                                chat.messages.extend(b.messages.into_iter().filter(|m| m.id.is_empty() || !seen.contains(&m.id)));
+                                let seen: std::collections::HashSet<String> = chat
+                                    .messages
+                                    .iter()
+                                    .rev()
+                                    .take(300)
+                                    .map(|m| m.id.clone())
+                                    .collect();
+                                chat.messages.extend(
+                                    b.messages
+                                        .into_iter()
+                                        .filter(|m| m.id.is_empty() || !seen.contains(&m.id)),
+                                );
                                 if chat.messages.len() > CHAT_KEEP {
                                     let cut = chat.messages.len() - CHAT_KEEP;
                                     chat.messages.drain(..cut);
@@ -358,7 +425,9 @@ impl WatchPage {
                 if !keep_going {
                     break;
                 }
-                cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(wait))
+                    .await;
             }
         })
         .detach();
@@ -383,7 +452,8 @@ impl WatchPage {
         chat.input.update(cx, |st, cx| st.set_value("", window, cx));
         cx.spawn(async move |this, cx| {
             let t = text.clone();
-            let res = blocking(move || crate::api::auth::send_live_chat(&channel, &video, &t)).await;
+            let res =
+                blocking(move || crate::api::auth::send_live_chat(&channel, &video, &t)).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(chat) = &mut this.chat {
                     chat.sending = false;
@@ -398,7 +468,11 @@ impl WatchPage {
     }
 
     fn render_chat(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let live = self.info.ready().map(|w| w.live_chat.is_some()).unwrap_or(false);
+        let live = self
+            .info
+            .ready()
+            .map(|w| w.live_chat.is_some())
+            .unwrap_or(false);
         let p = pal(cx);
         let chat = self.chat.as_ref()?;
         if !live {
@@ -412,43 +486,92 @@ impl WatchPage {
             .py_2()
             .border_b_1()
             .border_color(p.border)
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Live chat"))
-            .child(chip("chat-top", "Top", chat.top, cx).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(c) = &mut this.chat {
-                    if !c.top {
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("Live chat"),
+            )
+            .child(
+                chip("chat-top", "Top", chat.top, cx).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(c) = &mut this.chat
+                        && !c.top
+                    {
                         c.top = true;
                         this.start_chat(cx);
                     }
-                }
-            })))
-            .child(chip("chat-all", "All", !chat.top, cx).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(c) = &mut this.chat {
-                    if c.top {
+                })),
+            )
+            .child(chip("chat-all", "All", !chat.top, cx).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(c) = &mut this.chat
+                        && c.top
+                    {
                         c.top = false;
                         this.start_chat(cx);
                     }
-                }
-            })))
+                },
+            )))
             .child(
-                icon_button("chat-hide", if chat.hidden { "chevron-down" } else { "chevron-up" }, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(c) = &mut this.chat {
-                            c.hidden ^= true;
-                        }
-                        cx.notify();
-                    })),
+                icon_button(
+                    "chat-hide",
+                    if chat.hidden {
+                        "chevron-down"
+                    } else {
+                        "chevron-up"
+                    },
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(c) = &mut this.chat {
+                        c.hidden ^= true;
+                    }
+                    cx.notify();
+                })),
             );
-        let mut panel = div().flex().flex_col().mb_4().rounded_xl().border_1().border_color(p.border).overflow_hidden().child(header);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .mb_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(p.border)
+            .overflow_hidden()
+            .child(header);
         if chat.hidden {
             return Some(panel.into_any_element());
         }
-        let mut list = div().id("chat-list").h(px(440.)).overflow_y_scroll().track_scroll(&chat.scroll).flex().flex_col().gap_1().px_3().py_2();
+        let mut list = div()
+            .id("chat-list")
+            .h(px(440.))
+            .overflow_y_scroll()
+            .track_scroll(&chat.scroll)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2();
         if chat.messages.is_empty() {
-            list = list.child(div().py_6().flex().justify_center().text_sm().text_color(p.text2).child(chat.error.clone().unwrap_or_else(|| "Loading chat…".into())));
+            list = list.child(
+                div()
+                    .py_6()
+                    .flex()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(p.text2)
+                    .child(chat.error.clone().unwrap_or_else(|| "Loading chat…".into())),
+            );
         }
         for m in &chat.messages {
             let name_color = match m.role {
-                ChatRole::Owner => if p.dark { rgb(0xffd600).into() } else { rgb(0x795800).into() },
+                ChatRole::Owner => {
+                    if p.dark {
+                        rgb(0xffd600).into()
+                    } else {
+                        rgb(0x795800).into()
+                    }
+                }
                 ChatRole::Moderator => p.link,
                 ChatRole::Member => p.success,
                 ChatRole::Viewer => p.text2,
@@ -470,10 +593,30 @@ impl WatchPage {
                                 .flex_wrap()
                                 .gap_1()
                                 .items_center()
-                                .child(div().text_color(name_color).font_weight(FontWeight::MEDIUM).child(m.author.clone()))
-                                .when(m.role == ChatRole::Moderator, |d| d.child(icon("wrench").size_3().text_color(name_color)))
-                                .when(m.verified, |d| d.child(icon("circle-check").size_3().text_color(p.text2)))
-                                .when_some(m.paid.clone(), |d, a| d.child(div().px_1p5().rounded_md().bg(rgb(0xe62117)).text_color(white()).text_xs().font_weight(FontWeight::BOLD).child(a))),
+                                .child(
+                                    div()
+                                        .text_color(name_color)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(m.author.clone()),
+                                )
+                                .when(m.role == ChatRole::Moderator, |d| {
+                                    d.child(icon("wrench").size_3().text_color(name_color))
+                                })
+                                .when(m.verified, |d| {
+                                    d.child(icon("circle-check").size_3().text_color(p.text2))
+                                })
+                                .when_some(m.paid.clone(), |d, a| {
+                                    d.child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded_md()
+                                            .bg(rgb(0xe62117))
+                                            .text_color(white())
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(a),
+                                    )
+                                }),
                         )
                         .child(div().text_color(p.text).child(m.text.clone())),
                 );
@@ -494,23 +637,38 @@ impl WatchPage {
             .py_2()
             .border_t_1()
             .border_color(p.border)
-            .child(div().flex_1().min_w_0().child(Input::new(&chat.input).disabled(!signed_in || chat.sending)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&chat.input).disabled(!signed_in || chat.sending)),
+            )
             .when(signed_in, |d| {
-                d.child(icon_button("chat-send", "send", cx).on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(c) = &this.chat {
-                        let t = c.input.read(cx).value().to_string();
-                        this.send_chat(t, window, cx);
-                    }
-                })))
+                d.child(icon_button("chat-send", "send", cx).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        if let Some(c) = &this.chat {
+                            let t = c.input.read(cx).value().to_string();
+                            this.send_chat(t, window, cx);
+                        }
+                    },
+                )))
             });
-        panel = panel.child(nested_scroll("chat-wrap", list)).child(input_row);
+        panel = panel
+            .child(nested_scroll("chat-wrap", list))
+            .child(input_row);
         Some(panel.into_any_element())
     }
 
     pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.transcript_filter.read(cx).focus_handle(cx).is_focused(window)
+        self.transcript_filter
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
             || self.note_input.read(cx).focus_handle(cx).is_focused(window)
-            || self.chat.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -521,24 +679,43 @@ impl WatchPage {
             self.counted_rating = 0;
             self.info = Load::Ready(WatchInfo {
                 id,
-                title: v.as_ref().map(|x| x.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Offline media".into()),
+                title: v
+                    .as_ref()
+                    .map(|x| x.title.clone())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "Offline media".into()),
                 channel: ChannelItem {
-                    name: v.as_ref().map(|x| x.channel_name.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "Local file".into()),
+                    name: v
+                        .as_ref()
+                        .map(|x| x.channel_name.clone())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| "Local file".into()),
                     ..Default::default()
                 },
-                description: v.and_then(|x| x.description_snippet).unwrap_or_else(|| "Playing from local storage.".into()),
+                description: v
+                    .and_then(|x| x.description_snippet)
+                    .unwrap_or_else(|| "Playing from local storage.".into()),
                 ..Default::default()
             });
             cx.notify();
             return;
         }
-        let pid = self.playlist_id.clone().filter(|p| !p.starts_with("local:"));
+        let pid = self
+            .playlist_id
+            .clone()
+            .filter(|p| !p.starts_with("local:"));
         let ryd = store::settings_snapshot().ryd;
         cx.spawn(async move |this, cx| {
             let id2 = id.clone();
             let info_f = blocking(move || innertube::watch_next(&id2, pid.as_deref()));
             let id3 = id.clone();
-            let votes_f = blocking(move || if ryd { services::ryd_votes(&id3).ok() } else { None });
+            let votes_f = blocking(move || {
+                if ryd {
+                    services::ryd_votes(&id3).ok()
+                } else {
+                    None
+                }
+            });
             let (info, votes) = futures::join!(info_f, votes_f);
             let _ = this.update(cx, |this, cx| {
                 this.votes = votes;
@@ -568,26 +745,35 @@ impl WatchPage {
                                 let dur = p.video.as_ref().and_then(|v| v.duration_secs);
                                 let mut v = full.clone();
                                 v.duration_secs = dur.or(Some(p.duration as u64));
-                                v.duration_text = v.duration_secs.filter(|d| *d > 0).map(crate::api::json::format_duration);
+                                v.duration_text = v
+                                    .duration_secs
+                                    .filter(|d| *d > 0)
+                                    .map(crate::api::json::format_duration);
                                 if p.channel_id.is_none() {
                                     p.channel_id = v.channel_id.clone();
                                 }
                                 p.video = Some(v.clone());
                                 store::history_add(&v);
                                 // playlist queue
-                                if let Some(wp) = &w.playlist {
-                                    if !wp.items.is_empty() {
-                                        p.queue = wp.items.clone();
-                                        p.queue_pos = wp.items.iter().position(|x| x.id == full.id);
-                                    }
+                                if let Some(wp) = &w.playlist
+                                    && !wp.items.is_empty()
+                                {
+                                    p.queue = wp.items.clone();
+                                    p.queue_pos = wp.items.iter().position(|x| x.id == full.id);
                                 }
                                 cx.notify();
                             }
                         });
                         crate::ui::app::record_autoplay_history(&w.id, cx);
                         let recent = crate::ui::app::recent_autoplay_ids(cx);
-                        let next = crate::ui::app::select_autoplay_next(&w.related, &w.id, &recent, &s);
-                        let is_current_player = pl.read(cx).video.as_ref().map(|v| v.id == w.id).unwrap_or(this.id == w.id);
+                        let next =
+                            crate::ui::app::select_autoplay_next(&w.related, &w.id, &recent, &s);
+                        let is_current_player = pl
+                            .read(cx)
+                            .video
+                            .as_ref()
+                            .map(|v| v.id == w.id)
+                            .unwrap_or(this.id == w.id);
                         if is_current_player {
                             if let Some(n) = &next {
                                 // warm up the autoplay candidate so the next video starts instantly
@@ -605,10 +791,10 @@ impl WatchPage {
                         if has_chat {
                             this.start_chat(cx);
                         }
-                        if !s.hide_comments {
-                            if let Some(t) = comments_token {
-                                this.load_comments(t, false, cx);
-                            }
+                        if !s.hide_comments
+                            && let Some(t) = comments_token
+                        {
+                            this.load_comments(t, false, cx);
                         }
                     }
                     Err(e) => this.info = Load::Error(e.to_string()),
@@ -621,8 +807,14 @@ impl WatchPage {
 
     /// Comments already loaded that mention a timestamp, earliest first.
     fn stamped(&self) -> Vec<(f64, Comment)> {
-        let Some(Load::Ready(data)) = &self.comments else { return Vec::new() };
-        let mut v: Vec<(f64, Comment)> = data.comments.iter().filter_map(|c| first_timestamp(&c.text).map(|t| (t, c.clone()))).collect();
+        let Some(Load::Ready(data)) = &self.comments else {
+            return Vec::new();
+        };
+        let mut v: Vec<(f64, Comment)> = data
+            .comments
+            .iter()
+            .filter_map(|c| first_timestamp(&c.text).map(|t| (t, c.clone())))
+            .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v
     }
@@ -631,29 +823,41 @@ impl WatchPage {
         self.comment_timed = on;
         self.timed_shown = 0;
         self.timed_ticker = on.then(|| {
-            cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let alive = this.update(cx, |this, cx| {
-                    if !this.comment_timed {
-                        return false;
-                    }
-                    let now = player(cx).read(cx).time;
-                    let shown = this.stamped().iter().filter(|(t, _)| *t <= now + 0.5).count();
-                    if shown != this.timed_shown {
-                        this.timed_shown = shown;
-                        cx.notify();
-                    }
-                    // keep loading pages (up to a few hundred comments) to find more timestamps
-                    if let Some(Load::Ready(c)) = &this.comments {
-                        if let (Some(tok), false, true) = (c.continuation.clone(), this.comments_more_loading, c.comments.len() < 400) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    let alive = this.update(cx, |this, cx| {
+                        if !this.comment_timed {
+                            return false;
+                        }
+                        let now = player(cx).read(cx).time;
+                        let shown = this
+                            .stamped()
+                            .iter()
+                            .filter(|(t, _)| *t <= now + 0.5)
+                            .count();
+                        if shown != this.timed_shown {
+                            this.timed_shown = shown;
+                            cx.notify();
+                        }
+                        // keep loading pages (up to a few hundred comments) to find more timestamps
+                        if let Some(Load::Ready(c)) = &this.comments
+                            && let (Some(tok), false, true) = (
+                                c.continuation.clone(),
+                                this.comments_more_loading,
+                                c.comments.len() < 400,
+                            )
+                        {
                             this.comments_more_loading = true;
                             this.load_comments(tok, true, cx);
                         }
+                        true
+                    });
+                    if !matches!(alive, Ok(true)) {
+                        break;
                     }
-                    true
-                });
-                if !matches!(alive, Ok(true)) {
-                    break;
                 }
             })
         });
@@ -676,10 +880,11 @@ impl WatchPage {
                         }
                     }
                     (Ok(mut page), false) => {
-                        if page.sort_top_token.is_none() && page.sort_new_token.is_none() {
-                            if let Some(w) = this.info.ready() {
-                                (page.sort_top_token, page.sort_new_token) = w.comments_sort.clone();
-                            }
+                        if page.sort_top_token.is_none()
+                            && page.sort_new_token.is_none()
+                            && let Some(w) = this.info.ready()
+                        {
+                            (page.sort_top_token, page.sort_new_token) = w.comments_sort.clone();
                         }
                         this.comments = Some(Load::Ready(page))
                     }
@@ -710,7 +915,8 @@ impl WatchPage {
                             list.extend(p.comments);
                             *cont = p.continuation;
                         } else {
-                            this.replies.insert(comment_id, Load::Ready((p.comments, p.continuation)));
+                            this.replies
+                                .insert(comment_id, Load::Ready((p.comments, p.continuation)));
                         }
                     }
                     Err(e) => {
@@ -724,7 +930,11 @@ impl WatchPage {
     }
 
     fn load_more_related(&mut self, cx: &mut Context<Self>) {
-        let Some(tok) = self.info.ready().and_then(|w| w.related_continuation.clone()) else {
+        let Some(tok) = self
+            .info
+            .ready()
+            .and_then(|w| w.related_continuation.clone())
+        else {
             self.related_more_loading = false;
             return;
         };
@@ -761,7 +971,13 @@ impl WatchPage {
                 .flex_col()
                 .gap_3()
                 .pt_3()
-                .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child(w.title.clone()))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(w.title.clone()),
+                )
                 .child(
                     div()
                         .flex()
@@ -797,8 +1013,20 @@ impl WatchPage {
                                         .flex()
                                         .flex_col()
                                         .min_w_0()
-                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(w.channel.name.clone()))
-                                        .child(div().text_xs().text_color(p.text2).truncate().child(local_path.to_string())),
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text)
+                                                .child(w.channel.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text2)
+                                                .truncate()
+                                                .child(local_path.to_string()),
+                                        ),
                                 ),
                         )
                         .child(
@@ -807,16 +1035,24 @@ impl WatchPage {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .child(pill("lm-folder", Some("folder-open"), "Show in folder", cx).on_click(move |_, _, cx| {
-                                    crate::ui::app::reveal_in_folder(&local_p, cx);
-                                }))
-                                .child(pill("lm-gallery", Some("music"), "Music Gallery", cx).on_click(|_, window, cx| {
-                                    crate::ui::pages::downloads::open_music_tab();
-                                    navigate(Route::Downloads, window, cx);
-                                }))
+                                .child(
+                                    pill("lm-folder", Some("folder-open"), "Show in folder", cx)
+                                        .on_click(move |_, _, cx| {
+                                            crate::ui::app::reveal_in_folder(&local_p, cx);
+                                        }),
+                                )
+                                .child(
+                                    pill("lm-gallery", Some("music"), "Music Gallery", cx)
+                                        .on_click(|_, window, cx| {
+                                            crate::ui::pages::downloads::open_music_tab();
+                                            navigate(Route::Downloads, window, cx);
+                                        }),
+                                )
                                 .child(
                                     pill("lm-notes", Some("bookmark"), notes_label, cx)
-                                        .when(notes_open(), |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
+                                        .when(notes_open(), |d| {
+                                            d.bg(p.chip_active_bg).text_color(p.chip_active_fg)
+                                        })
                                         .on_click(|_, _, cx| toggle_notes(cx)),
                                 ),
                         ),
@@ -830,19 +1066,44 @@ impl WatchPage {
         // move them by whatever changed since, shown exactly so a vote is visible
         let shift = |n: u64, was: bool, now: bool| (n + now as u64).saturating_sub(was as u64);
         let was = self.counted_rating;
-        let base_likes = self.votes.as_ref().map(|v| v.likes).or_else(|| w.likes_text.as_deref().and_then(crate::api::json::parse_count));
+        let base_likes = self.votes.as_ref().map(|v| v.likes).or_else(|| {
+            w.likes_text
+                .as_deref()
+                .and_then(crate::api::json::parse_count)
+        });
         let like_n = base_likes.map(|n| shift(n, was == 1, rating == 1));
-        let dislike_n = self.votes.as_ref().map(|v| shift(v.dislikes, was == -1, rating == -1));
+        let dislike_n = self
+            .votes
+            .as_ref()
+            .map(|v| shift(v.dislikes, was == -1, rating == -1));
         let likes = like_n
             .map(vote_count)
-            .or_else(|| w.likes_text.clone().filter(|t| !t.chars().any(|c| c.is_ascii_digit())))
+            .or_else(|| {
+                w.likes_text
+                    .clone()
+                    .filter(|t| !t.chars().any(|c| c.is_ascii_digit()))
+            })
             .unwrap_or_else(|| "Like".into());
         let dislikes = dislike_n.map(vote_count);
-        let ratio = like_n.zip(dislike_n).filter(|(l, d)| l + d > 0).map(|(l, d)| l as f32 / (l + d) as f32);
-        let video_item = player(cx).read(cx).video.clone().unwrap_or_else(|| VideoItem { id: w.id.clone(), title: w.title.clone(), ..Default::default() });
+        let ratio = like_n
+            .zip(dislike_n)
+            .filter(|(l, d)| l + d > 0)
+            .map(|(l, d)| l as f32 / (l + d) as f32);
+        let video_item = player(cx)
+            .read(cx)
+            .video
+            .clone()
+            .unwrap_or_else(|| VideoItem {
+                id: w.id.clone(),
+                title: w.title.clone(),
+                ..Default::default()
+            });
         let cid = w.channel.id.clone();
         let dearrow_title = if s.dearrow_titles {
-            services::branding_cached(&w.id).flatten().and_then(|b| b.title).filter(|t| t != &w.title)
+            services::branding_cached(&w.id)
+                .flatten()
+                .and_then(|b| b.title)
+                .filter(|t| t != &w.title)
         } else {
             None
         };
@@ -856,9 +1117,18 @@ impl WatchPage {
         let v_more = video_item.clone();
         let share_id = w.id.clone();
         let channel = w.channel.clone();
-        let has_caps = player(cx).read(cx).streams.as_ref().map(|st| !st.captions.is_empty()).unwrap_or(false);
+        let has_caps = player(cx)
+            .read(cx)
+            .streams
+            .as_ref()
+            .map(|st| !st.captions.is_empty())
+            .unwrap_or(false);
         let note_count = store::video_notes_for(&w.id).len();
-        let notes_label: SharedString = if note_count > 0 { format!("{} ({note_count})", crate::i18n::t("watch.notes")).into() } else { crate::i18n::t("watch.notes").into() };
+        let notes_label: SharedString = if note_count > 0 {
+            format!("{} ({note_count})", crate::i18n::t("watch.notes")).into()
+        } else {
+            crate::i18n::t("watch.notes").into()
+        };
         let is_zen = cx.global::<UiState>().zen;
         let show_orig = self.show_original_title;
         div()
@@ -872,13 +1142,23 @@ impl WatchPage {
                     .flex_wrap()
                     .items_baseline()
                     .gap_2()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child(title))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text)
+                            .child(title),
+                    )
                     .when(has_dearrow_alt, |d| {
                         d.child(
                             pill(
                                 "w-dearrow-toggle",
                                 Some("sparkles"),
-                                if show_orig { crate::i18n::t("watch.dearrow_title") } else { crate::i18n::t("watch.orig_title") },
+                                if show_orig {
+                                    crate::i18n::t("watch.dearrow_title")
+                                } else {
+                                    crate::i18n::t("watch.orig_title")
+                                },
                                 cx,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -908,17 +1188,45 @@ impl WatchPage {
                                     .items_center()
                                     .gap_3()
                                     .cursor_pointer()
-                                    .on_click(move |_, window, cx| navigate(Route::Channel(cid.clone()), window, cx))
-                                    .child(avatar(w.channel.avatar.as_deref(), px(40.), &w.channel.name, cx))
+                                    .on_click(move |_, window, cx| {
+                                        navigate(Route::Channel(cid.clone()), window, cx)
+                                    })
+                                    .child(avatar(
+                                        w.channel.avatar.as_deref(),
+                                        px(40.),
+                                        &w.channel.name,
+                                        cx,
+                                    ))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
-                                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(w.channel.name.clone()))
-                                            .when_some(w.channel.subscribers_text.clone(), |d, t| d.child(div().text_xs().text_color(p.text2).child(t))),
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.text)
+                                                    .child(w.channel.name.clone()),
+                                            )
+                                            .when_some(
+                                                w.channel.subscribers_text.clone(),
+                                                |d, t| {
+                                                    d.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.text2)
+                                                            .child(t),
+                                                    )
+                                                },
+                                            ),
                                     ),
                             )
-                            .child(div().ml_3().child(subscribe_button("w-sub".into(), &channel, subscribed, cx))),
+                            .child(div().ml_3().child(subscribe_button(
+                                "w-sub".into(),
+                                &channel,
+                                subscribed,
+                                cx,
+                            ))),
                     )
                     .child(
                         div()
@@ -953,11 +1261,19 @@ impl WatchPage {
                                                     .cursor_pointer()
                                                     .when(rating == 1, |d| d.bg(p.hover))
                                                     .hover(move |st| st.bg(p.hover))
-                                                    .child(icon("thumbs-up").size_5().text_color(if rating == 1 { p.accent } else { p.text }))
+                                                    .child(icon("thumbs-up").size_5().text_color(
+                                                        if rating == 1 { p.accent } else { p.text },
+                                                    ))
                                                     .child(likes)
                                                     .on_click({
                                                         let id = w.id.clone();
-                                                        move |_, _, cx| set_rating(&id, if rating == 1 { 0 } else { 1 }, cx)
+                                                        move |_, _, cx| {
+                                                            set_rating(
+                                                                &id,
+                                                                if rating == 1 { 0 } else { 1 },
+                                                                cx,
+                                                            )
+                                                        }
                                                     }),
                                             )
                                             .child(div().w(px(1.)).h_6().bg(p.border))
@@ -974,53 +1290,134 @@ impl WatchPage {
                                                     .cursor_pointer()
                                                     .when(rating == -1, |d| d.bg(p.hover))
                                                     .hover(move |st| st.bg(p.hover))
-                                                    .child(icon("thumbs-down").size_5().text_color(if rating == -1 { p.accent } else { p.text }))
+                                                    .child(icon("thumbs-down").size_5().text_color(
+                                                        if rating == -1 {
+                                                            p.accent
+                                                        } else {
+                                                            p.text
+                                                        },
+                                                    ))
                                                     .when_some(dislikes, |d, t| d.child(t))
                                                     .on_click({
                                                         let id = w.id.clone();
-                                                        move |_, _, cx| set_rating(&id, if rating == -1 { 0 } else { -1 }, cx)
+                                                        move |_, _, cx| {
+                                                            set_rating(
+                                                                &id,
+                                                                if rating == -1 { 0 } else { -1 },
+                                                                cx,
+                                                            )
+                                                        }
                                                     }),
                                             ),
                                     )
                                     .when_some(ratio, |d, r| {
-                                        d.child(div().mx_4().mt_1().h(px(2.)).rounded_full().bg(p.text3).child(div().h_full().w(relative(r)).bg(p.text)))
+                                        d.child(
+                                            div()
+                                                .mx_4()
+                                                .mt_1()
+                                                .h(px(2.))
+                                                .rounded_full()
+                                                .bg(p.text3)
+                                                .child(div().h_full().w(relative(r)).bg(p.text)),
+                                        )
                                     }),
                             )
-                            .child(pill("w-share", Some("share-2"), crate::i18n::t("watch.share"), cx).on_click(move |_, _, cx| {
-                                copy_to_clipboard(format!("https://youtu.be/{share_id}"), cx)
-                            }))
-                            .child(pill("w-dl", Some("download"), crate::i18n::t("watch.download"), cx).on_click(move |ev, window, cx| {
-                                let items: Vec<MenuItem> = crate::downloads::FORMATS
-                                    .iter()
-                                    .map(|(f, label)| {
-                                        let v = v_dl.clone();
-                                        let f = f.to_string();
-                                        MenuItem::new(if f == "audio" { "music" } else { "film" }, *label, move |_, cx| {
-                                            crate::downloads::start(v.clone(), Some(f.clone()), cx)
-                                        })
-                                    })
-                                    .collect();
-                                open_menu(ev.position(), items, window, cx);
-                            }))
-                            .child(pill("w-save", Some("bookmark"), crate::i18n::t("watch.save"), cx).on_click(move |_, window, cx| {
-                                crate::ui::app::open_save_dialog(v_save.clone(), window, cx)
-                            }))
-                            .when(has_caps, |d| {
-                                d.child(pill("w-transcript", Some("scroll-text"), crate::i18n::t("watch.transcript"), cx).on_click(|_, _, cx| toggle_transcript(cx)))
-                            })
-                            .child(pill("w-notes", Some("bookmark-plus"), notes_label, cx).on_click(|_, _, cx| toggle_notes(cx)))
-                            .child(pill("w-zen", Some("focus"), if is_zen { crate::i18n::t("watch.exit_focus") } else { crate::i18n::t("watch.focus") }, cx).on_click(|_, _, cx| {
-                                cx.global_mut::<UiState>().zen ^= true;
-                                crate::ui::app::refresh_all_pages(cx);
-                            }))
                             .child(
-                                pill("w-more", Some("ellipsis"), "", cx).w_9().px_0().justify_center().on_click(move |ev, window, cx| {
-                                    open_menu(ev.position(), video_menu_items(&v_more), window, cx);
+                                pill(
+                                    "w-share",
+                                    Some("share-2"),
+                                    crate::i18n::t("watch.share"),
+                                    cx,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    copy_to_clipboard(format!("https://youtu.be/{share_id}"), cx)
                                 }),
+                            )
+                            .child(
+                                pill(
+                                    "w-dl",
+                                    Some("download"),
+                                    crate::i18n::t("watch.download"),
+                                    cx,
+                                )
+                                .on_click(move |ev, window, cx| {
+                                    let items: Vec<MenuItem> = crate::downloads::FORMATS
+                                        .iter()
+                                        .map(|(f, label)| {
+                                            let v = v_dl.clone();
+                                            let f = f.to_string();
+                                            MenuItem::new(
+                                                if f == "audio" { "music" } else { "film" },
+                                                *label,
+                                                move |_, cx| {
+                                                    crate::downloads::start(
+                                                        v.clone(),
+                                                        Some(f.clone()),
+                                                        cx,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                        .collect();
+                                    open_menu(ev.position(), items, window, cx);
+                                }),
+                            )
+                            .child(
+                                pill("w-save", Some("bookmark"), crate::i18n::t("watch.save"), cx)
+                                    .on_click(move |_, window, cx| {
+                                        crate::ui::app::open_save_dialog(v_save.clone(), window, cx)
+                                    }),
+                            )
+                            .when(has_caps, |d| {
+                                d.child(
+                                    pill(
+                                        "w-transcript",
+                                        Some("scroll-text"),
+                                        crate::i18n::t("watch.transcript"),
+                                        cx,
+                                    )
+                                    .on_click(|_, _, cx| toggle_transcript(cx)),
+                                )
+                            })
+                            .child(
+                                pill("w-notes", Some("bookmark-plus"), notes_label, cx)
+                                    .on_click(|_, _, cx| toggle_notes(cx)),
+                            )
+                            .child(
+                                pill(
+                                    "w-zen",
+                                    Some("focus"),
+                                    if is_zen {
+                                        crate::i18n::t("watch.exit_focus")
+                                    } else {
+                                        crate::i18n::t("watch.focus")
+                                    },
+                                    cx,
+                                )
+                                .on_click(|_, _, cx| {
+                                    cx.global_mut::<UiState>().zen ^= true;
+                                    crate::ui::app::refresh_all_pages(cx);
+                                }),
+                            )
+                            .child(
+                                pill("w-more", Some("ellipsis"), "", cx)
+                                    .w_9()
+                                    .px_0()
+                                    .justify_center()
+                                    .on_click(move |ev, window, cx| {
+                                        open_menu(
+                                            ev.position(),
+                                            video_menu_items(&v_more),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
                             ),
                     ),
             )
-            .when(!s.hide_description, |d| d.child(self.render_description(w, cx)))
+            .when(!s.hide_description, |d| {
+                d.child(self.render_description(w, cx))
+            })
             .into_any_element()
     }
 
@@ -1028,7 +1425,11 @@ impl WatchPage {
         let p = pal(cx);
         let expanded = self.desc_expanded;
         let s = store::settings_snapshot();
-        let views = if s.hide_view_counts { String::new() } else { w.views_text.clone() };
+        let views = if s.hide_view_counts {
+            String::new()
+        } else {
+            w.views_text.clone()
+        };
         let desc = if expanded {
             w.description.clone()
         } else {
@@ -1043,15 +1444,28 @@ impl WatchPage {
             .p_3()
             .rounded_xl()
             .bg(p.chip)
-            .when(!expanded, |d| d.cursor_pointer().hover(move |s| s.bg(p.hover)))
+            .when(!expanded, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(p.hover))
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.desc_expanded {
                     this.desc_expanded = true;
                     cx.notify();
                 }
             }))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{views}  {}", w.date_text)))
-            .child(div().text_sm().text_color(p.text).child(rich_text("desc-text", desc, cx)))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(format!("{views}  {}", w.date_text)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.text)
+                    .child(rich_text("desc-text", desc, cx)),
+            )
             .when(expanded && !chapters.is_empty() && !s.hide_chapters, |d| {
                 d.child(
                     div()
@@ -1064,7 +1478,13 @@ impl WatchPage {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::i18n::t("watch.chapters")))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child(crate::i18n::t("watch.chapters")),
+                                )
                                 .child(
                                     div()
                                         .id("chap-all")
@@ -1079,33 +1499,61 @@ impl WatchPage {
                                         .child(crate::i18n::t("common.view_all"))
                                         .on_click(|_, window, cx| {
                                             cx.stop_propagation();
-                                            CHAPTERS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                                            CHAPTERS_OPEN
+                                                .store(true, std::sync::atomic::Ordering::SeqCst);
                                             scroll_page_key("home", false, window);
                                             cx.refresh_windows();
                                         }),
                                 ),
                         )
-                        .child(div().id("w-chapters-strip").flex().gap_2().w_full().overflow_x_scroll().children(chapters.into_iter().enumerate().map(|(i, c)| {
-                            let t = c.start;
+                        .child(
                             div()
-                                .id(SharedString::from(format!("chap-{i}")))
+                                .id("w-chapters-strip")
                                 .flex()
-                                .flex_col()
-                                .flex_none()
-                                .w(px(160.))
-                                .gap_1()
-                                .p_1()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.hover))
-                                .when_some(c.thumbnail.clone(), |d, th| d.child(img(SharedString::from(th)).w(px(152.)).h(px(86.)).rounded_md()))
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(c.title.clone()))
-                                .child(div().text_xs().text_color(p.link).child(crate::api::json::format_duration(t as u64)))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    jump_to(t, window, cx)
-                                })
-                        }))),
+                                .gap_2()
+                                .w_full()
+                                .overflow_x_scroll()
+                                .children(chapters.into_iter().enumerate().map(|(i, c)| {
+                                    let t = c.start;
+                                    div()
+                                        .id(SharedString::from(format!("chap-{i}")))
+                                        .flex()
+                                        .flex_col()
+                                        .flex_none()
+                                        .w(px(160.))
+                                        .gap_1()
+                                        .p_1()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(p.hover))
+                                        .when_some(c.thumbnail.clone(), |d, th| {
+                                            d.child(
+                                                img(SharedString::from(th))
+                                                    .w(px(152.))
+                                                    .h(px(86.))
+                                                    .rounded_md(),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text)
+                                                .line_clamp(2)
+                                                .child(c.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.link)
+                                                .child(crate::api::json::format_duration(t as u64)),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            jump_to(t, window, cx)
+                                        })
+                                })),
+                        ),
                 )
             })
             .child(
@@ -1115,7 +1563,11 @@ impl WatchPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .cursor_pointer()
-                    .child(if expanded { "Show less" } else { crate::i18n::t("common.more") })
+                    .child(if expanded {
+                        "Show less"
+                    } else {
+                        crate::i18n::t("common.more")
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.desc_expanded ^= true;
@@ -1125,27 +1577,51 @@ impl WatchPage {
             .into_any_element()
     }
 
-    fn render_comment(&mut self, c: &Comment, is_reply: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comment(
+        &mut self,
+        c: &Comment,
+        is_reply: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.render_comment_t(c, is_reply, false, cx)
     }
 
     /// A reply and, hanging under it, the replies that answer it.
-    fn reply_subtree(&mut self, list: &[Comment], parents: &[Option<usize>], i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn reply_subtree(
+        &mut self,
+        list: &[Comment],
+        parents: &[Option<usize>],
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
-        let kids: Vec<usize> = (i + 1..list.len()).filter(|&j| parents[j] == Some(i)).collect();
+        let kids: Vec<usize> = (i + 1..list.len())
+            .filter(|&j| parents[j] == Some(i))
+            .collect();
         let me = self.render_comment_t(&list[i], true, !kids.is_empty(), cx);
         if kids.is_empty() {
             return me;
         }
         let mut col = div().flex().flex_col().child(me);
         for (k, &j) in kids.iter().enumerate() {
-            col = col.child(thread_branch(self.reply_subtree(list, parents, j, cx), k + 1 == kids.len(), 24., p.border));
+            col = col.child(thread_branch(
+                self.reply_subtree(list, parents, j, cx),
+                k + 1 == kids.len(),
+                24.,
+                p.border,
+            ));
         }
         col.into_any_element()
     }
 
     /// `thread`: draw the thread line down from the avatar (replies hang below).
-    fn render_comment_t(&mut self, c: &Comment, is_reply: bool, thread: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comment_t(
+        &mut self,
+        c: &Comment,
+        is_reply: bool,
+        thread: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
         let cid = c.id.clone();
         let token = c.replies_token.clone();
@@ -1155,10 +1631,23 @@ impl WatchPage {
             .flex()
             .gap_4()
             .child({
-                let a = avatar(c.author_avatar.as_deref(), px(if is_reply { 24. } else { 40. }), &c.author, cx).into_any_element();
+                let a = avatar(
+                    c.author_avatar.as_deref(),
+                    px(if is_reply { 24. } else { 40. }),
+                    &c.author,
+                    cx,
+                )
+                .into_any_element();
                 if thread || (!is_reply && replies.is_some()) {
                     // the thread line starts under the avatar of an opened comment
-                    div().flex().flex_col().items_center().flex_none().child(a).child(div().flex_1().w(px(2.)).mt_1().bg(p.border)).into_any_element()
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .flex_none()
+                        .child(a)
+                        .child(div().flex_1().w(px(2.)).mt_1().bg(p.border))
+                        .into_any_element()
                 } else {
                     a
                 }
@@ -1170,7 +1659,18 @@ impl WatchPage {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .when(c.is_pinned, |d| d.child(div().flex().items_center().gap_1().text_xs().text_color(p.text2).child(icon("pin").size_3()).child("Pinned")))
+                    .when(c.is_pinned, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(p.text2)
+                                .child(icon("pin").size_3())
+                                .child("Pinned"),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -1191,10 +1691,21 @@ impl WatchPage {
                                         }
                                     }),
                             )
-                            .when(c.is_verified, |d| d.child(icon("badge-check").size_3().text_color(p.text2)))
-                            .child(div().text_xs().text_color(p.text2).child(c.published.clone())),
+                            .when(c.is_verified, |d| {
+                                d.child(icon("badge-check").size_3().text_color(p.text2))
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text2)
+                                    .child(c.published.clone()),
+                            ),
                     )
-                    .child(div().text_sm().text_color(p.text).child(comment_body(format!("ct-{}", c.id), c, cx)))
+                    .child(div().text_sm().text_color(p.text).child(comment_body(
+                        format!("ct-{}", c.id),
+                        c,
+                        cx,
+                    )))
                     .child(
                         div()
                             .flex()
@@ -1202,9 +1713,18 @@ impl WatchPage {
                             .gap_4()
                             .text_xs()
                             .text_color(p.text2)
-                            .child(div().flex().items_center().gap_1().child(icon("thumbs-up").size_4().text_color(p.text2)).child(c.likes.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon("thumbs-up").size_4().text_color(p.text2))
+                                    .child(c.likes.clone()),
+                            )
                             .child(icon("thumbs-down").size_4().text_color(p.text2))
-                            .when(c.hearted, |d| d.child(icon("heart").size_4().text_color(rgb(0xff0033)))),
+                            .when(c.hearted, |d| {
+                                d.child(icon("heart").size_4().text_color(rgb(0xff0033)))
+                            }),
                     )
                     .when_some(token.filter(|_| !is_reply), |d, tok| {
                         let open = replies.is_some();
@@ -1223,8 +1743,20 @@ impl WatchPage {
                                 .text_color(p.link)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(p.hover))
-                                .child(icon(if open { "chevron-up" } else { "chevron-down" }).size_4().text_color(p.link))
-                                .child(format!("{} {}", c.reply_count, if c.reply_count == "1" { "reply" } else { "replies" }))
+                                .child(
+                                    icon(if open { "chevron-up" } else { "chevron-down" })
+                                        .size_4()
+                                        .text_color(p.link),
+                                )
+                                .child(format!(
+                                    "{} {}",
+                                    c.reply_count,
+                                    if c.reply_count == "1" {
+                                        "reply"
+                                    } else {
+                                        "replies"
+                                    }
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.replies.contains_key(&cid2) {
                                         this.replies.remove(&cid2);
@@ -1238,22 +1770,46 @@ impl WatchPage {
             )
             .into_any_element();
         if let Some(r) = replies {
-            let r: Option<Result<(Vec<Comment>, Option<String>), String>> = match r {
+            let r: Option<Result<crate::ui::pages::shorts::CommentReplyPage, String>> = match r {
                 Load::Loading => None,
                 Load::Error(e) => Some(Err(e.clone())),
                 Load::Ready((l, c)) => Some(Ok((l.clone(), c.clone()))),
             };
             let mut col = div().flex().flex_col();
             match r {
-                None => col = col.child(thread_branch(spinner(cx).into_any_element(), true, 40., p.border)),
-                Some(Err(e)) => col = col.child(thread_branch(div().text_xs().text_color(p.text2).child(e).into_any_element(), true, 40., p.border)),
+                None => {
+                    col = col.child(thread_branch(
+                        spinner(cx).into_any_element(),
+                        true,
+                        40.,
+                        p.border,
+                    ))
+                }
+                Some(Err(e)) => {
+                    col = col.child(thread_branch(
+                        div()
+                            .text_xs()
+                            .text_color(p.text2)
+                            .child(e)
+                            .into_any_element(),
+                        true,
+                        40.,
+                        p.border,
+                    ))
+                }
                 Some(Ok((list, cont))) => {
                     // replies to replies nest under the reply they answer
                     let parents = reply_parents(&list);
-                    let roots: Vec<usize> = (0..list.len()).filter(|&i| parents[i].is_none()).collect();
+                    let roots: Vec<usize> =
+                        (0..list.len()).filter(|&i| parents[i].is_none()).collect();
                     for (k, &i) in roots.iter().enumerate() {
                         let last = k + 1 == roots.len() && cont.is_none();
-                        col = col.child(thread_branch(self.reply_subtree(&list, &parents, i, cx), last, 40., p.border));
+                        col = col.child(thread_branch(
+                            self.reply_subtree(&list, &parents, i, cx),
+                            last,
+                            40.,
+                            p.border,
+                        ));
                     }
                     if let Some(tok) = cont {
                         let cid3 = cid.clone();
@@ -1264,7 +1820,9 @@ impl WatchPage {
                                 .text_color(p.link)
                                 .cursor_pointer()
                                 .child("Show more replies")
-                                .on_click(cx.listener(move |this, _, _, cx| this.load_replies(cid3.clone(), tok.clone(), cx)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.load_replies(cid3.clone(), tok.clone(), cx)
+                                }))
                                 .into_any_element(),
                             true,
                             40.,
@@ -1273,7 +1831,12 @@ impl WatchPage {
                     }
                 }
             }
-            el = div().flex().flex_col().child(el).child(col).into_any_element();
+            el = div()
+                .flex()
+                .flex_col()
+                .child(el)
+                .child(col)
+                .into_any_element();
         }
         el
     }
@@ -1284,11 +1847,27 @@ impl WatchPage {
             return div().into_any_element();
         }
         let Some(state) = &self.comments else {
-            return div().py_4().text_sm().text_color(p.text2).child(if w.comments_token.is_none() { "Comments are turned off." } else { "" }).into_any_element();
+            return div()
+                .py_4()
+                .text_sm()
+                .text_color(p.text2)
+                .child(if w.comments_token.is_none() {
+                    "Comments are turned off."
+                } else {
+                    ""
+                })
+                .into_any_element();
         };
         let data = match state {
             Load::Loading => return spinner(cx).into_any_element(),
-            Load::Error(e) => return div().py_4().text_sm().text_color(p.text2).child(format!("Could not load comments: {e}")).into_any_element(),
+            Load::Error(e) => {
+                return div()
+                    .py_4()
+                    .text_sm()
+                    .text_color(p.text2)
+                    .child(format!("Could not load comments: {e}"))
+                    .into_any_element();
+            }
             Load::Ready(c) => c.clone(),
         };
         let sort_new = self.comment_sort_new;
@@ -1299,31 +1878,51 @@ impl WatchPage {
                 .flex()
                 .items_center()
                 .gap_6()
-                .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child({
-                    let n = data.count_text.clone().or(w.comment_count_text.clone()).unwrap_or_default();
-                    if n.to_lowercase().contains("comment") { n } else { format!("{n} Comments").trim().to_string() }
-                }))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child({
+                            let n = data
+                                .count_text
+                                .clone()
+                                .or(w.comment_count_text.clone())
+                                .unwrap_or_default();
+                            if n.to_lowercase().contains("comment") {
+                                n
+                            } else {
+                                format!("{n} Comments").trim().to_string()
+                            }
+                        }),
+                )
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .when_some(top, |d, t| {
-                            d.child(chip("c-top", "Top", !sort_new && !timed, cx).on_click(cx.listener(move |this, _, _, cx| {
-                                this.comment_sort_new = false;
-                                this.set_timed(false, cx);
-                                this.load_comments(t.clone(), false, cx);
-                            })))
+                            d.child(chip("c-top", "Top", !sort_new && !timed, cx).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.comment_sort_new = false;
+                                    this.set_timed(false, cx);
+                                    this.load_comments(t.clone(), false, cx);
+                                }),
+                            ))
                         })
-                        .child(chip("c-timed", "Timed", timed, cx).on_click(cx.listener(|this, _, _, cx| {
-                            let on = !this.comment_timed;
-                            this.set_timed(on, cx);
-                        })))
+                        .child(chip("c-timed", "Timed", timed, cx).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let on = !this.comment_timed;
+                                this.set_timed(on, cx);
+                            },
+                        )))
                         .when_some(new, |d, t| {
-                            d.child(chip("c-new", "Newest", sort_new && !timed, cx).on_click(cx.listener(move |this, _, _, cx| {
-                                this.comment_sort_new = true;
-                                this.set_timed(false, cx);
-                                this.load_comments(t.clone(), false, cx);
-                            })))
+                            d.child(chip("c-new", "Newest", sort_new && !timed, cx).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.comment_sort_new = true;
+                                    this.set_timed(false, cx);
+                                    this.load_comments(t.clone(), false, cx);
+                                }),
+                            ))
                         }),
                 ),
         );
@@ -1333,7 +1932,10 @@ impl WatchPage {
             let now = player(cx).read(cx).time;
             let stamped = self.stamped();
             let total = stamped.len();
-            let mut reached: Vec<(f64, Comment)> = stamped.into_iter().filter(|(t, _)| *t <= now + 0.5).collect();
+            let mut reached: Vec<(f64, Comment)> = stamped
+                .into_iter()
+                .filter(|(t, _)| *t <= now + 0.5)
+                .collect();
             reached.reverse();
             let later = total - reached.len();
             col = col.child(div().text_sm().text_color(p.text2).child(if total == 0 {
@@ -1381,7 +1983,12 @@ impl WatchPage {
                                     })
                                 }),
                         )
-                        .child(div().flex_1().min_w_0().child(self.render_comment(c, false, cx))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_comment(c, false, cx)),
+                        ),
                 );
             }
         } else {
@@ -1409,25 +2016,39 @@ impl WatchPage {
         let current = chapters.iter().rposition(|c| c.start <= now + 0.01);
         self.chapters_shown = current;
         if self.chapters_ticker.is_none() {
-            self.chapters_ticker = Some(cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let alive = this.update(cx, |this, cx| {
-                    let r = player(cx).read(cx);
-                    let cur = r.chapters.iter().rposition(|c| c.start <= r.time + 0.01);
-                    if cur != this.chapters_shown {
-                        cx.notify();
+            self.chapters_ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    let alive = this.update(cx, |this, cx| {
+                        let r = player(cx).read(cx);
+                        let cur = r.chapters.iter().rposition(|c| c.start <= r.time + 0.01);
+                        if cur != this.chapters_shown {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
                     }
-                });
-                if alive.is_err() {
-                    break;
                 }
             }));
         }
         let p = pal(cx);
-        let mut list = div().id("chapters-list").flex().flex_col().max_h(px(480.)).overflow_y_scroll().py_1();
+        let mut list = div()
+            .id("chapters-list")
+            .flex()
+            .flex_col()
+            .max_h(px(480.))
+            .overflow_y_scroll()
+            .py_1();
         for (i, c) in chapters.iter().enumerate() {
             let t = c.start;
-            let next_t = chapters.get(i + 1).map(|n| n.start).unwrap_or(total_dur).max(t + 1.0);
+            let next_t = chapters
+                .get(i + 1)
+                .map(|n| n.start)
+                .unwrap_or(total_dur)
+                .max(t + 1.0);
             let chp_title = c.title.clone();
             let active = current == Some(i);
             list = list.child(
@@ -1442,14 +2063,23 @@ impl WatchPage {
                     .when(active, |d| d.bg(p.hover))
                     .hover(move |s| s.bg(p.hover))
                     .child(match c.thumbnail.clone() {
-                        Some(th) => img(SharedString::from(th)).w(px(112.)).h(px(63.)).flex_none().rounded_md().into_any_element(),
+                        Some(th) => img(SharedString::from(th))
+                            .w(px(112.))
+                            .h(px(63.))
+                            .flex_none()
+                            .rounded_md()
+                            .into_any_element(),
                         None => div()
                             .w(px(28.))
                             .flex_none()
                             .text_sm()
                             .text_center()
                             .text_color(if active { p.accent } else { p.text2 })
-                            .child(if active { "▶".to_string() } else { (i + 1).to_string() })
+                            .child(if active {
+                                "▶".to_string()
+                            } else {
+                                (i + 1).to_string()
+                            })
                             .into_any_element(),
                     })
                     .child(
@@ -1459,7 +2089,14 @@ impl WatchPage {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(c.title.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .line_clamp(2)
+                                    .child(c.title.clone()),
+                            )
                             .child(
                                 div()
                                     .w_auto()
@@ -1471,10 +2108,15 @@ impl WatchPage {
                     )
                     .child(
                         icon_button(SharedString::from(format!("chp-loop-{i}")), "repeat-1", cx)
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Loop chapter").build(window, cx))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Loop chapter")
+                                    .build(window, cx)
+                            })
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                player(cx).update(cx, |p, cx| p.set_ab_loop_range(t, next_t, &chp_title, cx));
+                                player(cx).update(cx, |p, cx| {
+                                    p.set_ab_loop_range(t, next_t, &chp_title, cx)
+                                });
                             }),
                     )
                     .on_click(move |_, window, cx| jump_to(t, window, cx)),
@@ -1482,7 +2124,13 @@ impl WatchPage {
         }
         let copy_chp = chapters
             .iter()
-            .map(|c| format!("{} {}", crate::api::json::format_duration(c.start.max(0.0) as u64), c.title))
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    crate::api::json::format_duration(c.start.max(0.0) as u64),
+                    c.title
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         Some(
@@ -1505,17 +2153,33 @@ impl WatchPage {
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(crate::i18n::t("watch.chapters")))
-                                .child(div().text_xs().text_color(p.text2).child(format!("{} / {}", current.map(|c| c + 1).unwrap_or(0), chapters.len()))),
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.text)
+                                        .child(crate::i18n::t("watch.chapters")),
+                                )
+                                .child(div().text_xs().text_color(p.text2).child(format!(
+                                    "{} / {}",
+                                    current.map(|c| c + 1).unwrap_or(0),
+                                    chapters.len()
+                                ))),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(icon_button("chp-copy", "copy", cx).on_click(move |_, _, cx| {
-                                    copy_to_clipboard_with_label(copy_chp.clone(), "Chapters copied", cx);
-                                }))
+                                .child(icon_button("chp-copy", "copy", cx).on_click(
+                                    move |_, _, cx| {
+                                        copy_to_clipboard_with_label(
+                                            copy_chp.clone(),
+                                            "Chapters copied",
+                                            cx,
+                                        );
+                                    },
+                                ))
                                 .child(icon_button("chp-close", "x", cx).on_click(|_, _, cx| {
                                     CHAPTERS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                                     cx.refresh_windows();
@@ -1539,7 +2203,11 @@ impl WatchPage {
             .map(|s| s.captions.clone())
             .unwrap_or_default();
         if self.transcript.is_none() && !tracks.is_empty() {
-            let preferred = player(cx).read(cx).caption.unwrap_or(0).min(tracks.len() - 1);
+            let preferred = player(cx)
+                .read(cx)
+                .caption
+                .unwrap_or(0)
+                .min(tracks.len() - 1);
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
                 if let Some(e) = this.upgrade() {
@@ -1552,11 +2220,18 @@ impl WatchPage {
             });
         }
         let now = player(cx).read(cx).time;
-        let q = self.transcript_filter.read(cx).value().trim().to_lowercase();
+        let q = self
+            .transcript_filter
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let prev_shown = self.transcript_shown;
-        let active_idx = self.transcript.as_ref().and_then(|t| t.ready()).and_then(|cues| {
-            cues.iter().rposition(|c| c.start <= now + 0.1)
-        });
+        let active_idx = self
+            .transcript
+            .as_ref()
+            .and_then(|t| t.ready())
+            .and_then(|cues| cues.iter().rposition(|c| c.start <= now + 0.1));
         let p = pal(cx);
         let track_name = self
             .transcript_track
@@ -1564,28 +2239,56 @@ impl WatchPage {
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "Transcript".into());
         if self.transcript_ticker.is_none() {
-            self.transcript_ticker = Some(cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let alive = this.update(cx, |this, cx| {
-                    let t = player(cx).read(cx).time;
-                    let cur = this.transcript.as_ref().and_then(|tr| tr.ready()).and_then(|cues| {
-                        cues.iter().rposition(|c| c.start <= t + 0.1)
+            self.transcript_ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    let alive = this.update(cx, |this, cx| {
+                        let t = player(cx).read(cx).time;
+                        let cur = this
+                            .transcript
+                            .as_ref()
+                            .and_then(|tr| tr.ready())
+                            .and_then(|cues| cues.iter().rposition(|c| c.start <= t + 0.1));
+                        if this.transcript_follow && cur != this.transcript_shown {
+                            cx.notify();
+                        }
                     });
-                    if this.transcript_follow && cur != this.transcript_shown {
-                        cx.notify();
+                    if alive.is_err() {
+                        break;
                     }
-                });
-                if alive.is_err() {
-                    break;
                 }
             }));
         }
         let body: AnyElement = match &self.transcript {
-            None if tracks.is_empty() => div().p_4().text_sm().text_color(p.text2).child("No captions available for this video.").into_any_element(),
-            None | Some(Load::Loading) => div().p_6().flex().justify_center().child(spinner(cx)).into_any_element(),
-            Some(Load::Error(e)) => div().p_4().text_sm().text_color(p.danger).child(crate::ui::friendly_error(e)).into_any_element(),
+            None if tracks.is_empty() => div()
+                .p_4()
+                .text_sm()
+                .text_color(p.text2)
+                .child("No captions available for this video.")
+                .into_any_element(),
+            None | Some(Load::Loading) => div()
+                .p_6()
+                .flex()
+                .justify_center()
+                .child(spinner(cx))
+                .into_any_element(),
+            Some(Load::Error(e)) => div()
+                .p_4()
+                .text_sm()
+                .text_color(p.danger)
+                .child(crate::ui::friendly_error(e))
+                .into_any_element(),
             Some(Load::Ready(cues)) => {
-                let mut list = div().id("tr-list").flex().flex_col().max_h(px(420.)).overflow_y_scroll().track_scroll(&self.transcript_scroll).py_1();
+                let mut list = div()
+                    .id("tr-list")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.transcript_scroll)
+                    .py_1();
                 let mut count = 0usize;
                 let mut active_row = None;
                 for (i, cue) in cues.iter().enumerate() {
@@ -1610,7 +2313,11 @@ impl WatchPage {
                             .px_3()
                             .py_1p5()
                             .border_l_2()
-                            .border_color(if active { p.accent } else { transparent_black() })
+                            .border_color(if active {
+                                p.accent
+                            } else {
+                                transparent_black()
+                            })
                             .when(active, |d| d.bg(p.hover))
                             .cursor_pointer()
                             .hover(move |s| s.bg(p.hover))
@@ -1624,32 +2331,60 @@ impl WatchPage {
                                     .text_color(p.link)
                                     .child(ts_str),
                             )
-                            .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(cue.text.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(p.text)
+                                    .child(cue.text.clone()),
+                            )
                             .child(
                                 icon_button(SharedString::from(format!("trq-{i}")), "copy", cx)
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
-                                        copy_to_clipboard_with_label(quote_str.clone(), "Quote copied", cx);
+                                        copy_to_clipboard_with_label(
+                                            quote_str.clone(),
+                                            "Quote copied",
+                                            cx,
+                                        );
                                     }),
                             ),
                     );
                 }
                 if count == 0 {
-                    list = list.child(div().p_4().text_sm().text_color(p.text2).child("No matching lines."));
-                } else if self.transcript_follow && prev_shown != active_idx {
-                    if let Some(row_idx) = active_row {
-                        self.transcript_scroll.scroll_to_item(row_idx);
-                        self.transcript_shown = active_idx;
-                    }
+                    list = list.child(
+                        div()
+                            .p_4()
+                            .text_sm()
+                            .text_color(p.text2)
+                            .child("No matching lines."),
+                    );
+                } else if self.transcript_follow
+                    && prev_shown != active_idx
+                    && let Some(row_idx) = active_row
+                {
+                    self.transcript_scroll.scroll_to_item(row_idx);
+                    self.transcript_shown = active_idx;
                 }
                 nested_scroll("tr-wrap", list).into_any_element()
             }
         };
-        let tr_title = self.info.ready().map(|w| w.title.clone()).unwrap_or_else(|| self.id.clone());
+        let tr_title = self
+            .info
+            .ready()
+            .map(|w| w.title.clone())
+            .unwrap_or_else(|| self.id.clone());
         let cues_ready = self.transcript.as_ref().and_then(|t| t.ready()).cloned();
-        let copy_txt = cues_ready.as_ref().map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "txt"));
-        let copy_srt = cues_ready.as_ref().map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "srt"));
-        let copy_md = cues_ready.as_ref().map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "md"));
+        let copy_txt = cues_ready
+            .as_ref()
+            .map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "txt"));
+        let copy_srt = cues_ready
+            .as_ref()
+            .map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "srt"));
+        let copy_md = cues_ready
+            .as_ref()
+            .map(|c| crate::api::transcript::format_transcript_export(c, &tr_title, "md"));
         let page = cx.entity().downgrade();
         Some(
             div()
@@ -1673,8 +2408,20 @@ impl WatchPage {
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
-                                .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(crate::i18n::t("watch.transcript")))
-                                .child(div().text_xs().text_color(p.text2).truncate().child(track_name)),
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.text)
+                                        .child(crate::i18n::t("watch.transcript")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text2)
+                                        .truncate()
+                                        .child(track_name),
+                                ),
                         )
                         .child(
                             div()
@@ -1683,7 +2430,9 @@ impl WatchPage {
                                 .gap_1()
                                 .child(
                                     pill("tr-follow", Some("locate-fixed"), "Follow", cx)
-                                        .when(self.transcript_follow, |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
+                                        .when(self.transcript_follow, |d| {
+                                            d.bg(p.chip_active_bg).text_color(p.chip_active_fg)
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.transcript_follow = !this.transcript_follow;
                                             if this.transcript_follow {
@@ -1695,39 +2444,66 @@ impl WatchPage {
                                 .when(tracks.len() > 1, |d| {
                                     let tracks = tracks.clone();
                                     let page = page.clone();
-                                    d.child(icon_button("tr-lang", "languages", cx).on_click(move |ev, window, cx| {
-                                        let items = tracks
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(idx, c)| {
-                                                let page = page.clone();
-                                                MenuItem::new("captions", c.name.clone(), move |_, cx| {
-                                                    if let Some(e) = page.upgrade() {
-                                                        e.update(cx, |p, cx| p.load_transcript(idx, cx));
-                                                    }
+                                    d.child(icon_button("tr-lang", "languages", cx).on_click(
+                                        move |ev, window, cx| {
+                                            let items = tracks
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(idx, c)| {
+                                                    let page = page.clone();
+                                                    MenuItem::new(
+                                                        "captions",
+                                                        c.name.clone(),
+                                                        move |_, cx| {
+                                                            if let Some(e) = page.upgrade() {
+                                                                e.update(cx, |p, cx| {
+                                                                    p.load_transcript(idx, cx)
+                                                                });
+                                                            }
+                                                        },
+                                                    )
                                                 })
-                                            })
-                                            .collect();
-                                        open_menu(ev.position(), items, window, cx);
-                                    }))
+                                                .collect();
+                                            open_menu(ev.position(), items, window, cx);
+                                        },
+                                    ))
                                 })
                                 .when_some(copy_txt, |d, text| {
-                                    d.child(pill("tr-txt", Some("file-text"), "TXT", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard_with_label(text.clone(), "Transcript TXT copied", cx);
-                                    }))
+                                    d.child(pill("tr-txt", Some("file-text"), "TXT", cx).on_click(
+                                        move |_, _, cx| {
+                                            copy_to_clipboard_with_label(
+                                                text.clone(),
+                                                "Transcript TXT copied",
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                 })
                                 .when_some(copy_srt, |d, text| {
-                                    d.child(pill("tr-srt", Some("captions"), "SRT", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard_with_label(text.clone(), "Transcript SRT copied", cx);
-                                    }))
+                                    d.child(pill("tr-srt", Some("captions"), "SRT", cx).on_click(
+                                        move |_, _, cx| {
+                                            copy_to_clipboard_with_label(
+                                                text.clone(),
+                                                "Transcript SRT copied",
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                 })
                                 .when_some(copy_md, |d, text| {
-                                    d.child(pill("tr-md", Some("copy"), "MD", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard_with_label(text.clone(), "Transcript Markdown copied", cx);
-                                    }))
+                                    d.child(pill("tr-md", Some("copy"), "MD", cx).on_click(
+                                        move |_, _, cx| {
+                                            copy_to_clipboard_with_label(
+                                                text.clone(),
+                                                "Transcript Markdown copied",
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                 })
                                 .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
-                                    TRANSCRIPT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    TRANSCRIPT_OPEN
+                                        .store(false, std::sync::atomic::Ordering::SeqCst);
                                     cx.refresh_windows();
                                 })),
                         ),
@@ -1739,7 +2515,11 @@ impl WatchPage {
                         .border_t_1()
                         .border_b_1()
                         .border_color(p.border)
-                        .child(Input::new(&self.transcript_filter).appearance(false).cleanable(true)),
+                        .child(
+                            Input::new(&self.transcript_filter)
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
                 )
                 .child(body)
                 .into_any_element(),
@@ -1753,24 +2533,42 @@ impl WatchPage {
         let p = pal(cx);
         let now = player(cx).read(cx).time.max(0.0);
         let notes = store::video_notes_for(&self.id);
-        let title_for_md = self.info.ready().map(|w| w.title.clone()).unwrap_or_default();
-        let md_export = (!notes.is_empty()).then(|| format_notes_markdown(&self.id, &title_for_md, &notes));
-        let mut list = div().id("notes-list").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.notes_scroll).py_1();
+        let title_for_md = self
+            .info
+            .ready()
+            .map(|w| w.title.clone())
+            .unwrap_or_default();
+        let md_export =
+            (!notes.is_empty()).then(|| format_notes_markdown(&self.id, &title_for_md, &notes));
+        let mut list = div()
+            .id("notes-list")
+            .flex()
+            .flex_col()
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .track_scroll(&self.notes_scroll)
+            .py_1();
         if notes.is_empty() {
-            list = list.child(div().p_4().text_sm().text_color(p.text2).child("No notes yet. Press Enter or B during playback to bookmark a moment."));
+            list =
+                list.child(
+                    div().p_4().text_sm().text_color(p.text2).child(
+                        "No notes yet. Press Enter or B during playback to bookmark a moment.",
+                    ),
+                );
         } else {
             for note in notes {
                 let nid = note.id;
                 let ts = note.timestamp_secs;
-                let (tag_label, body_text): (Option<&'static str>, &str) = if let Some(rest) = note.note.strip_prefix("[key] ") {
-                    (Some("KEY"), rest)
-                } else if let Some(rest) = note.note.strip_prefix("[quote] ") {
-                    (Some("QUOTE"), rest)
-                } else if let Some(rest) = note.note.strip_prefix("[code] ") {
-                    (Some("CODE"), rest)
-                } else {
-                    (None, note.note.as_str())
-                };
+                let (tag_label, body_text): (Option<&'static str>, &str) =
+                    if let Some(rest) = note.note.strip_prefix("[key] ") {
+                        (Some("KEY"), rest)
+                    } else if let Some(rest) = note.note.strip_prefix("[quote] ") {
+                        (Some("QUOTE"), rest)
+                    } else if let Some(rest) = note.note.strip_prefix("[code] ") {
+                        (Some("CODE"), rest)
+                    } else {
+                        (None, note.note.as_str())
+                    };
                 let body_owned = body_text.to_string();
                 list = list.child(
                     div()
@@ -1808,12 +2606,22 @@ impl WatchPage {
                                     .child(tag),
                             )
                         })
-                        .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(body_owned))
-                        .child(icon_button(SharedString::from(format!("wnd-{nid}")), "trash-2", cx).on_click(move |_, _, cx| {
-                            store::video_note_delete(nid);
-                            player(cx).update(cx, |p, _| p.refresh_note_markers());
-                            cx.refresh_windows();
-                        })),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(p.text)
+                                .child(body_owned),
+                        )
+                        .child(
+                            icon_button(SharedString::from(format!("wnd-{nid}")), "trash-2", cx)
+                                .on_click(move |_, _, cx| {
+                                    store::video_note_delete(nid);
+                                    player(cx).update(cx, |p, _| p.refresh_note_markers());
+                                    cx.refresh_windows();
+                                }),
+                        ),
                 );
             }
         }
@@ -1833,16 +2641,28 @@ impl WatchPage {
                         .justify_between()
                         .p_3()
                         .bg(p.surface)
-                        .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(crate::i18n::t("watch.notes_title")))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child(crate::i18n::t("watch.notes_title")),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .when_some(md_export, |d, md| {
-                                    d.child(icon_button("notes-copy", "copy", cx).on_click(move |_, _, cx| {
-                                        copy_to_clipboard_with_label(md.clone(), "Notes copied as Markdown", cx);
-                                    }))
+                                    d.child(icon_button("notes-copy", "copy", cx).on_click(
+                                        move |_, _, cx| {
+                                            copy_to_clipboard_with_label(
+                                                md.clone(),
+                                                "Notes copied as Markdown",
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                 })
                                 .child(icon_button("notes-close", "x", cx).on_click(|_, _, cx| {
                                     NOTES_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1858,12 +2678,30 @@ impl WatchPage {
                         .gap_1p5()
                         .px_3()
                         .pt_2()
-                        .children([("", "Note"), ("[key]", "Key"), ("[quote]", "Quote"), ("[code]", "Code")].into_iter().enumerate().map(|(ti, (tag, lbl))| {
-                            chip(SharedString::from(format!("ntg-{ti}")), lbl, self.note_tag == tag, cx).on_click(cx.listener(move |this, _, _, cx| {
-                                this.note_tag = tag;
-                                cx.notify();
-                            }))
-                        })),
+                        .children(
+                            [
+                                ("", "Note"),
+                                ("[key]", "Key"),
+                                ("[quote]", "Quote"),
+                                ("[code]", "Code"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ti, (tag, lbl))| {
+                                chip(
+                                    SharedString::from(format!("ntg-{ti}")),
+                                    lbl,
+                                    self.note_tag == tag,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.note_tag = tag;
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        ),
                 )
                 .child(
                     div()
@@ -1886,12 +2724,22 @@ impl WatchPage {
                                 .text_color(p.link)
                                 .child(crate::api::json::format_duration(now as u64)),
                         )
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.note_input).appearance(false).cleanable(true)))
-                        .child(pill("note-add", Some("plus"), crate::i18n::t("watch.add"), cx).on_click(cx.listener(|this, _, window, cx| {
-                            let text = this.note_input.read(cx).value().to_string();
-                            this.note_input.update(cx, |s, cx| s.set_value("", window, cx));
-                            this.add_note_text(&text, cx);
-                        }))),
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.note_input)
+                                    .appearance(false)
+                                    .cleanable(true),
+                            ),
+                        )
+                        .child(
+                            pill("note-add", Some("plus"), crate::i18n::t("watch.add"), cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let text = this.note_input.read(cx).value().to_string();
+                                    this.note_input
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.add_note_text(&text, cx);
+                                })),
+                        ),
                 )
                 .child(nested_scroll("notes-wrap", list))
                 .into_any_element(),
@@ -1914,7 +2762,12 @@ impl WatchPage {
             .and_then(|w| w.playlist.as_ref().map(|p| p.title.clone()))
             .or(self.local_playlist.as_ref().map(|l| l.1.clone()))
             .unwrap_or_else(|| crate::i18n::t("watch.queue").into());
-        let mut list = div().id("queue-list").flex().flex_col().max_h(px(400.)).overflow_y_scroll();
+        let mut list = div()
+            .id("queue-list")
+            .flex()
+            .flex_col()
+            .max_h(px(400.))
+            .overflow_y_scroll();
         for (i, v) in queue.iter().enumerate() {
             let plc = pl.clone();
             let plc_up = pl.clone();
@@ -1927,11 +2780,24 @@ impl WatchPage {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().w_5().text_xs().text_color(p.text2).text_center().child(if pos == Some(i) { "▶".to_string() } else { (i + 1).to_string() }))
+                    .child(
+                        div()
+                            .w_5()
+                            .text_xs()
+                            .text_color(p.text2)
+                            .text_center()
+                            .child(if pos == Some(i) {
+                                "▶".to_string()
+                            } else {
+                                (i + 1).to_string()
+                            }),
+                    )
                     .child(div().flex_1().min_w_0().child(compact_row(
                         v,
                         pos == Some(i),
-                        Some(Arc::new(move |_, cx: &mut App| plc.update(cx, |p, cx| p.play_queue_index(i, cx)))),
+                        Some(Arc::new(move |_, cx: &mut App| {
+                            plc.update(cx, |p, cx| p.play_queue_index(i, cx))
+                        })),
                         cx,
                     )))
                     .child(
@@ -1940,24 +2806,32 @@ impl WatchPage {
                             .flex_none()
                             .items_center()
                             .child(
-                                icon_button(SharedString::from(format!("qu-{i}")), "chevron-up", cx)
-                                    .size_6()
-                                    .aria_label("Move up in queue")
-                                    .when(!can_up, |d| d.opacity(0.3).tab_stop(false))
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        plc_up.update(cx, |p, cx| p.queue_move_item(i, -1, cx));
-                                    }),
+                                icon_button(
+                                    SharedString::from(format!("qu-{i}")),
+                                    "chevron-up",
+                                    cx,
+                                )
+                                .size_6()
+                                .aria_label("Move up in queue")
+                                .when(!can_up, |d| d.opacity(0.3).tab_stop(false))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    plc_up.update(cx, |p, cx| p.queue_move_item(i, -1, cx));
+                                }),
                             )
                             .child(
-                                icon_button(SharedString::from(format!("qd-{i}")), "chevron-down", cx)
-                                    .size_6()
-                                    .aria_label("Move down in queue")
-                                    .when(!can_dn, |d| d.opacity(0.3).tab_stop(false))
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        plc_dn.update(cx, |p, cx| p.queue_move_item(i, 1, cx));
-                                    }),
+                                icon_button(
+                                    SharedString::from(format!("qd-{i}")),
+                                    "chevron-down",
+                                    cx,
+                                )
+                                .size_6()
+                                .aria_label("Move down in queue")
+                                .when(!can_dn, |d| d.opacity(0.3).tab_stop(false))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    plc_dn.update(cx, |p, cx| p.queue_move_item(i, 1, cx));
+                                }),
                             )
                             .child(
                                 icon_button(SharedString::from(format!("qr-{i}")), "x", cx)
@@ -1996,8 +2870,18 @@ impl WatchPage {
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(title))
-                                .child(div().text_xs().text_color(p.text2).child(format!("{} / {}", pos.map(|p| p + 1).unwrap_or(0), queue.len()))),
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.text)
+                                        .child(title),
+                                )
+                                .child(div().text_xs().text_color(p.text2).child(format!(
+                                    "{} / {}",
+                                    pos.map(|p| p + 1).unwrap_or(0),
+                                    queue.len()
+                                ))),
                         )
                         .child(
                             div()
@@ -2005,61 +2889,95 @@ impl WatchPage {
                                 .child(
                                     icon_button("q-save", "bookmark", cx)
                                         .aria_label("Save queue as playlist")
-                                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Save queue as playlist").build(window, cx))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Save queue as playlist",
+                                            )
+                                            .build(window, cx)
+                                        })
                                         .on_click(move |_, window, cx| {
                                             let items = plc_save.read(cx).queue.clone();
-                                            crate::ui::app::prompt_text("Save queue as playlist", "Playlist name", window, cx, move |name, _, cx| {
-                                                let pid = store::playlist_create(&name);
-                                                for v in &items {
-                                                    store::playlist_add(pid, v);
-                                                }
-                                                toast(cx, format!("Saved {} videos to {name}", items.len()));
-                                            });
+                                            crate::ui::app::prompt_text(
+                                                "Save queue as playlist",
+                                                "Playlist name",
+                                                window,
+                                                cx,
+                                                move |name, _, cx| {
+                                                    let pid = store::playlist_create(&name);
+                                                    for v in &items {
+                                                        store::playlist_add(pid, v);
+                                                    }
+                                                    toast(
+                                                        cx,
+                                                        format!(
+                                                            "Saved {} videos to {name}",
+                                                            items.len()
+                                                        ),
+                                                    );
+                                                },
+                                            );
                                         }),
                                 )
                                 .child(
                                     icon_button("q-rev", "arrow-up-down", cx)
-                                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Reverse queue order").build(window, cx))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Reverse queue order",
+                                            )
+                                            .build(window, cx)
+                                        })
                                         .on_click(move |_, _, cx| {
                                             plc_rev.update(cx, |p, cx| p.queue_reverse(cx));
                                         }),
                                 )
                                 .child(
                                     icon_button("q-dedup", "list-x", cx)
-                                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Remove duplicate videos").build(window, cx))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Remove duplicate videos",
+                                            )
+                                            .build(window, cx)
+                                        })
                                         .on_click(move |_, _, cx| {
                                             plc_dedup.update(cx, |p, cx| p.queue_dedup(cx));
                                         }),
                                 )
-                                .child(icon_button("q-shuffle", "shuffle", cx).on_click(move |_, _, cx| {
-                                    plc2.update(cx, |p, cx| {
-                                        use rand::seq::SliceRandom;
-                                        let cur = p.queue_pos.and_then(|i| p.queue.get(i).cloned());
-                                        p.queue.shuffle(&mut rand::rng());
-                                        if let Some(c) = cur {
-                                            p.queue_pos = p.queue.iter().position(|v| v.id == c.id);
+                                .child(icon_button("q-shuffle", "shuffle", cx).on_click(
+                                    move |_, _, cx| {
+                                        plc2.update(cx, |p, cx| {
+                                            use rand::seq::SliceRandom;
+                                            let cur =
+                                                p.queue_pos.and_then(|i| p.queue.get(i).cloned());
+                                            p.queue.shuffle(&mut rand::rng());
+                                            if let Some(c) = cur {
+                                                p.queue_pos =
+                                                    p.queue.iter().position(|v| v.id == c.id);
+                                            }
+                                            cx.notify();
+                                        })
+                                    },
+                                ))
+                                .child(icon_button("q-clear", "x", cx).on_click(
+                                    move |_, _, cx| {
+                                        let undo_pl = plc3.clone();
+                                        let cleared =
+                                            plc3.update(cx, |p, cx| p.clear_queue_with_undo(cx));
+                                        if cleared {
+                                            toast_with_action(
+                                                cx,
+                                                "Queue cleared",
+                                                Some((
+                                                    "Undo".into(),
+                                                    std::sync::Arc::new(move |_, cx| {
+                                                        undo_pl.update(cx, |p, cx| {
+                                                            p.undo_clear_queue(cx);
+                                                        });
+                                                    }),
+                                                )),
+                                            );
                                         }
-                                        cx.notify();
-                                    })
-                                }))
-                                .child(icon_button("q-clear", "x", cx).on_click(move |_, _, cx| {
-                                    let undo_pl = plc3.clone();
-                                    let cleared = plc3.update(cx, |p, cx| p.clear_queue_with_undo(cx));
-                                    if cleared {
-                                        toast_with_action(
-                                            cx,
-                                            "Queue cleared",
-                                            Some((
-                                                "Undo".into(),
-                                                std::sync::Arc::new(move |_, cx| {
-                                                    undo_pl.update(cx, |p, cx| {
-                                                        p.undo_clear_queue(cx);
-                                                    });
-                                                }),
-                                            )),
-                                        );
-                                    }
-                                })),
+                                    },
+                                )),
                         ),
                 )
                 .child(nested_scroll("queue-wrap", list))
@@ -2080,7 +2998,13 @@ impl WatchPage {
                 .items_center()
                 .justify_between()
                 .pb_1()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Up next"))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("Up next"),
+                )
                 .child(
                     div()
                         .id("autoplay")
@@ -2098,7 +3022,15 @@ impl WatchPage {
                                 .rounded_full()
                                 .bg(if autoplay { p.text2 } else { p.hover })
                                 .relative()
-                                .child(div().absolute().top(px(-3.)).left(if autoplay { px(16.) } else { px(-2.) }).size(px(20.)).rounded_full().bg(if autoplay { p.text } else { p.text3 })),
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-3.))
+                                        .left(if autoplay { px(16.) } else { px(-2.) })
+                                        .size(px(20.))
+                                        .rounded_full()
+                                        .bg(if autoplay { p.text } else { p.text3 }),
+                                ),
                         )
                         .on_click(|_, _, cx| {
                             store::update_settings(|s| s.autoplay_next ^= true);
@@ -2121,15 +3053,32 @@ impl WatchPage {
                             .gap_2()
                             .p_1()
                             .cursor_pointer()
-                            .on_click(move |_, window, cx| navigate(Route::Playlist(id.clone()), window, cx))
-                            .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), px(168.), px(94.), cx))
+                            .on_click(move |_, window, cx| {
+                                navigate(Route::Playlist(id.clone()), window, cx)
+                            })
+                            .child(playlist_thumb(
+                                pl.thumbnail.clone(),
+                                pl.video_count_text.clone(),
+                                px(168.),
+                                px(94.),
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .flex_1()
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(pl.title.clone()))
-                                    .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text2).child(c))),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .line_clamp(2)
+                                            .child(pl.title.clone()),
+                                    )
+                                    .when_some(pl.channel_name.clone(), |d, c| {
+                                        d.child(div().text_xs().text_color(p.text2).child(c))
+                                    }),
                             ),
                     );
                 }
@@ -2143,8 +3092,23 @@ impl WatchPage {
                     .flex_col()
                     .gap_2()
                     .py_2()
-                    .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(div().font_weight(FontWeight::SEMIBOLD).child("Shorts")))
-                    .child(div().id("w-rel-shorts").flex().gap_2().w_full().overflow_x_scroll().children(shorts.iter().take(3).map(|v| shorts_card(v, px(126.), cx)))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon("zap").text_color(p.accent))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Shorts")),
+                    )
+                    .child(
+                        div()
+                            .id("w-rel-shorts")
+                            .flex()
+                            .gap_2()
+                            .w_full()
+                            .overflow_x_scroll()
+                            .children(shorts.iter().take(3).map(|v| shorts_card(v, px(126.), cx))),
+                    ),
             );
         }
         if self.related_more_loading {
@@ -2161,21 +3125,29 @@ impl Render for WatchPage {
         let ui = *cx.global::<UiState>();
         // infinite scroll: comments, then related
         if near_bottom(&self.scroll, 600.0) {
-            if let Some(Load::Ready(c)) = &self.comments {
-                if let (Some(tok), false) = (c.continuation.clone(), self.comments_more_loading) {
-                    self.comments_more_loading = true;
-                    let t = tok.clone();
-                    cx.defer_in_entity(move |this, cx| this.load_comments(t, true, cx));
-                }
+            if let Some(Load::Ready(c)) = &self.comments
+                && let (Some(tok), false) = (c.continuation.clone(), self.comments_more_loading)
+            {
+                self.comments_more_loading = true;
+                let t = tok.clone();
+                cx.defer_in_entity(move |this, cx| this.load_comments(t, true, cx));
             }
-            let has_rel = self.info.ready().map(|w| w.related_continuation.is_some()).unwrap_or(false);
+            let has_rel = self
+                .info
+                .ready()
+                .map(|w| w.related_continuation.is_some())
+                .unwrap_or(false);
             if has_rel && !self.related_more_loading {
                 self.related_more_loading = true;
                 cx.defer_in_entity(|this, cx| this.load_more_related(cx));
             }
         }
         if ui.fullscreen {
-            return div().size_full().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element();
+            return div()
+                .size_full()
+                .bg(black())
+                .child(crate::ui::slot::player_slot(cx))
+                .into_any_element();
         }
         let vp = ui.viewport;
         let scale = store::settings_snapshot().ui_scale.clamp(0.75, 1.5);
@@ -2210,19 +3182,41 @@ impl Render for WatchPage {
                     div().flex().flex_col().child(i).child(c).into_any_element()
                 }
             }
-            (Load::Error(e), _) => div().py_4().text_color(p.text2).child(format!("Could not load video details: {e}")).into_any_element(),
+            (Load::Error(e), _) => div()
+                .py_4()
+                .text_color(p.text2)
+                .child(format!("Could not load video details: {e}"))
+                .into_any_element(),
             _ => spinner(cx).into_any_element(),
         };
         let chapters_panel = self.render_chapters_panel(cx);
         let transcript_panel = self.render_transcript_panel(cx);
         let notes_panel = self.render_notes_panel(cx);
-        let queue_panel = if ui.zen { None } else { self.render_queue_panel(cx) };
-        let chat_panel = if ui.zen || self.id.starts_with("local:") { None } else { self.render_chat(cx) };
-        let related = if ui.zen || self.id.starts_with("local:") { None } else { info.as_ref().map(|w| self.render_related(w, cx)) };
+        let queue_panel = if ui.zen {
+            None
+        } else {
+            self.render_queue_panel(cx)
+        };
+        let chat_panel = if ui.zen || self.id.starts_with("local:") {
+            None
+        } else {
+            self.render_chat(cx)
+        };
+        let related = if ui.zen || self.id.starts_with("local:") {
+            None
+        } else {
+            info.as_ref().map(|w| self.render_related(w, cx))
+        };
         let secondary = div()
             .flex()
             .flex_col()
-            .w(if two_col { side_w } else if ui.zen { primary_w } else { avail })
+            .w(if two_col {
+                side_w
+            } else if ui.zen {
+                primary_w
+            } else {
+                avail
+            })
             .flex_none()
             .children(chapters_panel)
             .children(transcript_panel)
@@ -2246,7 +3240,13 @@ impl Render for WatchPage {
             .flex_none()
             .when(!ui.theater, |d| d.rounded_xl().overflow_hidden())
             .when_some(glow, |d, color| {
-                d.shadow(vec![BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(90.), spread_radius: px(12.), inset: false }])
+                d.shadow(vec![BoxShadow {
+                    color,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(90.),
+                    spread_radius: px(12.),
+                    inset: false,
+                }])
             })
             .child(crate::ui::slot::player_slot(cx));
 
@@ -2282,10 +3282,12 @@ impl Render for WatchPage {
                                 .child("Focus mode active — comments and recommendations hidden"),
                         )
                         .child(
-                            pill("zen-banner-exit", Some("x"), "Exit Focus (Z)", cx).on_click(|_, _, cx| {
-                                cx.global_mut::<UiState>().zen = false;
-                                cx.refresh_windows();
-                            }),
+                            pill("zen-banner-exit", Some("x"), "Exit Focus (Z)", cx).on_click(
+                                |_, _, cx| {
+                                    cx.global_mut::<UiState>().zen = false;
+                                    cx.refresh_windows();
+                                },
+                            ),
                         ),
                 )
                 .child(player_box)
@@ -2295,7 +3297,14 @@ impl Render for WatchPage {
             div()
                 .flex()
                 .flex_col()
-                .child(div().w_full().bg(black()).flex().justify_center().child(player_box))
+                .child(
+                    div()
+                        .w_full()
+                        .bg(black())
+                        .flex()
+                        .justify_center()
+                        .child(player_box),
+                )
                 .child(
                     div()
                         .flex()
@@ -2316,10 +3325,20 @@ impl Render for WatchPage {
                 .pt_6()
                 .pb_24()
                 .when(!two_col, |d| d.flex_col())
-                .child(div().flex().flex_col().w(primary_w).flex_none().child(player_box).child(primary_info))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(primary_w)
+                        .flex_none()
+                        .child(player_box)
+                        .child(primary_info),
+                )
                 .child(secondary)
         };
-        page_scroll("watch-scroll", &self.scroll).child(body).into_any_element()
+        page_scroll("watch-scroll", &self.scroll)
+            .child(body)
+            .into_any_element()
     }
 }
 
@@ -2332,7 +3351,7 @@ fn vote_count(n: u64) -> String {
     let d = n.to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {
-        if i > 0 && (d.len() - i) % 3 == 0 {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -2351,8 +3370,11 @@ fn set_rating(id: &str, r: i8, cx: &mut App) {
             _ => "removelike",
         };
         cx.spawn(async move |cx| {
-            if blocking(move || crate::api::auth::like(&id, kind)).await.is_err() {
-                let _ = cx.update(|cx| toast(cx, "Couldn't update the rating on your YouTube account"));
+            if blocking(move || crate::api::auth::like(&id, kind))
+                .await
+                .is_err()
+            {
+                cx.update(|cx| toast(cx, "Couldn't update the rating on your YouTube account"));
             }
         })
         .detach();
@@ -2370,7 +3392,17 @@ pub(crate) fn thread_branch(child: AnyElement, last: bool, avatar: f32, line: Hs
         .relative()
         .pt_3()
         .pl(px(indent))
-        .when(!last, |d| d.child(div().absolute().left(px(x)).top_0().bottom_0().w(px(2.)).bg(line)))
+        .when(!last, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(line),
+            )
+        })
         .child(
             div()
                 .absolute()
@@ -2401,9 +3433,16 @@ pub(crate) fn reply_parents(list: &[Comment]) -> Vec<Option<usize>> {
         let parent = text
             .strip_prefix('@')
             .and_then(|t| t.split(|ch: char| ch.is_whitespace()).next())
-            .map(|name| name.trim_end_matches(|ch: char| matches!(ch, ',' | ':' | '.' | '!' | '?')).to_lowercase())
+            .map(|name| {
+                name.trim_end_matches([',', ':', '.', '!', '?'])
+                    .to_lowercase()
+            })
             .filter(|name| !name.is_empty())
-            .and_then(|name| (0..i).rev().find(|&j| norm(&list[j].author) == name && list[j].author != c.author));
+            .and_then(|name| {
+                (0..i)
+                    .rev()
+                    .find(|&j| norm(&list[j].author) == name && list[j].author != c.author)
+            });
         let parent = parent.map(|mut j| {
             while depth[j] >= MAX_DEPTH {
                 j = parents[j].expect("deep replies have parents");
@@ -2416,14 +3455,25 @@ pub(crate) fn reply_parents(list: &[Comment]) -> Vec<Option<usize>> {
     parents
 }
 
-pub(crate) fn format_notes_markdown(video_id: &str, title: &str, notes: &[store::VideoNote]) -> String {
+pub(crate) fn format_notes_markdown(
+    video_id: &str,
+    title: &str,
+    notes: &[store::VideoNote],
+) -> String {
     let mut out = String::new();
-    let heading = if title.trim().is_empty() { video_id } else { title.trim() };
+    let heading = if title.trim().is_empty() {
+        video_id
+    } else {
+        title.trim()
+    };
     out.push_str(&format!("# {heading}\n\n"));
     for n in notes {
         let secs = n.timestamp_secs.max(0.0) as u64;
         let ts = crate::api::json::format_duration(secs);
-        out.push_str(&format!("- [{ts}](https://youtu.be/{video_id}?t={secs}) {}\n", n.note));
+        out.push_str(&format!(
+            "- [{ts}](https://youtu.be/{video_id}?t={secs}) {}\n",
+            n.note
+        ));
     }
     out
 }
@@ -2432,7 +3482,11 @@ pub(crate) fn format_notes_markdown(video_id: &str, title: &str, notes: &[store:
 mod tests {
     use super::{Comment, format_notes_markdown, reply_parents};
     fn c(author: &str, text: &str) -> Comment {
-        Comment { author: author.into(), text: text.into(), ..Default::default() }
+        Comment {
+            author: author.into(),
+            text: text.into(),
+            ..Default::default()
+        }
     }
     #[test]
     fn replies_nest_under_the_reply_they_answer() {
@@ -2447,23 +3501,24 @@ mod tests {
         ];
         let p = reply_parents(&list);
         // index 3 is already three levels deep, so answers to it sit beside it
-        assert_eq!(p, vec![None, Some(0), None, Some(1), None, Some(1), Some(1)]);
+        assert_eq!(
+            p,
+            vec![None, Some(0), None, Some(1), None, Some(1), Some(1)]
+        );
     }
 
     #[test]
     fn notes_markdown_formats_clickable_timestamp_links() {
-        let notes = vec![
-            crate::store::VideoNote {
-                id: 1,
-                video_id: "dQw4w9WgXcQ".into(),
-                video_title: "Demo".into(),
-                channel_name: "Chan".into(),
-                thumbnail: String::new(),
-                timestamp_secs: 92.0,
-                note: "Key point".into(),
-                created_at: 0,
-            },
-        ];
+        let notes = vec![crate::store::VideoNote {
+            id: 1,
+            video_id: "dQw4w9WgXcQ".into(),
+            video_title: "Demo".into(),
+            channel_name: "Chan".into(),
+            thumbnail: String::new(),
+            timestamp_secs: 92.0,
+            note: "Key point".into(),
+            created_at: 0,
+        }];
         let md = format_notes_markdown("dQw4w9WgXcQ", "Demo Title", &notes);
         assert!(md.starts_with("# Demo Title\n\n"));
         assert!(md.contains("- [1:32](https://youtu.be/dQw4w9WgXcQ?t=92) Key point"));

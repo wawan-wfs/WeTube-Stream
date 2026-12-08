@@ -33,7 +33,9 @@ pub struct PlaylistPage {
 
 impl PlaylistPage {
     pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.filter.as_ref().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window))
+        self.filter
+            .as_ref()
+            .is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn remote(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -49,7 +51,9 @@ impl PlaylistPage {
                 match innertube::playlist(&id) {
                     Ok(p) if !p.videos.is_empty() || !signed => Ok((p, false)),
                     // private / unlisted: only the owner's account can see it
-                    other => crate::api::auth::playlist(&id).map(|p| (p, true)).or_else(|e| other.map(|p| (p, false)).map_err(|_| e)),
+                    other => crate::api::auth::playlist(&id)
+                        .map(|p| (p, true))
+                        .or_else(|e| other.map(|p| (p, false)).map_err(|_| e)),
                 }
             })
             .await;
@@ -58,7 +62,11 @@ impl PlaylistPage {
                     Ok((p, authed)) => {
                         this.authed = authed;
                         this.title = p.info.title.clone();
-                        this.owner = p.info.channel_name.clone().map(|n| (n, p.info.channel_id.clone()));
+                        this.owner = p
+                            .info
+                            .channel_name
+                            .clone()
+                            .map(|n| (n, p.info.channel_id.clone()));
                         this.count_text = p.info.video_count_text.clone();
                         this.description = p.description.clone();
                         this.videos = Load::Ready(p.videos);
@@ -83,14 +91,21 @@ impl PlaylistPage {
     }
 
     fn make_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search in playlist"));
+        let f = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("Search in playlist")
+        });
         cx.observe(&f, |_, _, cx| cx.notify()).detach();
         self.filter = Some(f);
     }
 
     /// Videos after the search filter and sort, with their index in the playlist.
     fn visible(&self, cx: &App) -> Vec<(usize, VideoItem)> {
-        let q = self.filter.as_ref().map(|f| f.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let q = self
+            .filter
+            .as_ref()
+            .map(|f| f.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
         let mut v: Vec<(usize, VideoItem)> = self
             .videos
             .ready()
@@ -98,13 +113,25 @@ impl PlaylistPage {
             .unwrap_or_default()
             .into_iter()
             .enumerate()
-            .filter(|(_, v)| q.is_empty() || v.title.to_lowercase().contains(&q) || v.channel_name.to_lowercase().contains(&q))
+            .filter(|(_, v)| {
+                q.is_empty()
+                    || v.title.to_lowercase().contains(&q)
+                    || v.channel_name.to_lowercase().contains(&q)
+            })
             .collect();
         match self.sort {
-            1 => v.sort_by(|a, b| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())),
-            2 => v.sort_by(|a, b| b.1.duration_secs.unwrap_or(0).cmp(&a.1.duration_secs.unwrap_or(0))),
-            3 => v.sort_by(|a, b| a.1.duration_secs.unwrap_or(u64::MAX).cmp(&b.1.duration_secs.unwrap_or(u64::MAX))),
-            4 => v.sort_by(|a, b| a.1.channel_name.to_lowercase().cmp(&b.1.channel_name.to_lowercase())),
+            1 => v.sort_by_key(|a| a.1.title.to_lowercase()),
+            2 => v.sort_by(|a, b| {
+                b.1.duration_secs
+                    .unwrap_or(0)
+                    .cmp(&a.1.duration_secs.unwrap_or(0))
+            }),
+            3 => v.sort_by(|a, b| {
+                a.1.duration_secs
+                    .unwrap_or(u64::MAX)
+                    .cmp(&b.1.duration_secs.unwrap_or(u64::MAX))
+            }),
+            4 => v.sort_by_key(|a| a.1.channel_name.to_lowercase()),
             _ => {}
         }
         v
@@ -132,7 +159,10 @@ impl PlaylistPage {
     fn reload_local(&mut self) {
         if let Source::Local(id) = self.source {
             let pl = store::playlists().into_iter().find(|p| p.id == id);
-            self.title = pl.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Playlist".into());
+            self.title = pl
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Playlist".into());
             self.protected = pl.as_ref().map(|p| p.protected).unwrap_or(false);
             let items = store::playlist_items(id);
             self.count_text = Some(format!("{} videos", items.len()));
@@ -148,7 +178,14 @@ impl PlaylistPage {
         };
         let authed = self.authed;
         cx.spawn(async move |this, cx| {
-            let res = blocking(move || if authed { crate::api::auth::browse_continue(&tok) } else { innertube::browse_continue(&tok) }).await;
+            let res = blocking(move || {
+                if authed {
+                    crate::api::auth::browse_continue(&tok)
+                } else {
+                    innertube::browse_continue(&tok)
+                }
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_more = false;
                 match res {
@@ -177,7 +214,9 @@ impl PlaylistPage {
     }
 
     fn play(&self, shuffle: bool, start_idx: usize, window: &mut Window, cx: &mut App) {
-        let Some(videos) = self.videos.ready().cloned() else { return };
+        let Some(videos) = self.videos.ready().cloned() else {
+            return;
+        };
         if videos.is_empty() {
             return;
         }
@@ -193,22 +232,48 @@ impl PlaylistPage {
             p.queue = q;
             p.queue_pos = Some(idx);
         });
-        let list = if shuffle { None } else { Some(self.playlist_param()) };
-        navigate(Route::Watch { id: first, playlist: list, start: None }, window, cx);
+        let list = if shuffle {
+            None
+        } else {
+            Some(self.playlist_param())
+        };
+        navigate(
+            Route::Watch {
+                id: first,
+                playlist: list,
+                start: None,
+            },
+            window,
+            cx,
+        );
     }
 }
 
 impl Render for PlaylistPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let narrow = content_width(cx) < px(1000. * store::settings_snapshot().ui_scale.clamp(0.75, 1.5));
+        let narrow =
+            content_width(cx) < px(1000. * store::settings_snapshot().ui_scale.clamp(0.75, 1.5));
         let has_more = self.continuation.is_some();
-        maybe_load_more(&self.scroll, &mut self.loading_more, has_more, cx, |this, cx| this.load_more(cx));
+        maybe_load_more(
+            &self.scroll,
+            &mut self.loading_more,
+            has_more,
+            cx,
+            |this, cx| this.load_more(cx),
+        );
         let videos = self.videos.ready().cloned().unwrap_or_default();
         let thumb = videos.first().map(|v| v.thumbnail.clone());
-        let local_id = if let Source::Local(id) = self.source { Some(id) } else { None };
+        let local_id = if let Source::Local(id) = self.source {
+            Some(id)
+        } else {
+            None
+        };
         let remote_info = self.info.clone();
-        let saved = remote_info.as_ref().map(|i| store::is_playlist_saved(&i.id)).unwrap_or(false);
+        let saved = remote_info
+            .as_ref()
+            .map(|i| store::is_playlist_saved(&i.id))
+            .unwrap_or(false);
         let owner = self.owner.clone();
         let header = div()
             .flex()
@@ -229,9 +294,21 @@ impl Render for PlaylistPage {
                     .rounded_xl()
                     .overflow_hidden()
                     .bg(p.surface)
-                    .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().object_fit(ObjectFit::Cover))),
+                    .when_some(thumb, |d, t| {
+                        d.child(
+                            img(SharedString::from(t))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                    }),
             )
-            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(p.text).child(self.title.clone()))
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text)
+                    .child(self.title.clone()),
+            )
             .when_some(owner, |d, (name, cid)| {
                 d.child(
                     div()
@@ -250,28 +327,71 @@ impl Render for PlaylistPage {
             })
             .child({
                 let total: u64 = videos.iter().filter_map(|v| v.duration_secs).sum();
-                let count = self.count_text.clone().unwrap_or_else(|| format!("{} videos", videos.len()));
-                let dur = if total >= 3600 { format!("{} h {} min", total / 3600, (total % 3600) / 60) } else if total > 0 { format!("{} min", total / 60) } else { String::new() };
-                div().flex().gap_2().text_xs().text_color(p.text2).child(count).when(!dur.is_empty(), |d| d.child("•").child(dur))
+                let count = self
+                    .count_text
+                    .clone()
+                    .unwrap_or_else(|| format!("{} videos", videos.len()));
+                let dur = if total >= 3600 {
+                    format!("{} h {} min", total / 3600, (total % 3600) / 60)
+                } else if total > 0 {
+                    format!("{} min", total / 60)
+                } else {
+                    String::new()
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(p.text2)
+                    .child(count)
+                    .when(!dur.is_empty(), |d| d.child("•").child(dur))
             })
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(icon_button("pl-dl", "download", cx).bg(p.chip).on_click(cx.listener(|this, _, _, cx| {
-                        let vids = this.videos.ready().cloned().unwrap_or_default();
-                        crate::downloads::start_many(vids, cx);
-                    })))
-                    .child(icon_button("pl-share", "share-2", cx).bg(p.chip).on_click(cx.listener(|this, _, _, cx| {
-                        if let Source::Remote(id) = &this.source {
-                            copy_to_clipboard(format!("https://www.youtube.com/playlist?list={id}"), cx);
-                        }
-                    })))
+                    .child(
+                        icon_button("pl-dl", "download", cx)
+                            .bg(p.chip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let vids = this.videos.ready().cloned().unwrap_or_default();
+                                crate::downloads::start_many(vids, cx);
+                            })),
+                    )
+                    .child(
+                        icon_button("pl-share", "share-2", cx)
+                            .bg(p.chip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Source::Remote(id) = &this.source {
+                                    copy_to_clipboard(
+                                        format!("https://www.youtube.com/playlist?list={id}"),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
                     .when_some(remote_info, |d, info| {
                         d.child(
-                            icon_button("pl-save", if saved { "bookmark-check" } else { "bookmark-plus" }, cx).bg(p.chip).on_click(move |_, _, cx| {
+                            icon_button(
+                                "pl-save",
+                                if saved {
+                                    "bookmark-check"
+                                } else {
+                                    "bookmark-plus"
+                                },
+                                cx,
+                            )
+                            .bg(p.chip)
+                            .on_click(move |_, _, cx| {
                                 store::save_playlist(&info, !saved);
-                                toast(cx, if saved { "Removed from library" } else { "Saved to library" });
+                                toast(
+                                    cx,
+                                    if saved {
+                                        "Removed from library"
+                                    } else {
+                                        "Saved to library"
+                                    },
+                                );
                                 cx.refresh_windows();
                             }),
                         )
@@ -280,7 +400,12 @@ impl Render for PlaylistPage {
                         d.child(
                             icon_button("pl-dedup", "list-x", cx)
                                 .bg(p.chip)
-                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t("pl.dedup")).build(window, cx))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t(
+                                        "pl.dedup",
+                                    ))
+                                    .build(window, cx)
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let removed = store::playlist_recompact_or_dedup(id);
                                     this.reload_local();
@@ -288,22 +413,41 @@ impl Render for PlaylistPage {
                                     cx.notify();
                                 })),
                         )
-                        .child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
-                            let pl_entity = cx.entity();
-                            prompt_text("Rename playlist", "Name", window, cx, move |name, _, cx| {
-                                store::playlist_rename(id, &name);
-                                pl_entity.update(cx, |this, cx| {
-                                    this.reload_local();
-                                    cx.notify();
-                                });
-                            });
-                        })))
-                        .child(icon_button("pl-del", "trash-2", cx).bg(p.chip).on_click(move |_, window, cx| {
-                            confirm("Delete playlist?", "This cannot be undone.", "Delete", window, cx, move |window, cx| {
-                                store::playlist_delete(id);
-                                navigate(Route::Library, window, cx);
-                            });
-                        }))
+                        .child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(
+                            cx.listener(move |_, _, window, cx| {
+                                let pl_entity = cx.entity();
+                                prompt_text(
+                                    "Rename playlist",
+                                    "Name",
+                                    window,
+                                    cx,
+                                    move |name, _, cx| {
+                                        store::playlist_rename(id, &name);
+                                        pl_entity.update(cx, |this, cx| {
+                                            this.reload_local();
+                                            cx.notify();
+                                        });
+                                    },
+                                );
+                            }),
+                        ))
+                        .child(
+                            icon_button("pl-del", "trash-2", cx).bg(p.chip).on_click(
+                                move |_, window, cx| {
+                                    confirm(
+                                        "Delete playlist?",
+                                        "This cannot be undone.",
+                                        "Delete",
+                                        window,
+                                        cx,
+                                        move |window, cx| {
+                                            store::playlist_delete(id);
+                                            navigate(Route::Library, window, cx);
+                                        },
+                                    );
+                                },
+                            ),
+                        )
                     }),
             )
             .child(
@@ -317,25 +461,63 @@ impl Render for PlaylistPage {
                             .justify_center()
                             .bg(p.chip_active_bg)
                             .text_color(p.chip_active_fg)
-                            .on_click(cx.listener(|this, _, window, cx| this.play(false, 0, window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.play(false, 0, window, cx)),
+                            ),
                     )
-                    .child(pill("pl-shuffle", Some("shuffle"), crate::i18n::t("pl.shuffle"), cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx))))
-                    .child(pill("pl-audio", Some("headphones"), crate::i18n::t("pl.play_audio"), cx).w_full().justify_center().on_click(cx.listener(|this, _, window, cx| {
-                        store::update_settings(|s| s.audio_only = true);
-                        player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
-                        this.play(false, 0, window, cx);
-                    }))),
+                    .child(
+                        pill(
+                            "pl-shuffle",
+                            Some("shuffle"),
+                            crate::i18n::t("pl.shuffle"),
+                            cx,
+                        )
+                        .flex_1()
+                        .justify_center()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)),
+                        ),
+                    )
+                    .child(
+                        pill(
+                            "pl-audio",
+                            Some("headphones"),
+                            crate::i18n::t("pl.play_audio"),
+                            cx,
+                        )
+                        .w_full()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            store::update_settings(|s| s.audio_only = true);
+                            player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
+                            this.play(false, 0, window, cx);
+                        })),
+                    ),
             )
-            .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
+            .when_some(
+                self.description.clone().filter(|d| !d.is_empty()),
+                |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)),
+            );
 
         let list: AnyElement = match &self.videos {
             Load::Loading => spinner(cx).into_any_element(),
             Load::Error(e) => error_state(e, cx).into_any_element(),
-            Load::Ready(v) if v.is_empty() => empty_state("list-video", "No videos in this playlist yet", "", cx).into_any_element(),
+            Load::Ready(v) if v.is_empty() => {
+                empty_state("list-video", "No videos in this playlist yet", "", cx)
+                    .into_any_element()
+            }
             Load::Ready(_) => {
                 let shown = self.visible(cx);
                 let sort = self.sort;
-                let mut bar = div().flex().flex_wrap().items_center().gap_2().pb_3().mb_1().border_b_1().border_color(p.border);
+                let mut bar = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .pb_3()
+                    .mb_1()
+                    .border_b_1()
+                    .border_color(p.border);
                 if let Some(f) = &self.filter {
                     bar = bar.child(
                         div()
@@ -349,18 +531,50 @@ impl Render for PlaylistPage {
                             .rounded_full()
                             .bg(p.chip)
                             .child(icon("search").size_4().text_color(p.text2))
-                            .child(div().flex_1().child(gpui_kit::component::input::Input::new(f).appearance(false).cleanable(true))),
+                            .child(
+                                div().flex_1().child(
+                                    gpui_kit::component::input::Input::new(f)
+                                        .appearance(false)
+                                        .cleanable(true),
+                                ),
+                            ),
                     );
                 }
-                for (k, label) in [(0u8, "Default"), (1, "Title"), (2, "Longest"), (3, "Shortest"), (4, "Channel")] {
-                    bar = bar.child(chip(SharedString::from(format!("pl-sort-{k}")), label, sort == k, cx).on_click(cx.listener(move |this, _, _, cx| {
-                        this.sort = k;
-                        cx.notify();
-                    })));
+                for (k, label) in [
+                    (0u8, "Default"),
+                    (1, "Title"),
+                    (2, "Longest"),
+                    (3, "Shortest"),
+                    (4, "Channel"),
+                ] {
+                    bar = bar.child(
+                        chip(
+                            SharedString::from(format!("pl-sort-{k}")),
+                            label,
+                            sort == k,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sort = k;
+                            cx.notify();
+                        })),
+                    );
                 }
-                let mut col = div().flex().flex_col().gap_1().flex_1().min_w_0().child(bar);
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .child(bar);
                 if shown.is_empty() {
-                    col = col.child(div().py_8().text_sm().text_color(p.text2).child("No videos match"));
+                    col = col.child(
+                        div()
+                            .py_8()
+                            .text_sm()
+                            .text_color(p.text2)
+                            .child("No videos match"),
+                    );
                 }
                 let vs = &shown;
                 for (i, v) in vs.iter().map(|(i, v)| (*i, v)) {
@@ -369,7 +583,14 @@ impl Render for PlaylistPage {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().w_6().text_sm().text_color(p.text2).text_center().child((i + 1).to_string()))
+                        .child(
+                            div()
+                                .w_6()
+                                .text_sm()
+                                .text_color(p.text2)
+                                .text_center()
+                                .child((i + 1).to_string()),
+                        )
                         .child(div().flex_1().min_w_0().child(compact_row(
                             v,
                             false,
@@ -379,14 +600,23 @@ impl Render for PlaylistPage {
                                     if let Some(e) = entity.upgrade() {
                                         let page = e.read(cx);
                                         // play from this index keeping the playlist as queue
-                                        let videos = page.videos.ready().cloned().unwrap_or_default();
+                                        let videos =
+                                            page.videos.ready().cloned().unwrap_or_default();
                                         let param = page.playlist_param();
                                         player(cx).update(cx, |p, _| {
                                             p.queue = videos;
                                             p.queue_pos = Some(i);
                                         });
                                         let id = vid.clone();
-                                        navigate(Route::Watch { id, playlist: Some(param), start: None }, window, cx);
+                                        navigate(
+                                            Route::Watch {
+                                                id,
+                                                playlist: Some(param),
+                                                start: None,
+                                            },
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 })
                             }),
@@ -398,22 +628,45 @@ impl Render for PlaylistPage {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(icon_button(SharedString::from(format!("up-{i}")), "chevron-up", cx).size_7().on_click(cx.listener(move |this, _, _, cx| {
-                                        store::playlist_move(lid, &a, -1);
-                                        this.reload_local();
-                                        cx.notify();
-                                    })))
-                                    .child(icon_button(SharedString::from(format!("dn-{i}")), "chevron-down", cx).size_7().on_click(cx.listener(move |this, _, _, cx| {
-                                        store::playlist_move(lid, &b, 1);
-                                        this.reload_local();
-                                        cx.notify();
-                                    }))),
+                                    .child(
+                                        icon_button(
+                                            SharedString::from(format!("up-{i}")),
+                                            "chevron-up",
+                                            cx,
+                                        )
+                                        .size_7()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                store::playlist_move(lid, &a, -1);
+                                                this.reload_local();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            SharedString::from(format!("dn-{i}")),
+                                            "chevron-down",
+                                            cx,
+                                        )
+                                        .size_7()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                store::playlist_move(lid, &b, 1);
+                                                this.reload_local();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             )
-                            .child(icon_button(SharedString::from(format!("rm-{i}")), "trash-2", cx).on_click(cx.listener(move |this, _, _, cx| {
-                                store::playlist_remove(lid, &c);
-                                this.reload_local();
-                                cx.notify();
-                            })))
+                            .child(
+                                icon_button(SharedString::from(format!("rm-{i}")), "trash-2", cx)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        store::playlist_remove(lid, &c);
+                                        this.reload_local();
+                                        cx.notify();
+                                    })),
+                            )
                         });
                     col = col.child(row);
                 }
@@ -424,10 +677,22 @@ impl Render for PlaylistPage {
             }
         };
         page_scroll("pl-scroll", &self.scroll).child(
-            div().flex().items_start().gap_6().px_6().pt_6().pb_24()
+            div()
+                .flex()
+                .items_start()
+                .gap_6()
+                .px_6()
+                .pt_6()
+                .pb_24()
                 .when(narrow, |d| d.flex_col())
                 .child(header)
-                .child(div().flex_1().min_w_0().when(narrow, |d| d.flex_none().w_full()).child(list)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(narrow, |d| d.flex_none().w_full())
+                        .child(list),
+                ),
         )
     }
 }

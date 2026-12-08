@@ -58,7 +58,10 @@ pub struct RemotePlayerState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RemoteCommand {
-    PlayVideo { video: VideoItem, start_secs: Option<f64> },
+    PlayVideo {
+        video: VideoItem,
+        start_secs: Option<f64>,
+    },
     QueueNext(VideoItem),
     QueueAdd(VideoItem),
     QueuePlayIndex(usize),
@@ -84,7 +87,8 @@ pub enum RemoteCommand {
 static STATE: OnceLock<Arc<RwLock<RemotePlayerState>>> = OnceLock::new();
 static TOKENS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 static PIN_FAILURES: OnceLock<Mutex<HashMap<IpAddr, (u32, Instant)>>> = OnceLock::new();
-static LAN_IP_CACHE: OnceLock<Mutex<Option<(Instant, Vec<String>)>>> = OnceLock::new();
+type LanIpCacheEntry = (Instant, Vec<String>);
+static LAN_IP_CACHE: OnceLock<Mutex<Option<LanIpCacheEntry>>> = OnceLock::new();
 static DEVICE_ID: OnceLock<String> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static BOUND_PORT: AtomicU16 = AtomicU16::new(DEFAULT_HTTP_PORT);
@@ -119,17 +123,17 @@ fn device_id() -> &'static str {
         if let Some(id) = store::kv_get("remote_device_id").filter(|s| !s.is_empty()) {
             return id;
         }
-        let id = format!(
-            "wt-{:08x}",
-            rand::random::<u32>()
-        );
+        let id = format!("wt-{:08x}", rand::random::<u32>());
         store::kv_set("remote_device_id", &id);
         id
     })
 }
 
 pub fn device_display_name() -> String {
-    let custom = store::settings_snapshot().remote_device_name.trim().to_string();
+    let custom = store::settings_snapshot()
+        .remote_device_name
+        .trim()
+        .to_string();
     if !custom.is_empty() {
         return custom;
     }
@@ -201,12 +205,20 @@ pub fn pairing_uri() -> String {
     let host = ips.first().map(String::as_str).unwrap_or("127.0.0.1");
     let port = BOUND_PORT.load(Ordering::Relaxed);
     let pin = store::remote_pin();
-    let pin_opt = if s.remote_require_pin { Some(pin.as_str()) } else { None };
+    let pin_opt = if s.remote_require_pin {
+        Some(pin.as_str())
+    } else {
+        None
+    };
     build_pairing_uri(host, port, pin_opt)
 }
 
 fn bind_http_listener(requested_port: u16) -> Option<TcpListener> {
-    let base = if requested_port == 0 { DEFAULT_HTTP_PORT } else { requested_port };
+    let base = if requested_port == 0 {
+        DEFAULT_HTTP_PORT
+    } else {
+        requested_port
+    };
     for offset in 0..=10u16 {
         let port = base.saturating_add(offset);
         if let Ok(listener) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
@@ -262,8 +274,15 @@ pub fn stop() {
 
 pub fn reload() -> bool {
     let s = store::settings_snapshot();
-    let requested_port = if s.remote_port == 0 { DEFAULT_HTTP_PORT } else { s.remote_port };
-    if s.remote_enabled && RUNNING.load(Ordering::Relaxed) && BOUND_PORT.load(Ordering::Relaxed) == requested_port {
+    let requested_port = if s.remote_port == 0 {
+        DEFAULT_HTTP_PORT
+    } else {
+        s.remote_port
+    };
+    if s.remote_enabled
+        && RUNNING.load(Ordering::Relaxed)
+        && BOUND_PORT.load(Ordering::Relaxed) == requested_port
+    {
         return true;
     }
     let epoch = SERVER_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
@@ -361,7 +380,11 @@ fn run_http_server(listener: TcpListener, tx: UnboundedSender<RemoteCommand>, ep
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
                 if ACTIVE_CONNS.load(Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
-                    let _ = write_json_response(&mut stream, "503 Service Unavailable", r#"{"ok":false,"error":"Too many active connections"}"#);
+                    let _ = write_json_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        r#"{"ok":false,"error":"Too many active connections"}"#,
+                    );
                     continue;
                 }
                 ACTIVE_CONNS.fetch_add(1, Ordering::Relaxed);
@@ -389,16 +412,35 @@ struct HttpRequest {
     body: String,
 }
 
+fn read_bounded_line<R: Read>(
+    br: &mut BufReader<R>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    let n = br
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_line(&mut line)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "header line too long",
+        ));
+    }
+    Ok(Some(line))
+}
+
 fn parse_http_request<R: Read>(reader: R) -> std::io::Result<HttpRequest> {
     let mut br = BufReader::new(reader);
-    let mut req_line = String::new();
-    let n = br.read_line(&mut req_line)?;
-    if n == 0 {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "empty request"));
-    }
-    if req_line.len() > MAX_HEADER_LINE_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "request line too long"));
-    }
+    let Some(req_line) = read_bounded_line(&mut br, MAX_HEADER_LINE_BYTES)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "empty request",
+        ));
+    };
     let mut parts = req_line.trim_end_matches(['\r', '\n']).split_whitespace();
     let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
     let raw_target = parts.next().unwrap_or("/");
@@ -406,19 +448,17 @@ fn parse_http_request<R: Read>(reader: R) -> std::io::Result<HttpRequest> {
 
     let mut headers = HashMap::new();
     let mut header_count = 0usize;
-    loop {
-        let mut line = String::new();
-        let bytes = br.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
+    while let Some(line) = read_bounded_line(&mut br, MAX_HEADER_LINE_BYTES)? {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
         header_count += 1;
-        if line.len() > MAX_HEADER_LINE_BYTES || header_count > MAX_HEADER_COUNT {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "headers too large"));
+        if header_count > MAX_HEADER_COUNT {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "headers too large",
+            ));
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
@@ -430,7 +470,10 @@ fn parse_http_request<R: Read>(reader: R) -> std::io::Result<HttpRequest> {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
     if raw_len > MAX_BODY_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "payload too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "payload too large",
+        ));
     }
     let mut body = String::new();
     if raw_len > 0 {
@@ -439,7 +482,12 @@ fn parse_http_request<R: Read>(reader: R) -> std::io::Result<HttpRequest> {
         body = String::from_utf8_lossy(&buf).into_owned();
     }
 
-    Ok(HttpRequest { method, path, headers, body })
+    Ok(HttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -477,6 +525,49 @@ fn clear_pin_failures(ip: IpAddr) {
     pin_failures().lock().remove(&ip);
 }
 
+fn verify_and_record_pin(ip: IpAddr, candidate: &str, active_pin: &str) -> AuthResult {
+    let mut map = pin_failures().lock();
+    let now = Instant::now();
+    map.retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(60));
+    if matches!(map.get(&ip), Some((count, _)) if *count >= 5) {
+        return AuthResult::RateLimited;
+    }
+    if constant_time_eq(candidate, active_pin) {
+        map.remove(&ip);
+        return AuthResult::Allowed;
+    }
+    let entry = map.entry(ip).or_insert((0, now));
+    entry.0 = entry.0.saturating_add(1);
+    entry.1 = now;
+    AuthResult::Unauthorized
+}
+
+fn is_valid_host_header(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    if let Some(rest) = h.strip_prefix('[') {
+        let Some((ip_part, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty()
+            && !tail
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok())
+        {
+            return false;
+        }
+        let ip_clean = ip_part.split('%').next().unwrap_or(ip_part);
+        return ip_clean.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let hostname = match h.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') && port.parse::<u16>().is_ok() => name,
+        _ => h,
+    };
+    hostname.eq_ignore_ascii_case("localhost") || hostname.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum AuthResult {
     Allowed,
@@ -501,14 +592,7 @@ fn authorize_request(
         }
     }
     if let Some(pin) = headers.get("x-wetube-pin") {
-        if is_rate_limited(peer_ip) {
-            return AuthResult::RateLimited;
-        }
-        if constant_time_eq(pin.trim(), active_pin) {
-            clear_pin_failures(peer_ip);
-            return AuthResult::Allowed;
-        }
-        record_pin_failure(peer_ip);
+        return verify_and_record_pin(peer_ip, pin.trim(), active_pin);
     }
     AuthResult::Unauthorized
 }
@@ -530,29 +614,64 @@ fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) -> std:
     stream.flush()
 }
 
-fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>) -> std::io::Result<()> {
+fn handle_connection(
+    mut stream: TcpStream,
+    tx: &UnboundedSender<RemoteCommand>,
+) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let peer_ip = stream.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let Ok(peer_addr) = stream.peer_addr() else {
+        return write_json_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"ok":false,"error":"Peer address unavailable"}"#,
+        );
+    };
+    let peer_ip = peer_addr.ip();
     if !is_lan_or_local_ip(peer_ip) {
-        return write_json_response(&mut stream, "403 Forbidden", r#"{"ok":false,"error":"Non-LAN remote access denied"}"#);
+        return write_json_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"ok":false,"error":"Non-LAN remote access denied"}"#,
+        );
     }
 
     let req = match parse_http_request(stream.try_clone()?) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
-            return write_json_response(&mut stream, "413 Payload Too Large", r#"{"ok":false,"error":"Payload too large"}"#);
+            return write_json_response(
+                &mut stream,
+                "413 Payload Too Large",
+                r#"{"ok":false,"error":"Payload too large"}"#,
+            );
         }
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-            return write_json_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Malformed HTTP headers"}"#);
+            return write_json_response(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"ok":false,"error":"Malformed HTTP headers"}"#,
+            );
         }
         Err(e) => return Err(e),
     };
-    if req.headers.contains_key("origin") {
-        return write_json_response(&mut stream, "403 Forbidden", r#"{"ok":false,"error":"Browser Origin not permitted"}"#);
+    if req.headers.contains_key("origin")
+        || req
+            .headers
+            .get("host")
+            .is_some_and(|h| !is_valid_host_header(h))
+    {
+        return write_json_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"ok":false,"error":"Browser Origin or Host not permitted"}"#,
+        );
     }
     if !store::settings_snapshot().remote_enabled {
-        return write_json_response(&mut stream, "403 Forbidden", r#"{"ok":false,"error":"Remote control disabled on desktop"}"#);
+        return write_json_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"ok":false,"error":"Remote control disabled on desktop"}"#,
+        );
     }
 
     match (req.method.as_str(), req.path.as_str()) {
@@ -563,16 +682,32 @@ fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>)
         ("POST", "/api/pair") => {
             let s = store::settings_snapshot();
             if s.remote_require_pin && is_rate_limited(peer_ip) {
-                return write_json_response(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#);
+                return write_json_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#,
+                );
             }
             let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
-            let provided_pin = parsed.get("pin").and_then(Value::as_str).unwrap_or("").trim();
+            let provided_pin = parsed
+                .get("pin")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if s.remote_require_pin && !constant_time_eq(provided_pin, &store::remote_pin()) {
                 record_pin_failure(peer_ip);
-                return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Invalid pairing PIN"}"#);
+                return write_json_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    r#"{"ok":false,"error":"Invalid pairing PIN"}"#,
+                );
             }
             clear_pin_failures(peer_ip);
-            let tok = format!("tok-{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
+            let tok = format!(
+                "tok-{:016x}{:016x}",
+                rand::random::<u64>(),
+                rand::random::<u64>()
+            );
             {
                 let mut guard = paired_tokens().lock();
                 if guard.len() >= MAX_PAIRED_TOKENS {
@@ -593,10 +728,18 @@ fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>)
             match check_auth(&req.headers, peer_ip) {
                 AuthResult::Allowed => {}
                 AuthResult::RateLimited => {
-                    return write_json_response(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#);
+                    return write_json_response(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#,
+                    );
                 }
                 AuthResult::Unauthorized => {
-                    return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+                    return write_json_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        r#"{"ok":false,"error":"Pairing required"}"#,
+                    );
                 }
             }
             let st = shared_state().read().clone();
@@ -607,22 +750,42 @@ fn handle_connection(mut stream: TcpStream, tx: &UnboundedSender<RemoteCommand>)
             match check_auth(&req.headers, peer_ip) {
                 AuthResult::Allowed => {}
                 AuthResult::RateLimited => {
-                    return write_json_response(&mut stream, "429 Too Many Requests", r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#);
+                    return write_json_response(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#,
+                    );
                 }
                 AuthResult::Unauthorized => {
-                    return write_json_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Pairing required"}"#);
+                    return write_json_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        r#"{"ok":false,"error":"Pairing required"}"#,
+                    );
                 }
             }
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
-                return write_json_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Invalid JSON"}"#);
+                return write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"Invalid JSON"}"#,
+                );
             };
             let Some(cmd) = parse_remote_command(&v) else {
-                return write_json_response(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"Unknown command"}"#);
+                return write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"Unknown command"}"#,
+                );
             };
             let _ = tx.unbounded_send(cmd);
             write_json_response(&mut stream, "200 OK", r#"{"ok":true}"#)
         }
-        _ => write_json_response(&mut stream, "404 Not Found", r#"{"ok":false,"error":"Not found"}"#),
+        _ => write_json_response(
+            &mut stream,
+            "404 Not Found",
+            r#"{"ok":false,"error":"Not found"}"#,
+        ),
     }
 }
 
@@ -646,6 +809,13 @@ fn parse_video_from_payload(v: &Value) -> Option<VideoItem> {
         if !is_safe_thumb_url(&item.thumbnail) {
             item.thumbnail = crate::api::innertube::default_thumb(&item.id);
         }
+        if item
+            .channel_avatar
+            .as_deref()
+            .is_some_and(|u| !is_safe_thumb_url(u))
+        {
+            item.channel_avatar = None;
+        }
         return Some(item);
     }
     let id = v
@@ -653,8 +823,20 @@ fn parse_video_from_payload(v: &Value) -> Option<VideoItem> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| store::is_valid_video_id(s))?;
-    let title: String = v.get("title").and_then(Value::as_str).unwrap_or(id).chars().take(256).collect();
-    let channel_name: String = v.get("channel_name").and_then(Value::as_str).unwrap_or("").chars().take(256).collect();
+    let title: String = v
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or(id)
+        .chars()
+        .take(256)
+        .collect();
+    let channel_name: String = v
+        .get("channel_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(256)
+        .collect();
     let thumbnail = v
         .get("thumbnail")
         .and_then(Value::as_str)
@@ -675,7 +857,10 @@ pub fn parse_remote_command(v: &Value) -> Option<RemoteCommand> {
     match cmd {
         "play_video" => {
             let video = parse_video_from_payload(v)?;
-            let start_secs = v.get("start_secs").and_then(Value::as_f64).filter(|t| t.is_finite() && *t > 0.0);
+            let start_secs = v
+                .get("start_secs")
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0);
             Some(RemoteCommand::PlayVideo { video, start_secs })
         }
         "queue_next" => Some(RemoteCommand::QueueNext(parse_video_from_payload(v)?)),
@@ -694,29 +879,47 @@ pub fn parse_remote_command(v: &Value) -> Option<RemoteCommand> {
         "pause" => Some(RemoteCommand::Pause),
         "stop" => Some(RemoteCommand::Stop),
         "seek_to" => {
-            let secs = v.get("secs").and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0)?;
+            let secs = v
+                .get("secs")
+                .and_then(Value::as_f64)
+                .filter(|x| x.is_finite() && *x >= 0.0)?;
             Some(RemoteCommand::SeekTo(secs))
         }
         "seek_by" => {
-            let delta = v.get("delta").and_then(Value::as_f64).filter(|x| x.is_finite())?;
+            let delta = v
+                .get("delta")
+                .and_then(Value::as_f64)
+                .filter(|x| x.is_finite())?;
             Some(RemoteCommand::SeekBy(delta.clamp(-86_400.0, 86_400.0)))
         }
         "next" => Some(RemoteCommand::Next),
         "prev" => Some(RemoteCommand::Prev),
         "set_volume" => {
-            let vol = v.get("volume").and_then(Value::as_f64).filter(|x| x.is_finite())?;
+            let vol = v
+                .get("volume")
+                .and_then(Value::as_f64)
+                .filter(|x| x.is_finite())?;
             Some(RemoteCommand::SetVolume(vol.clamp(0.0, 150.0)))
         }
         "toggle_mute" => Some(RemoteCommand::ToggleMute),
         "set_speed" => {
-            let speed = v.get("speed").and_then(Value::as_f64).filter(|x| x.is_finite())?;
+            let speed = v
+                .get("speed")
+                .and_then(Value::as_f64)
+                .filter(|x| x.is_finite())?;
             Some(RemoteCommand::SetSpeed(speed.clamp(0.25, 4.0)))
         }
         "toggle_loop" => Some(RemoteCommand::ToggleLoop),
         "toggle_audio_only" => Some(RemoteCommand::ToggleAudioOnly),
         "toggle_fullscreen" => Some(RemoteCommand::ToggleFullscreen),
         "search" => {
-            let q: String = v.get("query").and_then(Value::as_str)?.trim().chars().take(512).collect();
+            let q: String = v
+                .get("query")
+                .and_then(Value::as_str)?
+                .trim()
+                .chars()
+                .take(512)
+                .collect();
             (!q.is_empty()).then_some(RemoteCommand::Search(q))
         }
         _ => None,
@@ -737,16 +940,31 @@ mod tests {
         let req = parse_http_request(raw.as_bytes()).expect("valid HTTP request");
         assert_eq!(req.method, "POST");
         assert_eq!(req.path, "/api/command");
-        assert_eq!(req.headers.get("x-wetube-token").map(String::as_str), Some("tok-abc"));
+        assert_eq!(
+            req.headers.get("x-wetube-token").map(String::as_str),
+            Some("tok-abc")
+        );
         assert_eq!(req.body, "{\"cmd\":\"toggle_pause\"}");
     }
 
     #[test]
     fn parse_remote_command_handles_transport_and_queue_variants() {
-        assert_eq!(parse_remote_command(&json!({ "cmd": "toggle_pause" })), Some(RemoteCommand::TogglePause));
-        assert_eq!(parse_remote_command(&json!({ "cmd": "seek_to", "secs": 42.5 })), Some(RemoteCommand::SeekTo(42.5)));
-        assert_eq!(parse_remote_command(&json!({ "cmd": "set_volume", "volume": 85.0 })), Some(RemoteCommand::SetVolume(85.0)));
-        assert_eq!(parse_remote_command(&json!({ "cmd": "queue_play_index", "index": 2 })), Some(RemoteCommand::QueuePlayIndex(2)));
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "toggle_pause" })),
+            Some(RemoteCommand::TogglePause)
+        );
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "seek_to", "secs": 42.5 })),
+            Some(RemoteCommand::SeekTo(42.5))
+        );
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "set_volume", "volume": 85.0 })),
+            Some(RemoteCommand::SetVolume(85.0))
+        );
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "queue_play_index", "index": 2 })),
+            Some(RemoteCommand::QueuePlayIndex(2))
+        );
         let pv = parse_remote_command(&json!({
             "cmd": "play_video",
             "video_id": "dQw4w9WgXcQ",
@@ -770,24 +988,42 @@ mod tests {
         let test_ip: IpAddr = "192.0.2.99".parse().unwrap();
         clear_pin_failures(test_ip);
         let empty_headers = HashMap::new();
-        assert_eq!(authorize_request(&empty_headers, false, "123456", &tokens, test_ip), AuthResult::Allowed);
-        assert_eq!(authorize_request(&empty_headers, true, "123456", &tokens, test_ip), AuthResult::Unauthorized);
+        assert_eq!(
+            authorize_request(&empty_headers, false, "123456", &tokens, test_ip),
+            AuthResult::Allowed
+        );
+        assert_eq!(
+            authorize_request(&empty_headers, true, "123456", &tokens, test_ip),
+            AuthResult::Unauthorized
+        );
 
         let mut pin_hdr = HashMap::new();
         pin_hdr.insert("x-wetube-pin".to_string(), "123456".to_string());
-        assert_eq!(authorize_request(&pin_hdr, true, "123456", &tokens, test_ip), AuthResult::Allowed);
+        assert_eq!(
+            authorize_request(&pin_hdr, true, "123456", &tokens, test_ip),
+            AuthResult::Allowed
+        );
 
         let mut bad_pin_hdr = HashMap::new();
         bad_pin_hdr.insert("x-wetube-pin".to_string(), "000000".to_string());
         for _ in 0..5 {
-            assert_eq!(authorize_request(&bad_pin_hdr, true, "123456", &tokens, test_ip), AuthResult::Unauthorized);
+            assert_eq!(
+                authorize_request(&bad_pin_hdr, true, "123456", &tokens, test_ip),
+                AuthResult::Unauthorized
+            );
         }
-        assert_eq!(authorize_request(&pin_hdr, true, "123456", &tokens, test_ip), AuthResult::RateLimited);
+        assert_eq!(
+            authorize_request(&pin_hdr, true, "123456", &tokens, test_ip),
+            AuthResult::RateLimited
+        );
         clear_pin_failures(test_ip);
 
         let mut tok_hdr = HashMap::new();
         tok_hdr.insert("x-wetube-token".to_string(), "tok-secret".to_string());
-        assert_eq!(authorize_request(&tok_hdr, true, "654321", &tokens, test_ip), AuthResult::Allowed);
+        assert_eq!(
+            authorize_request(&tok_hdr, true, "654321", &tokens, test_ip),
+            AuthResult::Allowed
+        );
     }
 
     #[test]
@@ -805,8 +1041,14 @@ mod tests {
         let err = parse_http_request(oversized.as_bytes()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
 
-        assert_eq!(parse_remote_command(&json!({ "cmd": "set_volume", "volume": f64::NAN })), None);
-        assert_eq!(parse_remote_command(&json!({ "cmd": "seek_to", "secs": -5.0 })), None);
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "set_volume", "volume": f64::NAN })),
+            None
+        );
+        assert_eq!(
+            parse_remote_command(&json!({ "cmd": "seek_to", "secs": -5.0 })),
+            None
+        );
         assert_eq!(
             parse_remote_command(&json!({ "cmd": "play_video", "video_id": "../../etc/passwd" })),
             None
@@ -837,8 +1079,24 @@ mod tests {
     #[test]
     fn pairing_uri_formats_compact_payload() {
         let with_pin = build_pairing_uri("192.168.1.44", 38422, Some("123456"));
-        assert_eq!(with_pin, "wetube://pair?host=192.168.1.44&port=38422&pin=123456");
+        assert_eq!(
+            with_pin,
+            "wetube://pair?host=192.168.1.44&port=38422&pin=123456"
+        );
         let no_pin = build_pairing_uri("127.0.0.1", 39000, None);
         assert_eq!(no_pin, "wetube://pair?host=127.0.0.1&port=39000");
+    }
+
+    #[test]
+    fn host_header_and_bounded_line_prevent_rebinding_and_oom() {
+        assert!(is_valid_host_header("192.168.1.10:38422"));
+        assert!(is_valid_host_header("localhost:38422"));
+        assert!(is_valid_host_header("[::1]:38422"));
+        assert!(!is_valid_host_header("attacker.evil:38422"));
+        assert!(!is_valid_host_header("localhost.evil.com"));
+
+        let no_newline = vec![b'X'; MAX_HEADER_LINE_BYTES + 256];
+        let err = parse_http_request(no_newline.as_slice()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }

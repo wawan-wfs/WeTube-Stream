@@ -61,7 +61,8 @@ struct Fns {
     initialize: unsafe extern "C" fn(*mut mpv_handle) -> c_int,
     terminate_destroy: unsafe extern "C" fn(*mut mpv_handle),
     set_option_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
-    set_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
+    set_property_string:
+        unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
     set_property: unsafe extern "C" fn(*mut mpv_handle, *const c_char, c_int, *mut c_void) -> c_int,
     get_property: unsafe extern "C" fn(*mut mpv_handle, *const c_char, c_int, *mut c_void) -> c_int,
     command: unsafe extern "C" fn(*mut mpv_handle, *mut *const c_char) -> c_int,
@@ -72,9 +73,16 @@ struct Fns {
     wakeup: unsafe extern "C" fn(*mut mpv_handle),
     free: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
-    rc_create: unsafe extern "C" fn(*mut *mut mpv_render_context, *mut mpv_handle, *mut mpv_render_param) -> c_int,
-    rc_set_update_callback:
-        unsafe extern "C" fn(*mut mpv_render_context, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    rc_create: unsafe extern "C" fn(
+        *mut *mut mpv_render_context,
+        *mut mpv_handle,
+        *mut mpv_render_param,
+    ) -> c_int,
+    rc_set_update_callback: unsafe extern "C" fn(
+        *mut mpv_render_context,
+        Option<unsafe extern "C" fn(*mut c_void)>,
+        *mut c_void,
+    ),
     rc_update: unsafe extern "C" fn(*mut mpv_render_context) -> u64,
     rc_render: unsafe extern "C" fn(*mut mpv_render_context, *mut mpv_render_param) -> c_int,
     rc_free: unsafe extern "C" fn(*mut mpv_render_context),
@@ -86,24 +94,27 @@ fn lib() -> Result<&'static (Library, Fns)> {
         #[cfg(windows)]
         preload_vulkan_loader();
         let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(d) = exe.parent() {
-                candidates.push(d.join("libmpv-2.dll"));
-                candidates.push(d.join("mpv-2.dll"));
-                // the AppImage carries its own libmpv in usr/lib, next to usr/bin
-                #[cfg(target_os = "linux")]
-                for name in ["libmpv.so.2", "libmpv.so.1"] {
-                    let p = d.join("../lib").join(name);
-                    if p.is_file() {
-                        candidates.push(p);
-                    }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(d) = exe.parent()
+        {
+            candidates.push(d.join("libmpv-2.dll"));
+            candidates.push(d.join("mpv-2.dll"));
+            // the AppImage carries its own libmpv in usr/lib, next to usr/bin
+            #[cfg(target_os = "linux")]
+            for name in ["libmpv.so.2", "libmpv.so.1"] {
+                let p = d.join("../lib").join(name);
+                if p.is_file() {
+                    candidates.push(p);
                 }
-                #[cfg(target_os = "macos")]
-                candidates.push(d.join("../Frameworks/libmpv.2.dylib"));
             }
+            #[cfg(target_os = "macos")]
+            candidates.push(d.join("../Frameworks/libmpv.2.dylib"));
         }
         #[cfg(windows)]
-        candidates.push(std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/third_party/mpv/libmpv-2.dll")));
+        candidates.push(std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/third_party/mpv/libmpv-2.dll"
+        )));
         candidates.push("libmpv-2.dll".into());
         candidates.push("mpv-2.dll".into());
         candidates.push("libmpv.so.2".into());
@@ -128,7 +139,8 @@ fn lib() -> Result<&'static (Library, Fns)> {
                 Ok(l) => {
                     macro_rules! sym {
                         ($n:literal) => {
-                            *l.get(concat!($n, "\0").as_bytes()).map_err(|e| e.to_string())?
+                            *l.get(concat!($n, "\0").as_bytes())
+                                .map_err(|e| e.to_string())?
                         };
                     }
                     let fns = Fns {
@@ -183,19 +195,34 @@ unsafe fn preload_vulkan_loader() {
     }
     // system copy (System32), never one from the current directory
     let sys = std::env::var_os("SystemRoot")
-        .map(|r| std::path::PathBuf::from(r).join("System32").join("vulkan-1.dll"))
+        .map(|r| {
+            std::path::PathBuf::from(r)
+                .join("System32")
+                .join("vulkan-1.dll")
+        })
         .filter(|p| p.is_file());
     if sys.is_some() {
         return;
     }
-    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) else { return };
-    for p in [dir.join("vulkan").join("vulkan-1.dll"), std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/third_party/vulkan/vulkan-1.dll"))] {
-        if p.is_file() {
-            if let Ok(l) = unsafe { Library::new(&p) } {
-                // stays loaded for the life of the process
-                std::mem::forget(l);
-                return;
-            }
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.to_path_buf()))
+    else {
+        return;
+    };
+    for p in [
+        dir.join("vulkan").join("vulkan-1.dll"),
+        std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/third_party/vulkan/vulkan-1.dll"
+        )),
+    ] {
+        if p.is_file()
+            && let Ok(l) = unsafe { Library::new(&p) }
+        {
+            // stays loaded for the life of the process
+            std::mem::forget(l);
+            return;
         }
     }
 }
@@ -282,7 +309,10 @@ struct Block([u8; 64]);
 
 impl Mpv {
     /// Creates a player. `events` receives property changes and frame notifications.
-    pub fn new(options: &[(&str, &str)], events: impl Fn(MpvEvent) + Send + Sync + 'static) -> Result<Arc<Self>> {
+    pub fn new(
+        options: &[(&str, &str)],
+        events: impl Fn(MpvEvent) + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
         let (_, f) = lib()?;
         let events = Arc::new(events);
         struct InitGuard {
@@ -308,7 +338,11 @@ impl Mpv {
             if h.is_null() {
                 return Err(anyhow!("mpv_create failed"));
             }
-            let mut guard = InitGuard { f, h, rctx: std::ptr::null_mut() };
+            let mut guard = InitGuard {
+                f,
+                h,
+                rctx: std::ptr::null_mut(),
+            };
             for (k, v) in options {
                 let k = CString::new(*k)?;
                 let v = CString::new(*v)?;
@@ -334,8 +368,14 @@ impl Mpv {
             // render context
             let api = CString::new("sw")?;
             let mut params = [
-                mpv_render_param { kind: RP_API_TYPE, data: api.as_ptr() as *mut c_void },
-                mpv_render_param { kind: 0, data: std::ptr::null_mut() },
+                mpv_render_param {
+                    kind: RP_API_TYPE,
+                    data: api.as_ptr() as *mut c_void,
+                },
+                mpv_render_param {
+                    kind: 0,
+                    data: std::ptr::null_mut(),
+                },
             ];
             let mut rctx: *mut mpv_render_context = std::ptr::null_mut();
             let rc = (f.rc_create)(&mut rctx, h, params.as_mut_ptr());
@@ -343,52 +383,71 @@ impl Mpv {
                 return Err(anyhow!("render context: {}", err_str(rc)));
             }
             guard.rctx = rctx;
-            (f.rc_set_update_callback)(rctx, Some(on_render_update), Arc::as_ptr(&render) as *mut c_void);
+            (f.rc_set_update_callback)(
+                rctx,
+                Some(on_render_update),
+                Arc::as_ptr(&render) as *mut c_void,
+            );
 
             let handle = Arc::new(Handle(h));
-            let mpv = Arc::new(Mpv { h: handle.clone(), render: render.clone(), threads: Mutex::new(Vec::new()) });
+            let mpv = Arc::new(Mpv {
+                h: handle.clone(),
+                render: render.clone(),
+                threads: Mutex::new(Vec::new()),
+            });
 
             // event thread
             let ev_handle = handle.clone();
             let ev_cb = events.clone();
-            let t1 = std::thread::Builder::new().name("mpv-events".into()).spawn(move || {
-                let Ok((_, f)) = lib() else { return };
-                loop {
-                    let e = (f.wait_event)(ev_handle.0, -1.0);
-                    if e.is_null() {
-                        continue;
-                    }
-                    let e = &*e;
-                    match e.event_id {
-                        0 => {}
-                        EV_SHUTDOWN => {
-                            ev_cb(MpvEvent::Shutdown);
-                            break;
+            let t1 = std::thread::Builder::new()
+                .name("mpv-events".into())
+                .spawn(move || {
+                    let Ok((_, f)) = lib() else { return };
+                    loop {
+                        let e = (f.wait_event)(ev_handle.0, -1.0);
+                        if e.is_null() {
+                            continue;
                         }
-                        EV_FILE_LOADED => ev_cb(MpvEvent::FileLoaded),
-                        EV_PLAYBACK_RESTART => ev_cb(MpvEvent::PlaybackRestart),
-                        EV_END_FILE => {
-                            if !e.data.is_null() {
-                                let d = &*(e.data as *const mpv_event_end_file);
-                                // reason: 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
-                                ev_cb(MpvEvent::EndFile {
-                                    eof: d.reason == 0,
-                                    error: (d.reason == 4).then(|| err_str(d.error)),
-                                });
+                        let e = &*e;
+                        match e.event_id {
+                            0 => {}
+                            EV_SHUTDOWN => {
+                                ev_cb(MpvEvent::Shutdown);
+                                break;
                             }
-                        }
-                        EV_PROPERTY_CHANGE => {
-                            if !e.data.is_null() {
+                            EV_FILE_LOADED => ev_cb(MpvEvent::FileLoaded),
+                            EV_PLAYBACK_RESTART => ev_cb(MpvEvent::PlaybackRestart),
+                            EV_END_FILE => {
+                                if !e.data.is_null() {
+                                    let d = &*(e.data as *const mpv_event_end_file);
+                                    // reason: 0 eof, 2 stop, 3 quit, 4 error, 5 redirect
+                                    ev_cb(MpvEvent::EndFile {
+                                        eof: d.reason == 0,
+                                        error: (d.reason == 4).then(|| err_str(d.error)),
+                                    });
+                                }
+                            }
+                            EV_PROPERTY_CHANGE if !e.data.is_null() => {
                                 let p = &*(e.data as *const mpv_event_property);
                                 let idx = e.reply_userdata as usize;
                                 if idx < OBSERVED.len() && !p.data.is_null() {
                                     let name = OBSERVED[idx].0;
                                     let val = match p.format {
-                                        MPV_FORMAT_DOUBLE => Some(PropValue::Double(*(p.data as *const f64))),
-                                        MPV_FORMAT_FLAG => Some(PropValue::Flag(*(p.data as *const c_int) != 0)),
+                                        MPV_FORMAT_DOUBLE => {
+                                            Some(PropValue::Double(*(p.data as *const f64)))
+                                        }
+                                        MPV_FORMAT_FLAG => {
+                                            Some(PropValue::Flag(*(p.data as *const c_int) != 0))
+                                        }
                                         MPV_FORMAT_STRING => {
                                             let s = *(p.data as *const *const c_char);
-                                            (!s.is_null()).then(|| PropValue::Str(CStr::from_ptr(s).to_string_lossy().into_owned()))
+                                            (!s.is_null()).then(|| {
+                                                PropValue::Str(
+                                                    CStr::from_ptr(s)
+                                                        .to_string_lossy()
+                                                        .into_owned(),
+                                                )
+                                            })
                                         }
                                         _ => None,
                                     };
@@ -397,83 +456,112 @@ impl Mpv {
                                     }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                }
-            })?;
+                })?;
 
             // render thread
             let r = render.clone();
             let frame_cb = events.clone();
             let rc_ptr = RenderCtx(rctx);
-            let t2 = match std::thread::Builder::new().name("mpv-render".into()).spawn(move || {
-                let rc_ptr = rc_ptr;
-                let Ok((_, f)) = lib() else { return };
-                let mut buf: Vec<Block> = Vec::new();
-                let mut last_size = (0u32, 0u32);
-                let Ok(fmt) = CString::new("bgr0") else { return };
-                loop {
-                    {
-                        let mut w = r.wake.lock();
-                        while !*w && !r.stop.load(Ordering::Relaxed) {
-                            r.cv.wait(&mut w);
+            let t2 = match std::thread::Builder::new()
+                .name("mpv-render".into())
+                .spawn(move || {
+                    let rc_ptr = rc_ptr;
+                    let Ok((_, f)) = lib() else { return };
+                    let mut buf: Vec<Block> = Vec::new();
+                    let mut last_size = (0u32, 0u32);
+                    let Ok(fmt) = CString::new("bgr0") else {
+                        return;
+                    };
+                    loop {
+                        {
+                            let mut w = r.wake.lock();
+                            while !*w && !r.stop.load(Ordering::Relaxed) {
+                                r.cv.wait(&mut w);
+                            }
+                            *w = false;
                         }
-                        *w = false;
+                        if r.stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let flags = (f.rc_update)(rc_ptr.0);
+                        let forced = r.force.swap(false, Ordering::Relaxed);
+                        if flags & RENDER_UPDATE_FRAME == 0 && !forced {
+                            continue;
+                        }
+                        let (tw, th) = *r.target.lock();
+                        let w = tw.max(16).div_ceil(16) * 16;
+                        let h = th.max(16);
+                        let stride = w as usize * 4;
+                        let bytes = stride * h as usize;
+                        let blocks = bytes.div_ceil(64);
+                        if (w, h) != last_size {
+                            // a new size reinterprets the old pixels at a different stride, which
+                            // shows up as streaks until mpv has a frame to draw: start from black
+                            last_size = (w, h);
+                            buf.clear();
+                            buf.resize(blocks, Block([0; 64]));
+                        }
+                        let mut size = [w as c_int, h as c_int];
+                        let mut stride_v: usize = stride;
+                        let mut no_block: c_int = 0;
+                        let mut params = [
+                            mpv_render_param {
+                                kind: RP_SW_SIZE,
+                                data: size.as_mut_ptr() as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_SW_FORMAT,
+                                data: fmt.as_ptr() as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_SW_STRIDE,
+                                data: &mut stride_v as *mut usize as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_SW_POINTER,
+                                data: buf.as_mut_ptr() as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: RP_BLOCK_FOR_TARGET_TIME,
+                                data: &mut no_block as *mut c_int as *mut c_void,
+                            },
+                            mpv_render_param {
+                                kind: 0,
+                                data: std::ptr::null_mut(),
+                            },
+                        ];
+                        let t0 = std::time::Instant::now();
+                        let rc = (f.rc_render)(rc_ptr.0, params.as_mut_ptr());
+                        crate::perf::add(
+                            &crate::perf::MPV_RENDER_US,
+                            t0.elapsed().as_micros() as u64,
+                        );
+                        crate::perf::add(&crate::perf::MPV_FRAMES, 1);
+                        if rc < 0 {
+                            continue;
+                        }
+                        // one pass: copy each pixel out with its padding byte set to opaque
+                        // (the buffer is 64-byte aligned, so reading it as u32 is fine)
+                        let src = std::slice::from_raw_parts(buf.as_ptr() as *const u32, bytes / 4);
+                        let opaque = u32::from_ne_bytes([0, 0, 0, 0xFF]);
+                        let mut data = vec![0u8; bytes];
+                        for (d, s) in data.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                            d.copy_from_slice(&(s | opaque).to_ne_bytes());
+                        }
+                        let serial = r.serial.fetch_add(1, Ordering::Relaxed) + 1;
+                        *r.frame.lock() = Some(VideoFrame {
+                            width: w,
+                            height: h,
+                            data,
+                            serial,
+                        });
+                        frame_cb(MpvEvent::Frame);
                     }
-                    if r.stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let flags = (f.rc_update)(rc_ptr.0);
-                    let forced = r.force.swap(false, Ordering::Relaxed);
-                    if flags & RENDER_UPDATE_FRAME == 0 && !forced {
-                        continue;
-                    }
-                    let (tw, th) = *r.target.lock();
-                    let w = ((tw.max(16) + 15) / 16) * 16;
-                    let h = th.max(16);
-                    let stride = w as usize * 4;
-                    let bytes = stride * h as usize;
-                    let blocks = bytes.div_ceil(64);
-                    if (w, h) != last_size {
-                        // a new size reinterprets the old pixels at a different stride, which
-                        // shows up as streaks until mpv has a frame to draw: start from black
-                        last_size = (w, h);
-                        buf.clear();
-                        buf.resize(blocks, Block([0; 64]));
-                    }
-                    let mut size = [w as c_int, h as c_int];
-                    let mut stride_v: usize = stride;
-                    let mut no_block: c_int = 0;
-                    let mut params = [
-                        mpv_render_param { kind: RP_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
-                        mpv_render_param { kind: RP_SW_FORMAT, data: fmt.as_ptr() as *mut c_void },
-                        mpv_render_param { kind: RP_SW_STRIDE, data: &mut stride_v as *mut usize as *mut c_void },
-                        mpv_render_param { kind: RP_SW_POINTER, data: buf.as_mut_ptr() as *mut c_void },
-                        mpv_render_param { kind: RP_BLOCK_FOR_TARGET_TIME, data: &mut no_block as *mut c_int as *mut c_void },
-                        mpv_render_param { kind: 0, data: std::ptr::null_mut() },
-                    ];
-                    let t0 = std::time::Instant::now();
-                    let rc = (f.rc_render)(rc_ptr.0, params.as_mut_ptr());
-                    crate::perf::add(&crate::perf::MPV_RENDER_US, t0.elapsed().as_micros() as u64);
-                    crate::perf::add(&crate::perf::MPV_FRAMES, 1);
-                    if rc < 0 {
-                        continue;
-                    }
-                    // one pass: copy each pixel out with its padding byte set to opaque
-                    // (the buffer is 64-byte aligned, so reading it as u32 is fine)
-                    let src = std::slice::from_raw_parts(buf.as_ptr() as *const u32, bytes / 4);
-                    let opaque = u32::from_ne_bytes([0, 0, 0, 0xFF]);
-                    let mut data = vec![0u8; bytes];
-                    for (d, s) in data.chunks_exact_mut(4).zip(src) {
-                        d.copy_from_slice(&(s | opaque).to_ne_bytes());
-                    }
-                    let serial = r.serial.fetch_add(1, Ordering::Relaxed) + 1;
-                    *r.frame.lock() = Some(VideoFrame { width: w, height: h, data, serial });
-                    frame_cb(MpvEvent::Frame);
-                }
-                (f.rc_free)(rc_ptr.0);
-            }) {
+                    (f.rc_free)(rc_ptr.0);
+                }) {
                 Ok(t) => t,
                 Err(e) => {
                     mpv.threads.lock().push(t1);
@@ -517,20 +605,34 @@ impl Mpv {
 
     pub fn command(&self, args: &[&str]) -> Result<()> {
         let (_, f) = lib()?;
-        let cs: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap_or_default()).collect();
+        let cs: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).unwrap_or_default())
+            .collect();
         let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         let rc = unsafe { (f.command_async)(self.h.0, 0, ptrs.as_mut_ptr()) };
-        if rc < 0 { Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc))) } else { Ok(()) }
+        if rc < 0 {
+            Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn command_sync(&self, args: &[&str]) -> Result<()> {
         let (_, f) = lib()?;
-        let cs: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap_or_default()).collect();
+        let cs: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).unwrap_or_default())
+            .collect();
         let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         let rc = unsafe { (f.command)(self.h.0, ptrs.as_mut_ptr()) };
-        if rc < 0 { Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc))) } else { Ok(()) }
+        if rc < 0 {
+            Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn set(&self, name: &str, value: &str) {
@@ -547,7 +649,12 @@ impl Mpv {
         if let Ok((_, f)) = lib() {
             let n = CString::new(name).unwrap_or_default();
             unsafe {
-                (f.set_property)(self.h.0, n.as_ptr(), MPV_FORMAT_DOUBLE, &mut value as *mut f64 as *mut c_void);
+                (f.set_property)(
+                    self.h.0,
+                    n.as_ptr(),
+                    MPV_FORMAT_DOUBLE,
+                    &mut value as *mut f64 as *mut c_void,
+                );
             }
         }
     }
@@ -557,7 +664,12 @@ impl Mpv {
             let n = CString::new(name).unwrap_or_default();
             let mut v: c_int = value as c_int;
             unsafe {
-                (f.set_property)(self.h.0, n.as_ptr(), MPV_FORMAT_FLAG, &mut v as *mut c_int as *mut c_void);
+                (f.set_property)(
+                    self.h.0,
+                    n.as_ptr(),
+                    MPV_FORMAT_FLAG,
+                    &mut v as *mut c_int as *mut c_void,
+                );
             }
         }
     }
@@ -566,7 +678,14 @@ impl Mpv {
         let (_, f) = lib().ok()?;
         let n = CString::new(name).ok()?;
         let mut v: f64 = 0.0;
-        let rc = unsafe { (f.get_property)(self.h.0, n.as_ptr(), MPV_FORMAT_DOUBLE, &mut v as *mut f64 as *mut c_void) };
+        let rc = unsafe {
+            (f.get_property)(
+                self.h.0,
+                n.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                &mut v as *mut f64 as *mut c_void,
+            )
+        };
         (rc >= 0).then_some(v)
     }
 
@@ -574,7 +693,14 @@ impl Mpv {
         let (_, f) = lib().ok()?;
         let n = CString::new(name).ok()?;
         let mut p: *mut c_char = std::ptr::null_mut();
-        let rc = unsafe { (f.get_property)(self.h.0, n.as_ptr(), MPV_FORMAT_STRING, &mut p as *mut *mut c_char as *mut c_void) };
+        let rc = unsafe {
+            (f.get_property)(
+                self.h.0,
+                n.as_ptr(),
+                MPV_FORMAT_STRING,
+                &mut p as *mut *mut c_char as *mut c_void,
+            )
+        };
         if rc < 0 || p.is_null() {
             return None;
         }
@@ -616,6 +742,10 @@ impl Drop for Mpv {
 fn err_str(rc: c_int) -> String {
     lib()
         .ok()
-        .map(|(_, f)| unsafe { CStr::from_ptr((f.error_string)(rc)).to_string_lossy().into_owned() })
+        .map(|(_, f)| unsafe {
+            CStr::from_ptr((f.error_string)(rc))
+                .to_string_lossy()
+                .into_owned()
+        })
         .unwrap_or_else(|| rc.to_string())
 }

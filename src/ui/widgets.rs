@@ -29,7 +29,12 @@ impl<T> Load<T> {
 pub fn page_scroll(id: &'static str, handle: &ScrollHandle) -> PageScroll {
     PageScroll {
         id,
-        inner: div().id("page-scroll-content").absolute().inset_0().overflow_y_scroll().track_scroll(handle),
+        inner: div()
+            .id("page-scroll-content")
+            .absolute()
+            .inset_0()
+            .overflow_y_scroll()
+            .track_scroll(handle),
         handle: handle.clone(),
     }
 }
@@ -65,7 +70,11 @@ pub fn scroll_viewport<H: PageScrollHandle + Clone + 'static, E: IntoElement>(
 ) -> impl IntoElement + use<H, E> {
     let shared: Rc<dyn PageScrollHandle> = Rc::new(handle.clone());
     ACTIVE_PAGE.with(|a| *a.borrow_mut() = Some((id, shared.clone())));
-    let mode = if crate::store::settings_snapshot().always_scrollbars { ScrollbarMode::Always } else { ScrollbarMode::Hover };
+    let mode = if crate::store::settings_snapshot().always_scrollbars {
+        ScrollbarMode::Always
+    } else {
+        ScrollbarMode::Hover
+    };
     div()
         .id(id)
         .relative()
@@ -76,9 +85,14 @@ pub fn scroll_viewport<H: PageScrollHandle + Clone + 'static, E: IntoElement>(
         .child(content)
         // Keep the scrollbar overlay in viewport coordinates as the content moves underneath it.
         .when(!window.is_inspector_picking(cx), |page| {
-            page.child(div().absolute().inset_0().child(
-                Scrollbar::vertical(handle).id("page-scrollbar").mode(mode).viewport_from_layout(),
-            ))
+            page.child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(handle)
+                        .id("page-scrollbar")
+                        .mode(mode)
+                        .viewport_from_layout(),
+                ),
+            )
         })
 }
 
@@ -120,7 +134,9 @@ struct Glide {
 /// Scrolls the page on screen for PageUp/PageDown, Home/End, the arrow keys and
 /// Space / Shift+Space. Returns false when the key isn't a scrolling key.
 pub fn scroll_page_key(key: &str, shift: bool, window: &mut Window) -> bool {
-    let Some((id, handle)) = ACTIVE_PAGE.with(|a| a.borrow().clone()) else { return false };
+    let Some((id, handle)) = ACTIVE_PAGE.with(|a| a.borrow().clone()) else {
+        return false;
+    };
     if key == "end" && handle.jump_to_end() {
         GLIDES.with(|g| g.borrow_mut().remove(id));
         window.refresh();
@@ -141,7 +157,13 @@ pub fn scroll_page_key(key: &str, shift: bool, window: &mut Window) -> bool {
     let now: f32 = handle.offset().y.into();
     GLIDES.with(|g| {
         let mut g = g.borrow_mut();
-        let st = g.entry(id).or_insert(Glide { shown: now, target: now, last: std::time::Instant::now(), precise: false, wheel: None });
+        let st = g.entry(id).or_insert(Glide {
+            shown: now,
+            target: now,
+            last: std::time::Instant::now(),
+            precise: false,
+            wheel: None,
+        });
         // from where it's already heading, so repeated presses add up
         let in_flight = (st.target - now).abs() > 0.5 && !st.precise;
         let from = if in_flight { st.target } else { now };
@@ -173,14 +195,27 @@ fn smooth_scroll(id: &'static str, handle: Rc<dyn PageScrollHandle>) -> impl Int
             let max: f32 = scroll_limit(handle.as_ref()).into();
             GLIDES.with(|g| {
                 let mut g = g.borrow_mut();
-                let st = g.entry(id).or_insert(Glide { shown: actual, target: actual, last: now, precise: false, wheel: None });
+                let st = g.entry(id).or_insert(Glide {
+                    shown: actual,
+                    target: actual,
+                    last: now,
+                    precise: false,
+                    wheel: None,
+                });
                 let wheel = st.wheel.take();
                 let moved = actual - st.shown;
                 if moved.abs() > 0.01 {
                     // something moved the page since the last frame
-                    let Some(wheel_at) = wheel.filter(|_| !st.precise && moved.abs() <= 3000.0) else {
+                    let Some(wheel_at) = wheel.filter(|_| !st.precise && moved.abs() <= 3000.0)
+                    else {
                         // touchpad, the scrollbar, or a jump (new page, scroll to top): follow it exactly
-                        *st = Glide { shown: actual, target: actual, last: now, precise: st.precise, wheel: None };
+                        *st = Glide {
+                            shown: actual,
+                            target: actual,
+                            last: now,
+                            precise: st.precise,
+                            wheel: None,
+                        };
                         return;
                     };
                     if (st.target - st.shown).abs() < 0.5 {
@@ -206,7 +241,9 @@ fn smooth_scroll(id: &'static str, handle: Rc<dyn PageScrollHandle>) -> impl Int
         move |_, _, window, _| {
             let wheel_handle = wheel_handle.clone();
             window.on_mouse_event(move |ev: &ScrollEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture && wheel_handle.viewport_bounds().contains(&ev.position) {
+                if phase == DispatchPhase::Capture
+                    && wheel_handle.viewport_bounds().contains(&ev.position)
+                {
                     GLIDES.with(|g| {
                         if let Some(st) = g.borrow_mut().get_mut(id) {
                             st.precise = ev.delta.precise();
@@ -225,7 +262,10 @@ fn smooth_scroll(id: &'static str, handle: Rc<dyn PageScrollHandle>) -> impl Int
 /// to every scroll area under the pointer, so without this the page scrolls
 /// along with (or instead of) the list the pointer is over.
 pub fn nested_scroll(id: impl Into<ElementId>, list: impl IntoElement) -> Stateful<Div> {
-    div().id(id).on_scroll(|_, _, cx| cx.stop_propagation()).child(list)
+    div()
+        .id(id)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(list)
 }
 
 /// True when the scroll position is within `margin` of the bottom, or when the
@@ -248,7 +288,11 @@ pub fn content_width(cx: &App) -> Pixels {
 
 pub fn section_title(text: impl Into<SharedString>, cx: &App) -> Div {
     let p = pal(cx);
-    div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(text.into())
+    div()
+        .text_2xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text)
+        .child(text.into())
 }
 
 /// Sets up a "load more" trigger: call from render; spawns `f` when near the bottom.
@@ -296,23 +340,37 @@ pub(crate) fn tokenize(text: &str) -> Vec<(std::ops::Range<usize>, Token)> {
     let mut i = 0;
     while i < text.len() {
         let rest = &text[i..];
-        let at_word_start = i == 0 || !text[..i].chars().last().map(|c| c.is_alphanumeric()).unwrap_or(false);
+        let at_word_start = i == 0
+            || !text[..i]
+                .chars()
+                .last()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false);
         if rest.starts_with("http://") || rest.starts_with("https://") {
-            let end = rest.find(|c: char| c.is_whitespace() || c == ')' || c == '"').unwrap_or(rest.len());
-            let url = rest[..end].trim_end_matches(['.', ',', '!', '?']).to_string();
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == ')' || c == '"')
+                .unwrap_or(rest.len());
+            let url = rest[..end]
+                .trim_end_matches(['.', ',', '!', '?'])
+                .to_string();
             out.push((i..i + url.len(), Token::Url(url.clone())));
             i += url.len().max(1);
             continue;
         }
         if at_word_start && bytes[i].is_ascii_digit() {
-            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == ':')).unwrap_or(rest.len());
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == ':'))
+                .unwrap_or(rest.len());
             let cand = &rest[..end];
-            if cand.contains(':') && !cand.ends_with(':') && cand.split(':').count() <= 3 && cand.split(':').skip(1).all(|p| p.len() == 2) {
-                if let Some(secs) = crate::api::json::parse_duration(cand) {
-                    out.push((i..i + end, Token::Time(secs as f64)));
-                    i += end;
-                    continue;
-                }
+            if cand.contains(':')
+                && !cand.ends_with(':')
+                && cand.split(':').count() <= 3
+                && cand.split(':').skip(1).all(|p| p.len() == 2)
+                && let Some(secs) = crate::api::json::parse_duration(cand)
+            {
+                out.push((i..i + end, Token::Time(secs as f64)));
+                i += end;
+                continue;
             }
         }
         if at_word_start && (bytes[i] == b'#' || bytes[i] == b'@') && rest.len() > 1 {
@@ -322,7 +380,11 @@ pub(crate) fn tokenize(text: &str) -> Vec<(std::ops::Range<usize>, Token)> {
                 .unwrap_or(rest.len());
             let word = rest[..end].trim_end_matches('.');
             if word.len() > 1 {
-                let tok = if bytes[i] == b'#' { Token::Hashtag(word.to_string()) } else { Token::Handle(word.to_string()) };
+                let tok = if bytes[i] == b'#' {
+                    Token::Hashtag(word.to_string())
+                } else {
+                    Token::Handle(word.to_string())
+                };
                 out.push((i..i + word.len(), tok));
                 i += word.len();
                 continue;
@@ -361,8 +423,12 @@ fn to_markdown(text: &str) -> String {
                 md.push('>');
             }
             Token::Time(t) => md.push_str(&format!("st-time:{}", t as u64)),
-            Token::Hashtag(h) => md.push_str(&format!("st-tag:{}", crate::api::http::urlencode(&h))),
-            Token::Handle(h) => md.push_str(&format!("st-handle:{}", crate::api::http::urlencode(&h))),
+            Token::Hashtag(h) => {
+                md.push_str(&format!("st-tag:{}", crate::api::http::urlencode(&h)))
+            }
+            Token::Handle(h) => {
+                md.push_str(&format!("st-handle:{}", crate::api::http::urlencode(&h)))
+            }
         }
         md.push(')');
         last = r.end;
@@ -383,14 +449,22 @@ fn open_link(url: &str, window: &mut Window, cx: &mut App) {
         // back up to the player, like YouTube does
         scroll_page_key("home", false, window);
     } else if let Some(h) = url.strip_prefix("st-tag:") {
-        crate::ui::app::navigate(crate::ui::app::Route::Search(crate::api::http::urldecode(h)), window, cx);
+        crate::ui::app::navigate(
+            crate::ui::app::Route::Search(crate::api::http::urldecode(h)),
+            window,
+            cx,
+        );
     } else if let Some(h) = url.strip_prefix("st-handle:") {
         let url = format!("https://www.youtube.com/{}", crate::api::http::urldecode(h));
         cx.spawn(async move |cx| {
-            if let Ok(crate::api::innertube::ResolvedUrl::Channel(id)) = blocking(move || crate::api::innertube::resolve_url(&url)).await {
-                let _ = cx.update(|cx| {
+            if let Ok(crate::api::innertube::ResolvedUrl::Channel(id)) =
+                blocking(move || crate::api::innertube::resolve_url(&url)).await
+            {
+                cx.update(|cx| {
                     if let Some(w) = cx.active_window() {
-                        let _ = w.update(cx, |_, window, cx| crate::ui::app::navigate(crate::ui::app::Route::Channel(id), window, cx));
+                        let _ = w.update(cx, |_, window, cx| {
+                            crate::ui::app::navigate(crate::ui::app::Route::Channel(id), window, cx)
+                        });
                     }
                 });
             }
@@ -398,7 +472,11 @@ fn open_link(url: &str, window: &mut Window, cx: &mut App) {
         .detach();
     } else if let Some(r) = crate::api::innertube::parse_youtube_url(url) {
         let route = match r {
-            crate::api::innertube::ResolvedUrl::Video(id) => crate::ui::app::Route::Watch { id, playlist: None, start: None },
+            crate::api::innertube::ResolvedUrl::Video(id) => crate::ui::app::Route::Watch {
+                id,
+                playlist: None,
+                start: None,
+            },
             crate::api::innertube::ResolvedUrl::Channel(id) => crate::ui::app::Route::Channel(id),
             crate::api::innertube::ResolvedUrl::Playlist(id) => crate::ui::app::Route::Playlist(id),
         };
@@ -415,9 +493,17 @@ pub fn rich_text(id: impl Into<ElementId>, text: String, cx: &App) -> AnyElement
 }
 
 /// [`rich_text`] with channel emojis (shortcut, image URL) drawn inline as images.
-pub fn rich_text_with(id: impl Into<ElementId>, text: String, emojis: &[(String, String)], cx: &App) -> AnyElement {
+pub fn rich_text_with(
+    id: impl Into<ElementId>,
+    text: String,
+    emojis: &[(String, String)],
+    cx: &App,
+) -> AnyElement {
     let p = pal(cx);
-    let urls: Vec<String> = tokenize(&text).into_iter().filter_map(|(_, t)| if let Token::Url(u) = t { Some(u) } else { None }).collect();
+    let urls: Vec<String> = tokenize(&text)
+        .into_iter()
+        .filter_map(|(_, t)| if let Token::Url(u) = t { Some(u) } else { None })
+        .collect();
     let md = if emojis.is_empty() {
         to_markdown(&text)
     } else {
@@ -429,9 +515,18 @@ pub fn rich_text_with(id: impl Into<ElementId>, text: String, emojis: &[(String,
         }
         let mut md = to_markdown(&marked);
         for (i, (code, url)) in emojis.iter().enumerate() {
-            let alt: String = code.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
-            let src: String = url.chars().filter(|c| !matches!(c, '<' | '>' | '"' | ' ')).collect();
-            md = md.replace(&format!("\u{E000}{i}\u{E001}"), &format!(r#"<img src="{src}" alt="{alt}" width="18" height="18" />"#));
+            let alt: String = code
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let src: String = url
+                .chars()
+                .filter(|c| !matches!(c, '<' | '>' | '"' | ' '))
+                .collect();
+            md = md.replace(
+                &format!("\u{E000}{i}\u{E001}"),
+                &format!(r#"<img src="{src}" alt="{alt}" width="18" height="18" />"#),
+            );
         }
         md
     };
@@ -443,17 +538,32 @@ pub fn rich_text_with(id: impl Into<ElementId>, text: String, emojis: &[(String,
     div()
         .w_full()
         .child(view)
-        .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            let t = copy_text.clone();
-            let mut items = vec![crate::ui::app::MenuItem::new("copy", "Copy all text", move |_, cx| crate::ui::copy_to_clipboard(t.clone(), cx))];
-            for u in urls.iter().take(3) {
-                let u2 = u.clone();
-                let label = if u.chars().count() > 40 { format!("Copy link {}…", u.chars().take(40).collect::<String>()) } else { format!("Copy link {u}") };
-                items.push(crate::ui::app::MenuItem::new("link", label, move |_, cx| crate::ui::copy_to_clipboard(u2.clone(), cx)));
-            }
-            crate::ui::app::open_menu(ev.position, items, window, cx);
-        })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let t = copy_text.clone();
+                let mut items = vec![crate::ui::app::MenuItem::new(
+                    "copy",
+                    "Copy all text",
+                    move |_, cx| crate::ui::copy_to_clipboard(t.clone(), cx),
+                )];
+                for u in urls.iter().take(3) {
+                    let u2 = u.clone();
+                    let label = if u.chars().count() > 40 {
+                        format!("Copy link {}…", u.chars().take(40).collect::<String>())
+                    } else {
+                        format!("Copy link {u}")
+                    };
+                    items.push(crate::ui::app::MenuItem::new(
+                        "link",
+                        label,
+                        move |_, cx| crate::ui::copy_to_clipboard(u2.clone(), cx),
+                    ));
+                }
+                crate::ui::app::open_menu(ev.position, items, window, cx);
+            },
+        )
         .into_any_element()
 }
 
@@ -468,12 +578,26 @@ const CLAMP_CHARS: usize = 400;
 /// The start of a long text (whole lines, then cut at a word), or None when it's short.
 pub(crate) fn clamp_text(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    let mut out = lines.iter().take(max_lines).copied().collect::<Vec<_>>().join("
-");
+    let mut out = lines
+        .iter()
+        .take(max_lines)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
     let mut cut = lines.len() > max_lines;
     if out.chars().count() > max_chars {
-        let end = out.char_indices().nth(max_chars).map(|(i, _)| i).unwrap_or(out.len());
-        let end = out[..end].rfind(char::is_whitespace).filter(|&i| i > end / 2).unwrap_or(end);
+        let end = out
+            .char_indices()
+            .nth(max_chars)
+            .map(|(i, _)| i)
+            .unwrap_or(out.len());
+        let end = out[..end]
+            .rfind(char::is_whitespace)
+            .filter(|&i| i > end / 2)
+            .unwrap_or(end);
         out.truncate(end);
         cut = true;
     }
@@ -482,13 +606,21 @@ pub(crate) fn clamp_text(text: &str, max_lines: usize, max_chars: usize) -> Opti
 
 /// A comment's text (with channel emojis) and the GIF or sticker posted with it.
 /// Long ones are cut to a few lines with "Read more".
-pub fn comment_body(id: impl Into<SharedString>, c: &crate::api::types::Comment, cx: &App) -> AnyElement {
+pub fn comment_body(
+    id: impl Into<SharedString>,
+    c: &crate::api::types::Comment,
+    cx: &App,
+) -> AnyElement {
     let id: SharedString = id.into();
     let p = pal(cx);
     let open = OPEN_COMMENTS.with(|o| o.borrow().contains(&id));
     let short = clamp_text(&c.text, CLAMP_LINES, CLAMP_CHARS);
     let long = short.is_some();
-    let text = if open { c.text.clone() } else { short.unwrap_or_else(|| c.text.clone()) };
+    let text = if open {
+        c.text.clone()
+    } else {
+        short.unwrap_or_else(|| c.text.clone())
+    };
     let toggle_id = id.clone();
     div()
         .flex()
@@ -523,9 +655,27 @@ pub fn comment_body(id: impl Into<SharedString>, c: &crate::api::types::Comment,
             let w = h * ratio;
             // the id gives the image the per-element state gpui keeps the
             // animation frame in; without one a GIF only ever shows its first frame
-            d.child(img(SharedUri::from(url)).id(SharedString::from(format!("{id}-img"))).w(px(w)).h(px(h)).rounded_lg().object_fit(ObjectFit::Contain))
+            d.child(
+                img(SharedUri::from(url))
+                    .id(SharedString::from(format!("{id}-img")))
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded_lg()
+                    .object_fit(ObjectFit::Contain),
+            )
         })
         .into_any_element()
+}
+
+/// First timestamp ("1:23", "1:02:03") mentioned in a text, in seconds.
+pub fn first_timestamp(text: &str) -> Option<f64> {
+    tokenize(text).into_iter().find_map(|(_, t)| {
+        if let Token::Time(s) = t {
+            Some(s)
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(test)]
@@ -534,19 +684,22 @@ mod clamp_tests {
     #[test]
     fn clamps() {
         assert_eq!(clamp_text("short", 5, 400), None);
-        assert_eq!(clamp_text("a
+        assert_eq!(
+            clamp_text(
+                "a
 b
-c", 2, 400).as_deref(), Some("a
-b…"));
+c", 2, 400
+            )
+            .as_deref(),
+            Some(
+                "a
+b…"
+            )
+        );
         let long = "word ".repeat(200);
         let c = clamp_text(&long, 5, 400).unwrap();
         assert!(c.chars().count() <= 401 && c.ends_with("word…"));
         // multi-byte text is cut on a char boundary
         assert!(clamp_text(&"é".repeat(500), 5, 400).is_some());
     }
-}
-
-/// First timestamp ("1:23", "1:02:03") mentioned in a text, in seconds.
-pub fn first_timestamp(text: &str) -> Option<f64> {
-    tokenize(text).into_iter().find_map(|(_, t)| if let Token::Time(s) = t { Some(s) } else { None })
 }

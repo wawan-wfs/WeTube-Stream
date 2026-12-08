@@ -64,7 +64,11 @@ fn parse_version(v: &str) -> (u64, u64, u64, u32, u64) {
     let v = v.trim().trim_start_matches(['v', 'V']);
     let (core, pre) = v.split_once('-').unwrap_or((v, ""));
     let mut n = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-    let (a, b, c) = (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0));
+    let (a, b, c) = (
+        n.next().unwrap_or(0),
+        n.next().unwrap_or(0),
+        n.next().unwrap_or(0),
+    );
     let pre = pre.to_ascii_lowercase();
     let stage = if pre.is_empty() {
         9
@@ -77,7 +81,12 @@ fn parse_version(v: &str) -> (u64, u64, u64, u32, u64) {
     } else {
         0
     };
-    let num = pre.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+    let num = pre
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0);
     (a, b, c, stage, num)
 }
 
@@ -117,22 +126,34 @@ fn asset_from_value(a: &Value) -> Option<Asset> {
 
 fn pick_asset_for(assets: &[Value], os: &str, arch: &str, portable: bool) -> Option<Asset> {
     let candidates: Vec<Asset> = assets.iter().filter_map(asset_from_value).collect();
-    let find = |pred: &dyn Fn(&str) -> bool| candidates.iter().find(|a| pred(&a.name.to_ascii_lowercase())).cloned();
+    let find = |pred: &dyn Fn(&str) -> bool| {
+        candidates
+            .iter()
+            .find(|a| pred(&a.name.to_ascii_lowercase()))
+            .cloned()
+    };
     match os {
         "windows" => {
-            let is_win_portable = |n: &str| n.contains("windows") && n.ends_with(".zip") && n.contains("portable");
+            let is_win_portable =
+                |n: &str| n.contains("windows") && n.ends_with(".zip") && n.contains("portable");
             let is_win_zip = |n: &str| n.contains("windows") && n.ends_with(".zip");
             let is_win_setup = |n: &str| n.ends_with(".exe") && n.contains("setup");
             if portable {
-                find(&is_win_portable).or_else(|| find(&is_win_zip)).or_else(|| find(&is_win_setup))
+                find(&is_win_portable)
+                    .or_else(|| find(&is_win_zip))
+                    .or_else(|| find(&is_win_setup))
             } else {
-                find(&is_win_setup).or_else(|| find(&is_win_portable)).or_else(|| find(&is_win_zip))
+                find(&is_win_setup)
+                    .or_else(|| find(&is_win_portable))
+                    .or_else(|| find(&is_win_zip))
             }
         }
         "macos" => {
             let arch_tok = if arch == "aarch64" { "arm64" } else { "x86_64" };
-            let is_dmg = |n: &str| n.contains("macos") && n.contains(arch_tok) && n.ends_with(".dmg");
-            let is_zip = |n: &str| n.contains("macos") && n.contains(arch_tok) && n.ends_with(".zip");
+            let is_dmg =
+                |n: &str| n.contains("macos") && n.contains(arch_tok) && n.ends_with(".dmg");
+            let is_zip =
+                |n: &str| n.contains("macos") && n.contains(arch_tok) && n.ends_with(".zip");
             if portable {
                 find(&is_zip).or_else(|| find(&is_dmg))
             } else {
@@ -341,9 +362,12 @@ fn parse_sha256sums(text: &str) -> std::collections::HashMap<String, String> {
 fn check_via_web_feed() -> Result<CheckOutcome> {
     let atom = http::get_text(&format!("{REPO_URL}/releases.atom"))?;
     let mut entries = parse_releases_atom(&atom);
-    entries.sort_by(|a, b| parse_version(&b.tag).cmp(&parse_version(&a.tag)));
+    entries.sort_by_key(|a| std::cmp::Reverse(parse_version(&a.tag)));
     for entry in entries.into_iter().take(5) {
-        let Ok(html) = http::get_text(&format!("{REPO_URL}/releases/expanded_assets/{}", entry.tag)) else {
+        let Ok(html) = http::get_text(&format!(
+            "{REPO_URL}/releases/expanded_assets/{}",
+            entry.tag
+        )) else {
             continue;
         };
         let files = parse_expanded_assets(&html, &entry.tag);
@@ -354,9 +378,12 @@ fn check_via_web_feed() -> Result<CheckOutcome> {
             return Ok(CheckOutcome::UpToDate(Some(entry.tag)));
         }
         let sha_map = if files.iter().any(|f| f == "SHA256SUMS.txt") {
-            http::get_text(&format!("{REPO_URL}/releases/download/{}/SHA256SUMS.txt", entry.tag))
-                .map(|t| parse_sha256sums(&t))
-                .unwrap_or_default()
+            http::get_text(&format!(
+                "{REPO_URL}/releases/download/{}/SHA256SUMS.txt",
+                entry.tag
+            ))
+            .map(|t| parse_sha256sums(&t))
+            .unwrap_or_default()
         } else {
             Default::default()
         };
@@ -375,7 +402,11 @@ fn check_via_web_feed() -> Result<CheckOutcome> {
             })
             .collect();
         return Ok(CheckOutcome::Available(Release {
-            name: if entry.title.is_empty() { entry.tag.clone() } else { entry.title },
+            name: if entry.title.is_empty() {
+                entry.tag.clone()
+            } else {
+                entry.title
+            },
             page: format!("{REPO_URL}/releases/tag/{}", entry.tag),
             prerelease: entry.tag.contains('-'),
             tag: entry.tag,
@@ -387,19 +418,27 @@ fn check_via_web_feed() -> Result<CheckOutcome> {
 }
 
 pub fn check_with_latest() -> Result<CheckOutcome> {
-    anyhow::ensure!(!REPO.is_empty(), "Updates are disabled until the official WeTube Stream repository is configured");
-    let v = match http::get_json(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15")) {
+    anyhow::ensure!(
+        !REPO.is_empty(),
+        "Updates are disabled until the official WeTube Stream repository is configured"
+    );
+    let v = match http::get_json(&format!(
+        "https://api.github.com/repos/{REPO}/releases?per_page=15"
+    )) {
         Ok(v) => v,
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("HTTP 403") || msg.contains("HTTP 429") {
-                return check_via_web_feed()
-                    .map_err(|_| anyhow!("GitHub API rate limit exceeded; open Releases to check manually ({e})"));
+                return check_via_web_feed().map_err(|_| {
+                    anyhow!("GitHub API rate limit exceeded; open Releases to check manually ({e})")
+                });
             }
             return Err(e);
         }
     };
-    let list = v.as_array().ok_or_else(|| anyhow!("unexpected reply from GitHub"))?;
+    let list = v
+        .as_array()
+        .ok_or_else(|| anyhow!("unexpected reply from GitHub"))?;
     let newest = list
         .iter()
         .filter(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
@@ -411,14 +450,27 @@ pub fn check_with_latest() -> Result<CheckOutcome> {
     if !is_newer(&tag, current_version()) {
         return Ok(CheckOutcome::UpToDate(Some(tag)));
     }
-    let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let s = |k: &str| {
+        r.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
     Ok(CheckOutcome::Available(Release {
-        name: Some(s("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| tag.clone()),
+        name: Some(s("name"))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| tag.clone()),
         tag,
         notes: s("body"),
         page: s("html_url"),
-        prerelease: r.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
-        asset: r.get("assets").and_then(Value::as_array).and_then(|a| pick_asset(a)),
+        prerelease: r
+            .get("prerelease")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        asset: r
+            .get("assets")
+            .and_then(Value::as_array)
+            .and_then(|a| pick_asset(a)),
     }))
 }
 
@@ -446,7 +498,7 @@ pub fn check_now(manual: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let res = blocking(check_with_latest).await;
         BUSY.store(false, Ordering::SeqCst);
-        let _ = cx.update(|cx| match res {
+        cx.update(|cx| match res {
             Ok(CheckOutcome::Available(rel)) => {
                 let skipped = store::kv_get("update_skip").as_deref() == Some(rel.tag.as_str());
                 set_status(Status::Available(rel.clone()), cx);
@@ -457,11 +509,21 @@ pub fn check_now(manual: bool, cx: &mut App) {
             Ok(CheckOutcome::UpToDate(latest)) => {
                 set_status(Status::UpToDate(latest.clone()), cx);
                 if manual {
-                    toast(cx, format!("WeTube Stream {} is up to date", current_version()));
+                    toast(
+                        cx,
+                        format!("WeTube Stream {} is up to date", current_version()),
+                    );
                 }
             }
             Err(e) => {
-                set_status(if manual { Status::Error(e.to_string()) } else { Status::Idle }, cx);
+                set_status(
+                    if manual {
+                        Status::Error(e.to_string())
+                    } else {
+                        Status::Idle
+                    },
+                    cx,
+                );
                 if manual {
                     toast(cx, format!("Could not check for updates: {e}"));
                 }
@@ -477,15 +539,19 @@ pub fn check_on_startup(cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
-        let _ = cx.update(|cx| check_now(false, cx));
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(6))
+            .await;
+        cx.update(|cx| check_now(false, cx));
     })
     .detach();
 }
 
 fn show_dialog(cx: &mut App) {
     if let Some(w) = crate::ui::app::main_window(cx).or_else(|| cx.active_window()) {
-        let _ = w.update(cx, |_, window, cx| crate::ui::app::open_dialog(crate::ui::app::Dialog::Update, window, cx));
+        let _ = w.update(cx, |_, window, cx| {
+            crate::ui::app::open_dialog(crate::ui::app::Dialog::Update, window, cx)
+        });
     }
 }
 
@@ -504,14 +570,21 @@ pub fn install(cx: &mut App) {
         Status::Available(r) => r.clone(),
         _ => return,
     };
-    let Some(Asset { name, url, size, sha256 }) = rel.asset.clone().filter(supports_in_app_update) else {
+    let Some(Asset {
+        name,
+        url,
+        size,
+        sha256,
+    }) = rel.asset.clone().filter(supports_in_app_update)
+    else {
         let _ = open::that(&rel.page);
         return;
     };
     set_status(Status::Downloading(rel.clone(), 0.0), cx);
     let progress = std::sync::Arc::new(parking_lot::Mutex::new(0.0f32));
     let p2 = progress.clone();
-    let result: std::sync::Arc<parking_lot::Mutex<Option<Result<std::path::PathBuf>>>> = Default::default();
+    let result: std::sync::Arc<parking_lot::Mutex<Option<Result<std::path::PathBuf>>>> =
+        Default::default();
     let r2 = result.clone();
     std::thread::spawn(move || {
         let res = (|| -> Result<std::path::PathBuf> {
@@ -532,7 +605,9 @@ pub fn install(cx: &mut App) {
             }
             let Some(want) = sha256 else {
                 let _ = std::fs::remove_file(&path);
-                anyhow::bail!("GitHub gave no checksum for this package. Download it from the Releases page");
+                anyhow::bail!(
+                    "GitHub gave no checksum for this package. Download it from the Releases page"
+                );
             };
             if file_sha256(&path)? != want {
                 let _ = std::fs::remove_file(&path);
@@ -544,7 +619,9 @@ pub fn install(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let res = loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
             if let Some(r) = result.lock().take() {
                 break r;
             }
@@ -564,7 +641,11 @@ pub fn install(cx: &mut App) {
 }
 
 fn apply_downloaded_update(path: &std::path::Path, rel: &Release, cx: &mut App) {
-    let lower = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let lower = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if cfg!(windows) {
         if lower.ends_with(".exe") {
             run_windows_installer(path, cx);
@@ -597,13 +678,19 @@ fn apply_downloaded_update(path: &std::path::Path, rel: &Release, cx: &mut App) 
                 return;
             }
             Err(e) => {
-                toast(cx, format!("AppImage auto-replace failed ({e}); opening download instead"));
+                toast(
+                    cx,
+                    format!("AppImage auto-replace failed ({e}); opening download instead"),
+                );
             }
         }
     }
     set_status(Status::Available(rel.clone()), cx);
     let _ = open::that(path);
-    toast(cx, format!("Downloaded verified update to {}", path.display()));
+    toast(
+        cx,
+        format!("Downloaded verified update to {}", path.display()),
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -619,7 +706,13 @@ fn apply_linux_appimage(downloaded: &std::path::Path, target: &std::path::Path) 
 
 fn run_windows_installer(path: &std::path::Path, cx: &mut App) {
     let mut c = std::process::Command::new(path);
-    c.args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]);
+    c.args([
+        "/SILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/CLOSEAPPLICATIONS",
+        "/RESTARTAPPLICATIONS",
+    ]);
     match c.spawn() {
         Ok(_) => {
             store::kv_set("update_skip", "");
@@ -633,8 +726,12 @@ fn run_windows_installer(path: &std::path::Path, cx: &mut App) {
 
 fn run_windows_portable_update(zip_path: &std::path::Path) -> Result<()> {
     let exe = std::env::current_exe().context("cannot determine current executable path")?;
-    let target_dir = exe.parent().ok_or_else(|| anyhow!("missing executable directory"))?;
-    let work_dir = zip_path.parent().ok_or_else(|| anyhow!("missing temp update directory"))?;
+    let target_dir = exe
+        .parent()
+        .ok_or_else(|| anyhow!("missing executable directory"))?;
+    let work_dir = zip_path
+        .parent()
+        .ok_or_else(|| anyhow!("missing temp update directory"))?;
     let extract_dir = work_dir.join("extracted");
     let _ = std::fs::remove_dir_all(&extract_dir);
     std::fs::create_dir_all(&extract_dir)?;
@@ -650,7 +747,9 @@ fn run_windows_portable_update(zip_path: &std::path::Path) -> Result<()> {
         .env("WT_ZIP", zip_path)
         .env("WT_OUT", &extract_dir);
     crate::api::streams::hide_window(&mut expand);
-    let status = expand.status().context("failed to unpack portable archive")?;
+    let status = expand
+        .status()
+        .context("failed to unpack portable archive")?;
     anyhow::ensure!(status.success(), "Expand-Archive exited with {status}");
 
     // Locate extracted root (either direct files or a single subfolder).
@@ -671,13 +770,17 @@ for ($i = 0; $i -lt 60; $i++) {
   if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 250
 }
+if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) { exit 1 }
 Copy-Item -Path (Join-Path $SrcDir '*') -Destination $DstDir -Recurse -Force
 Start-Process -FilePath (Join-Path $DstDir $ExeName)
 "#;
     std::fs::write(&ps1, script)?;
 
     let pid = std::process::id().to_string();
-    let exe_name = exe.file_name().and_then(|s| s.to_str()).unwrap_or("wetube-stream.exe");
+    let exe_name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wetube-stream.exe");
     let mut cmd = std::process::Command::new("powershell.exe");
     cmd.args([
         "-NoProfile",
@@ -695,7 +798,8 @@ Start-Process -FilePath (Join-Path $DstDir $ExeName)
         exe_name,
     ]);
     crate::api::streams::hide_window(&mut cmd);
-    cmd.spawn().context("failed to launch portable updater helper")?;
+    cmd.spawn()
+        .context("failed to launch portable updater helper")?;
     Ok(())
 }
 
@@ -733,30 +837,86 @@ mod tests {
         let mac_dmg = "WeTubeStream-1.0.0-macos-arm64.dmg";
         let linux_app = "WeTubeStream-1.0.0-linux-x86_64.AppImage";
         let assets = vec![
-            asset(setup, &format!("https://github.com/{REPO}/releases/download/v1.0.0/{setup}")),
-            asset(portable, &format!("https://github.com/{REPO}/releases/download/v1.0.0/{portable}")),
-            asset(mac_dmg, &format!("https://github.com/{REPO}/releases/download/v1.0.0/{mac_dmg}")),
-            asset(linux_app, &format!("https://github.com/{REPO}/releases/download/v1.0.0/{linux_app}")),
+            asset(
+                setup,
+                &format!("https://github.com/{REPO}/releases/download/v1.0.0/{setup}"),
+            ),
+            asset(
+                portable,
+                &format!("https://github.com/{REPO}/releases/download/v1.0.0/{portable}"),
+            ),
+            asset(
+                mac_dmg,
+                &format!("https://github.com/{REPO}/releases/download/v1.0.0/{mac_dmg}"),
+            ),
+            asset(
+                linux_app,
+                &format!("https://github.com/{REPO}/releases/download/v1.0.0/{linux_app}"),
+            ),
         ];
 
-        assert_eq!(pick_asset_for(&assets, "windows", "x86_64", false).unwrap().name, setup);
-        assert_eq!(pick_asset_for(&assets, "windows", "x86_64", true).unwrap().name, portable);
-        assert_eq!(pick_asset_for(&assets, "macos", "aarch64", false).unwrap().name, mac_dmg);
-        assert_eq!(pick_asset_for(&assets, "linux", "x86_64", false).unwrap().name, linux_app);
         assert_eq!(
-            pick_asset_for(&assets, "windows", "x86_64", false).unwrap().sha256.as_deref(),
+            pick_asset_for(&assets, "windows", "x86_64", false)
+                .unwrap()
+                .name,
+            setup
+        );
+        assert_eq!(
+            pick_asset_for(&assets, "windows", "x86_64", true)
+                .unwrap()
+                .name,
+            portable
+        );
+        assert_eq!(
+            pick_asset_for(&assets, "macos", "aarch64", false)
+                .unwrap()
+                .name,
+            mac_dmg
+        );
+        assert_eq!(
+            pick_asset_for(&assets, "linux", "x86_64", false)
+                .unwrap()
+                .name,
+            linux_app
+        );
+        assert_eq!(
+            pick_asset_for(&assets, "windows", "x86_64", false)
+                .unwrap()
+                .sha256
+                .as_deref(),
             Some("ab".repeat(32).as_str())
         );
 
         // Reject other repositories and path traversal filenames.
-        assert!(pick_asset_for(&[asset(setup, &format!("https://github.com/someone/else/releases/download/v1.0.0/{setup}"))], "windows", "x86_64", false).is_none());
-        assert!(pick_asset_for(&[asset(&format!("..\\{setup}"), &format!("https://github.com/{REPO}/releases/download/v1.0.0/x"))], "windows", "x86_64", false).is_none());
+        assert!(
+            pick_asset_for(
+                &[asset(
+                    setup,
+                    &format!("https://github.com/someone/else/releases/download/v1.0.0/{setup}")
+                )],
+                "windows",
+                "x86_64",
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            pick_asset_for(
+                &[asset(
+                    &format!("..\\{setup}"),
+                    &format!("https://github.com/{REPO}/releases/download/v1.0.0/x")
+                )],
+                "windows",
+                "x86_64",
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn web_fallback_parses_atom_assets_and_sha256sums() {
-        let atom = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+        let atom = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
     <id>tag:github.com,2008:Repository/1480787845/v0.9.0-alpha</id>
@@ -769,7 +929,7 @@ mod tests {
     <content type="html">&lt;ul&gt;&lt;li&gt;Hotfix&lt;/li&gt;&lt;/ul&gt;</content>
   </entry>
 </feed>"#
-        );
+            .to_string();
         let entries = super::parse_releases_atom(&atom);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].tag, "v0.9.0-alpha");
@@ -795,7 +955,9 @@ mod tests {
         let sums = format!("{digest_hex}  WeTubeStream-0.9.0-alpha-windows-x64-setup.exe\n");
         let sha_map = super::parse_sha256sums(&sums);
         assert_eq!(
-            sha_map.get("WeTubeStream-0.9.0-alpha-windows-x64-setup.exe").map(String::as_str),
+            sha_map
+                .get("WeTubeStream-0.9.0-alpha-windows-x64-setup.exe")
+                .map(String::as_str),
             Some(digest_hex.as_str())
         );
 
@@ -814,7 +976,10 @@ mod tests {
             })
             .collect();
         let picked = pick_asset_for(&assets, "windows", "x86_64", false).unwrap();
-        assert_eq!(picked.name, "WeTubeStream-0.9.0-alpha-windows-x64-setup.exe");
+        assert_eq!(
+            picked.name,
+            "WeTubeStream-0.9.0-alpha-windows-x64-setup.exe"
+        );
         assert_eq!(picked.sha256.as_deref(), Some(digest_hex.as_str()));
     }
 }
