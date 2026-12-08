@@ -48,6 +48,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.CancellationException
 import kotlin.math.abs
 
 data class PlayerStats(
@@ -282,7 +283,7 @@ class PlayerController(context: Context) {
                     }
                     return
                 }
-                if (repeatOne) return
+                if (repeatOne || suppressAutoplayForShorts) return
                 if (queueIndex in 0 until queue.lastIndex) {
                     playQueueAt(queueIndex + 1)
                 } else {
@@ -369,10 +370,21 @@ class PlayerController(context: Context) {
         musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
         audioFx.apply(audioPreset, audioBoostMb, stableVolume)
         PlaybackService.queueDelegate = sessionQueueDelegate
+        connectToService()
+    }
 
+    @Volatile
+    private var connectingService = false
+    var suppressAutoplayForShorts by mutableStateOf(false)
+
+    private fun connectToService() {
+        if (connectingService) return
+        connectingService = true
+        PlaybackService.queueDelegate = sessionQueueDelegate
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
         future.addListener({
+            connectingService = false
             sessionController = runCatching { future.get() }.getOrNull()
             ensureListenerAttached()
             val exo = exoPlayer
@@ -392,6 +404,13 @@ class PlayerController(context: Context) {
             }
             startMonitor()
         }, ContextCompat.getMainExecutor(appContext))
+    }
+
+    private fun ensureServiceConnected() {
+        if (PlaybackService.sharedPlayer == null || sessionController?.isConnected != true) {
+            playerReady = false
+            connectToService()
+        }
     }
 
     private fun ensureListenerAttached() {
@@ -423,6 +442,7 @@ class PlayerController(context: Context) {
         if (audioOnlyMode != null) {
             videoAudioOnlyPref = audioOnlyMode
         }
+        ensureServiceConnected()
         isLocalMusicMode = false
         isOfflineMode = false
         lastOfflineItem = null
@@ -524,6 +544,7 @@ class PlayerController(context: Context) {
         }
         loadJob?.cancel()
         loadGeneration++
+        ensureServiceConnected()
         lastOfflineItem = item
         val videoItem = VideoItem(
             id = item.videoId,
@@ -723,6 +744,7 @@ class PlayerController(context: Context) {
         val builder = exo.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, activeCaptionLang == null)
             .setPreferredTextLanguage(activeCaptionLang)
         if (currentQuality == 0 || activeBundle?.videoUrl != null) {
             builder.clearVideoSizeConstraints()
@@ -1068,6 +1090,7 @@ class PlayerController(context: Context) {
     fun selectCaption(caption: CaptionDto?) {
         activeCaptionLang = caption?.lang
         loadActiveCaptions(activeBundle, activeCaptionLang)
+        exoPlayer?.let { applyPlayerOptions(it) }
     }
 
     fun switchQuality(quality: Int) {
@@ -1179,6 +1202,11 @@ class PlayerController(context: Context) {
     }
 
     fun stopAndClear() {
+        loadJob?.cancel()
+        loadGeneration++
+        pendingBundle = null
+        pendingOfflineItem = null
+        pendingLocalTrack = null
         clearAbLoop()
         val b = activeBundle
         val pos = positionMs / 1000.0
@@ -1229,6 +1257,7 @@ class PlayerController(context: Context) {
         durationMs = track.durationMs
         positionMs = 0L
 
+        ensureServiceConnected()
         ensureListenerAttached()
         val exo = exoPlayer
         if (exo == null) {

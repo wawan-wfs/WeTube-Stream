@@ -293,7 +293,7 @@ fun SearchScreen(
                                     color = MaterialTheme.colorScheme.onBackground,
                                     fontSize = 15.sp
                                 ),
-                                cursorBrush = SolidColor(YouTubeColors.Red),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { submit(query) }),
                                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
@@ -318,19 +318,22 @@ fun SearchScreen(
                 IconButton(onClick = { launchVoiceSearch() }) {
                     Icon(Icons.Default.Mic, contentDescription = tr("mobile.voice_search"))
                 }
-                val hasFilters = filterSort != 0 || filterDate != 0 || filterDuration != 0 || filterKind != 0
+                val hasFilters = filterSort != 0 || filterDate != 0 || filterDuration != 0 || filterKind != 0 || filterFeaturesMask != 0
                 IconButton(onClick = { showFilterSheet = true }) {
                     Icon(
                         Icons.Default.Tune,
                         contentDescription = tr("mobile.search_filters"),
-                        tint = if (hasFilters) YouTubeColors.Red else MaterialTheme.colorScheme.onBackground
+                        tint = if (hasFilters) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                     )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
             if (query.isEmpty() && submitted.isEmpty() && searchHistory.isNotEmpty()) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 104.dp)
+                ) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -349,7 +352,7 @@ fun SearchScreen(
                                     searchHistory = emptyList()
                                 }
                             }) {
-                                Text(tr("common.clear"), color = YouTubeColors.Red, fontSize = 12.sp)
+                                Text(tr("common.clear"), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
                         }
                     }
@@ -376,7 +379,10 @@ fun SearchScreen(
                     }
                 }
             } else if (query != submitted && suggestions.isNotEmpty()) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 104.dp)
+                ) {
                     items(suggestions) { sug ->
                         Row(
                             modifier = Modifier
@@ -601,9 +607,9 @@ fun SearchScreen(
                     title = tr("mobile.sort_by"),
                     options = listOf(
                         0 to tr("mobile.sort_relevance"),
-                        1 to tr("mobile.sort_date"),
-                        2 to tr("mobile.sort_views"),
-                        3 to tr("mobile.sort_rating")
+                        2 to tr("mobile.sort_date"),
+                        3 to tr("mobile.sort_views"),
+                        1 to tr("mobile.sort_rating")
                     ),
                     selected = filterSort,
                     onSelect = { filterSort = it }
@@ -626,8 +632,8 @@ fun SearchScreen(
                     options = listOf(
                         0 to tr("mobile.filter_all"),
                         1 to tr("mobile.filter_short"),
-                        2 to tr("mobile.filter_medium"),
-                        3 to tr("mobile.filter_long")
+                        3 to tr("mobile.filter_medium"),
+                        2 to tr("mobile.filter_long")
                     ),
                     selected = filterDuration,
                     onSelect = { filterDuration = it }

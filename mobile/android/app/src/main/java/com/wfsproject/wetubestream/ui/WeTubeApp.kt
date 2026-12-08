@@ -1,6 +1,11 @@
 package com.wfsproject.wetubestream.ui
 
+import android.view.LayoutInflater
+import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -92,7 +98,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.wfsproject.wetubestream.R
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
@@ -254,6 +265,15 @@ fun WeTubeApp(
                 activeChannelId = null
                 activePlaylistId = route.removePrefix("playlist:")
             }
+            route == "cast_connected" -> {
+                showCastConnectSheet = false
+                showRemoteControlSheet = true
+                notifyUser(tr("mobile.cast_connected"))
+            }
+            route.startsWith("cast_error:") -> {
+                showCastConnectSheet = true
+                notifyUser(route.removePrefix("cast_error:"))
+            }
         }
         onConsumeRouteEvent()
     }
@@ -272,7 +292,13 @@ fun WeTubeApp(
     var playlists by remember { mutableStateOf<List<LocalPlaylistSummary>>(emptyList()) }
 
     val openVideo: (VideoItem) -> Unit = { v ->
-        playerController.playVideo(v.id)
+        if (playerController.activeBundle?.video?.id == v.id && !playerController.isOfflineMode && playerController.error == null) {
+            if (!playerController.isPlaying) {
+                playerController.togglePlayPause()
+            }
+        } else {
+            playerController.playVideo(v.id)
+        }
         onWatchOpenChange(true)
     }
 
@@ -370,6 +396,9 @@ fun WeTubeApp(
             onOpenChannel = openChannel,
             onDownloadVideo = { downloadTargetVideo = it },
             onSavePlaylistVideo = triggerSavePlaylist,
+            onPlayNext = enqueueNextFeedback,
+            onAddToQueue = enqueueLastFeedback,
+            onBlockChannel = blockChannel,
             onSubscriptionChanged = { subsLoadedOnce = false },
             onPatchSettings = onPatchSettings,
             isCastConnected = remoteController.isConnected,
@@ -398,8 +427,8 @@ fun WeTubeApp(
             tr = tr,
             onBack = { activePlaylistId = null },
             onPlayQueue = playQueue,
-            onPlayNext = { playerController.enqueueNext(it) },
-            onAddToQueue = { playerController.enqueueLast(it) },
+            onPlayNext = enqueueNextFeedback,
+            onAddToQueue = enqueueLastFeedback,
             onOpenChannel = openChannel,
             onDownloadVideo = { downloadTargetVideo = it },
             onSavePlaylistVideo = triggerSavePlaylist,
@@ -424,8 +453,8 @@ fun WeTubeApp(
             onShareVideo = { shareVideoLink(context, it.id, it.title) },
             onSubscriptionChanged = { subsLoadedOnce = false },
             onOpenPlaylist = openPlaylist,
-            onPlayNext = { playerController.enqueueNext(it) },
-            onAddToQueue = { playerController.enqueueLast(it) },
+            onPlayNext = enqueueNextFeedback,
+            onAddToQueue = enqueueLastFeedback,
             onBlockChannel = blockChannel,
             onCastToDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.castVideo(v) }
@@ -445,8 +474,8 @@ fun WeTubeApp(
             onSavePlaylistVideo = triggerSavePlaylist,
             onShareVideo = { shareVideoLink(context, it.id, it.title) },
             onOpenPlaylist = openPlaylist,
-            onPlayNext = { playerController.enqueueNext(it) },
-            onAddToQueue = { playerController.enqueueLast(it) },
+            onPlayNext = enqueueNextFeedback,
+            onAddToQueue = enqueueLastFeedback,
             onBlockChannel = blockChannel,
             onCastToDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.castVideo(v) }
@@ -469,7 +498,6 @@ fun WeTubeApp(
         )
     } else {
         Scaffold(
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (navIndex != 1) {
@@ -796,24 +824,35 @@ fun WeTubeApp(
         }
     }
 
-    if (!hideMiniOverlay) {
-        val active = playerController.activeBundle
-        val activeMusic = playerController.activeMusicTrack
-        if (remoteController.isConnected || active != null || activeMusic != null) {
-            PersistentMiniPlayerOverlay(
-                playerController = playerController,
-                remoteController = remoteController,
-                isTablet = isTablet,
-                inMainTabsShell = inMainTabsShell,
-                tr = tr,
-                onOpenWatch = { onWatchOpenChange(true) },
-                onOpenMusicGallery = { musicGalleryOpen = true },
-                onOpenRemote = { showRemoteControlSheet = true },
-                modifier = Modifier
-                    .align(if (isTablet) Alignment.BottomEnd else Alignment.BottomCenter)
-            )
-        }
+    val activeMini = playerController.activeBundle
+    val activeMusicMini = playerController.activeMusicTrack
+    val miniVisible = !hideMiniOverlay && (remoteController.isConnected || activeMini != null || activeMusicMini != null)
+    if (miniVisible) {
+        PersistentMiniPlayerOverlay(
+            playerController = playerController,
+            remoteController = remoteController,
+            isTablet = isTablet,
+            inMainTabsShell = inMainTabsShell,
+            tr = tr,
+            onOpenWatch = { onWatchOpenChange(true) },
+            onOpenMusicGallery = { musicGalleryOpen = true },
+            onOpenRemote = { showRemoteControlSheet = true },
+            modifier = Modifier
+                .align(if (isTablet) Alignment.BottomEnd else Alignment.BottomCenter)
+        )
     }
+    val density = LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val snackBottom = (if (inMainTabsShell && !isTablet && !imeOpen) 68.dp else 12.dp) + if (miniVisible) 76.dp else 0.dp
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(bottom = snackBottom)
+    )
     }
 
     downloadTargetVideo?.let { vid ->
@@ -1105,6 +1144,7 @@ private fun ReleaseNotesContent(markdown: String) {
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PersistentMiniPlayerOverlay(
     playerController: PlayerController,
@@ -1119,7 +1159,17 @@ private fun PersistentMiniPlayerOverlay(
 ) {
     val active = playerController.activeBundle
     val activeMusic = playerController.activeMusicTrack
-    val bottomClearance = if (inMainTabsShell && !isTablet) 64.dp else 10.dp
+    val density = LocalDensity.current
+    val cfg = LocalConfiguration.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val bottomClearance = if (inMainTabsShell && !isTablet && !imeOpen) 64.dp else 10.dp
+    val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
+    val horizDismissPx = with(density) { 112.dp.toPx() }
+    val railPx = if (isTablet && inMainTabsShell) with(density) { 80.dp.toPx() } else 0f
+    val pipWidthDp = 336.dp
+    val maxLeftDragPx = with(density) { (cfg.screenWidthDp.dp - pipWidthDp - 32.dp).toPx() }.let { (it - railPx).coerceAtLeast(80f) }
+    val maxUpDragPx = with(density) { (cfg.screenHeightDp.dp - 240.dp).toPx().coerceAtLeast(120f) }
+    val pipDismissDownPx = with(density) { 64.dp.toPx() }
 
     Column(
         modifier = modifier
@@ -1184,7 +1234,6 @@ private fun PersistentMiniPlayerOverlay(
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .then(if (isTablet) Modifier.width(336.dp) else Modifier.fillMaxWidth())
-                    .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
                     .pointerInput(activeMusic.contentUri) {
                         detectDragGestures(
                             onDragStart = {
@@ -1198,8 +1247,8 @@ private fun PersistentMiniPlayerOverlay(
                             },
                             onDragEnd = {
                                 when {
-                                    dragDy < -64f -> onOpenMusicGallery()
-                                    dragDy > 64f || kotlin.math.abs(dragDx) > 140f -> playerController.stopAndClear()
+                                    dragDy < -vertSwipeThresholdPx -> onOpenMusicGallery()
+                                    dragDy > vertSwipeThresholdPx || kotlin.math.abs(dragDx) > horizDismissPx -> playerController.stopAndClear()
                                 }
                                 dragDx = 0f
                                 dragDy = 0f
@@ -1210,6 +1259,7 @@ private fun PersistentMiniPlayerOverlay(
                             }
                         )
                     }
+                    .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
                     .clip(RoundedCornerShape(14.dp))
                     .clickable(onClick = onOpenMusicGallery)
             ) {
@@ -1266,6 +1316,9 @@ private fun PersistentMiniPlayerOverlay(
             val frac = if (playerController.durationMs > 0L) {
                 (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
+            val pipScope = rememberCoroutineScope()
+            val pipX = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
+            val pipY = remember(active.video.id, cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
             var dragDx by remember { mutableFloatStateOf(0f) }
             var dragDy by remember { mutableFloatStateOf(0f) }
             if (isTablet) {
@@ -1275,24 +1328,39 @@ private fun PersistentMiniPlayerOverlay(
                     shadowElevation = 14.dp,
                     tonalElevation = 6.dp,
                     modifier = Modifier
-                        .width(336.dp)
-                        .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
-                        .pointerInput(active.video.id) {
+                        .width(pipWidthDp)
+                        .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx) {
                             detectDragGestures(
                                 onDrag = { change, amount ->
                                     change.consume()
-                                    dragDx = (dragDx + amount.x).coerceIn(-480f, 36f)
-                                    dragDy = (dragDy + amount.y).coerceIn(-360f, 36f)
+                                    pipScope.launch {
+                                        pipX.snapTo((pipX.value + amount.x).coerceIn(-maxLeftDragPx, 0f))
+                                        pipY.snapTo((pipY.value + amount.y).coerceIn(-maxUpDragPx, pipDismissDownPx * 1.4f))
+                                    }
                                 },
                                 onDragEnd = {
-                                    if (dragDy > 28f && kotlin.math.abs(dragDx) > 140f) {
-                                        playerController.stopAndClear()
-                                        dragDx = 0f
-                                        dragDy = 0f
+                                    pipScope.launch {
+                                        if (pipY.value > pipDismissDownPx) {
+                                            playerController.stopAndClear()
+                                            pipX.snapTo(0f)
+                                            pipY.snapTo(0f)
+                                        } else {
+                                            val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
+                                            val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
+                                            launch { pipX.animateTo(snapX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    pipScope.launch {
+                                        launch { pipX.animateTo(0f) }
+                                        launch { pipY.animateTo(0f) }
                                     }
                                 }
                             )
                         }
+                        .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
                         .clip(RoundedCornerShape(16.dp))
                         .clickable(onClick = onOpenWatch)
                 ) {
@@ -1300,15 +1368,37 @@ private fun PersistentMiniPlayerOverlay(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(144.dp)
+                                .height(189.dp)
                                 .background(Color.Black)
                         ) {
-                            AsyncImage(
-                                model = active.video.thumbnail,
-                                contentDescription = active.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            if (playerController.playerReady && !playerController.audioOnly) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        (LayoutInflater.from(ctx).inflate(R.layout.pip_texture_player_view, null) as PlayerView).apply {
+                                            useController = false
+                                            subtitleView?.visibility = View.GONE
+                                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            player = playerController.exoPlayer
+                                        }
+                                    },
+                                    update = { pv ->
+                                        pv.subtitleView?.visibility = View.GONE
+                                        if (pv.player !== playerController.exoPlayer) {
+                                            pv.player = playerController.exoPlayer
+                                        }
+                                    },
+                                    onRelease = { pv -> pv.player = null },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            if (!playerController.hasRenderedFirstFrame || playerController.audioOnly || playerController.loading) {
+                                AsyncImage(
+                                    model = active.video.thumbnail,
+                                    contentDescription = active.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                             Surface(
                                 color = Color(0x99000000),
                                 shape = CircleShape,
@@ -1384,7 +1474,6 @@ private fun PersistentMiniPlayerOverlay(
                     tonalElevation = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
                         .pointerInput(active.video.id) {
                             detectDragGestures(
                                 onDragStart = {
@@ -1398,8 +1487,8 @@ private fun PersistentMiniPlayerOverlay(
                                 },
                                 onDragEnd = {
                                     when {
-                                        dragDy < -64f -> onOpenWatch()
-                                        dragDy > 64f || kotlin.math.abs(dragDx) > 140f -> playerController.stopAndClear()
+                                        dragDy < -vertSwipeThresholdPx -> onOpenWatch()
+                                        dragDy > vertSwipeThresholdPx || kotlin.math.abs(dragDx) > horizDismissPx -> playerController.stopAndClear()
                                     }
                                     dragDx = 0f
                                     dragDy = 0f
@@ -1410,6 +1499,7 @@ private fun PersistentMiniPlayerOverlay(
                                 }
                             )
                         }
+                        .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onOpenWatch)
                 ) {

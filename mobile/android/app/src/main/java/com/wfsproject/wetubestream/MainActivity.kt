@@ -1,6 +1,7 @@
 package com.wfsproject.wetubestream
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -11,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.KeyEvent
+import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -350,6 +353,64 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPipState = isInPictureInPictureMode
+        if (!isInPictureInPictureMode && fullscreenState) {
+            setFullscreen(true)
+        }
+    }
+
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && currentFocus !is EditText) {
+            val hasMedia = watchOpenState || playerController.activeBundle != null || playerController.activeMusicTrack != null
+            if (hasMedia) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_K -> {
+                        playerController.togglePlayPause()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_J -> {
+                        playerController.seekByMs(-10_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_L -> {
+                        playerController.seekByMs(10_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> if (watchOpenState) {
+                        playerController.seekByMs(-5_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> if (watchOpenState) {
+                        playerController.seekByMs(5_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_F -> if (watchOpenState) {
+                        setFullscreen(!fullscreenState)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_M -> {
+                        val exo = playerController.exoPlayer
+                        if (exo != null) {
+                            exo.volume = if (exo.volume > 0f) 0f else 1f
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_C -> if (watchOpenState) {
+                        val bundle = playerController.activeBundle
+                        val caps = bundle?.captions.orEmpty()
+                        if (caps.isNotEmpty()) {
+                            if (playerController.activeCaptionLang != null) {
+                                playerController.selectCaption(null)
+                            } else {
+                                playerController.selectCaption(caps.first())
+                            }
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {
@@ -381,7 +442,9 @@ class MainActivity : ComponentActivity() {
         val uri: Uri = intent?.data ?: return
         if (uri.scheme == "wetube-stream" || uri.scheme == "wetube") {
             if (uri.host == "pair") {
-                remoteController.pairFromUri(uri.toString())
+                remoteController.pairFromUri(uri.toString()) { ok, msg ->
+                    routeEventState = if (ok) "cast_connected" else "cast_error:${msg ?: "Pairing failed"}"
+                }
                 return
             }
             val tab = uri.getQueryParameter("tab")

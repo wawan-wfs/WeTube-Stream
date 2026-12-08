@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -150,6 +151,7 @@ fun SettingsScreen(
                         onSuccess = { rep ->
                             statusMessage = "Imported: ${rep.subscriptions} subs, ${rep.history} history, ${rep.playlists} playlists"
                             WeTubeRepository.getDbStats().onSuccess { dbStats = it }
+                            WeTubeRepository.getSettings().onSuccess { onSettingsUpdated(it) }
                         },
                         onFailure = { e -> statusMessage = e.message ?: "Import failed" }
                     )
@@ -423,6 +425,31 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "outline-shadow" to "Outline + Shadow",
+                            "outline" to "Outline",
+                            "shadow" to "Shadow",
+                            "none" to "Plain"
+                        ).forEach { (edge, lbl) ->
+                            YouTubeCategoryChip(
+                                label = lbl,
+                                selected = settings.captionEdge == edge,
+                                onClick = { onPatchSettings { put("caption_edge", edge) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("en" to "EN", "id" to "ID", "ja" to "JA", "ko" to "KO", "zh" to "ZH", "es" to "ES").forEach { (langCode, lbl) ->
+                            YouTubeCategoryChip(
+                                label = lbl,
+                                selected = settings.captionsLang.equals(langCode, ignoreCase = true),
+                                onClick = { onPatchSettings { put("captions_lang", langCode) } }
+                            )
+                        }
+                    }
                 }
 
                 item { HorizontalDivider() }
@@ -492,7 +519,7 @@ fun SettingsScreen(
                         onPatchSettings { put("hide_live", v) }
                     }
                     ToggleSettingRow(tr("mobile.hide_watched_feed"), settings.hideWatchedInFeed) { v ->
-                        onPatchSettings { put("hide_watched_feed", v) }
+                        onPatchSettings { put("hide_watched_in_feed", v) }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(tr("mobile.distraction_free"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -849,7 +876,14 @@ fun SettingsScreen(
             else options.filter { it.name.contains(q, ignoreCase = true) || it.code.contains(q, ignoreCase = true) }
         }
         ModalBottomSheet(onDismissRequest = { localePickerMode = null }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     if (mode == "region") tr("set.region") else tr("set.content_lang"),
                     style = MaterialTheme.typography.titleMedium,

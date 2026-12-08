@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -38,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -114,6 +117,9 @@ class DownloadManager(context: Context) {
     private val downloadSemaphore = Semaphore(permits = 2)
     @Volatile
     private var lastIndexWriteMs: Long = 0L
+    @Volatile
+    private var lastServiceSyncMs: Long = 0L
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     var items by mutableStateOf<List<DownloadItem>>(emptyList())
         private set
@@ -132,6 +138,32 @@ class DownloadManager(context: Context) {
         createNotificationChannel()
         loadIndex()
         refreshStorageBytes()
+        registerWifiReconnectCallback()
+    }
+
+    private fun registerWifiReconnectCallback() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val waiting = items.filter {
+                        (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) &&
+                            it.errorMessage?.contains("Wi-Fi", ignoreCase = true) == true
+                    }
+                    if (waiting.isNotEmpty()) {
+                        scope.launch(Dispatchers.Main.immediate) {
+                            waiting.forEach { resumeDownload(it.id) }
+                        }
+                    }
+                }
+            }
+            wifiCallback = cb
+            cm.registerNetworkCallback(req, cb)
+        }
     }
 
     private fun createNotificationChannel() {
@@ -168,10 +200,10 @@ class DownloadManager(context: Context) {
         )
 
     private fun serviceActionPendingIntent(reqCode: Int, action: String, id: String): PendingIntent =
-        PendingIntent.getService(
+        PendingIntent.getBroadcast(
             appContext,
             reqCode,
-            Intent(appContext, DownloadService::class.java).setAction(action).putExtra(DownloadService.EXTRA_ID, id),
+            Intent(appContext, DownloadActionReceiver::class.java).setAction(action).putExtra(DownloadService.EXTRA_ID, id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -190,6 +222,10 @@ class DownloadManager(context: Context) {
             val prev = lastNotifyMs[item.id] ?: 0L
             if (now - prev < 500L) return
             lastNotifyMs[item.id] = now
+            if (now - lastServiceSyncMs >= 1000L) {
+                lastServiceSyncMs = now
+                syncForegroundService()
+            }
         } else {
             lastNotifyMs.remove(item.id)
         }
@@ -415,7 +451,7 @@ class DownloadManager(context: Context) {
         val id = "${video.id}_${UUID.randomUUID().toString().take(8)}"
         val safeDir = File(rootDir, id).apply { mkdirs() }
         if (wifiOnlyDownloads && !isOnWifi()) {
-            val pausedItem = DownloadItem(
+            val waitingItem = DownloadItem(
                 id = id,
                 videoId = video.id,
                 title = video.title.ifBlank { video.id },
@@ -426,13 +462,13 @@ class DownloadManager(context: Context) {
                 quality = if (quality > 0) quality else 720,
                 qualityLabel = label,
                 audioOnly = audioOnly,
-                status = DownloadStatus.FAILED,
+                status = DownloadStatus.PAUSED,
                 progress = 0f,
                 localDir = safeDir.absolutePath,
                 errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
             )
-            insertOrReplace(pausedItem)
-            postDownloadNotification(pausedItem, failed = true)
+            insertOrReplace(waitingItem)
+            postDownloadNotification(waitingItem)
             return
         }
         val newItem = DownloadItem(
@@ -476,10 +512,10 @@ class DownloadManager(context: Context) {
         if (wifiOnlyDownloads && !isOnWifi()) {
             updateItem(id) {
                 val blocked = it.copy(
-                    status = DownloadStatus.FAILED,
+                    status = DownloadStatus.PAUSED,
                     errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
                 )
-                postDownloadNotification(blocked, failed = true)
+                postDownloadNotification(blocked)
                 blocked
             }
             syncForegroundService()
@@ -508,19 +544,19 @@ class DownloadManager(context: Context) {
         if (wifiOnlyDownloads && !isOnWifi()) {
             updateItem(id) {
                 val blocked = it.copy(
-                    status = DownloadStatus.FAILED,
+                    status = DownloadStatus.PAUSED,
                     errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
                 )
-                postDownloadNotification(blocked, failed = true)
+                postDownloadNotification(blocked)
                 blocked
             }
             syncForegroundService()
             return
         }
         val dir = File(item.localDir).apply { mkdirs() }
-        // Preserve already-downloaded segments (seg_*.ts/.m4s) for resume, removing only partial manifests
+        // Preserve already-downloaded segments (seg_*.ts/.m4s) and .part files for resume, removing partial manifests
         dir.listFiles()?.forEach { f ->
-            if (f.name == "index.m3u8" || f.name == "audio.m3u8" || f.name.endsWith(".tmp")) {
+            if (f.name == "master.m3u8" || f.name == "video.m3u8" || f.name == "audio.m3u8" || f.name == "media.m3u8" || f.name == "index.m3u8" || f.name.endsWith(".tmp")) {
                 runCatching { f.delete() }
             }
         }
@@ -541,7 +577,8 @@ class DownloadManager(context: Context) {
 
     fun cancelDownload(id: String) {
         pausedIds.remove(id)
-        jobs.remove(id)?.cancel()
+        val runningJob = jobs.remove(id)
+        runningJob?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val target = items.firstOrNull { it.id == id }
         updateItem(id) {
@@ -549,6 +586,9 @@ class DownloadManager(context: Context) {
         }
         if (target != null && target.status != DownloadStatus.COMPLETED && target.localDir.isNotBlank()) {
             scope.launch {
+                if (runningJob != null) {
+                    withTimeoutOrNull(1500L) { runningJob.join() }
+                }
                 runCatching { File(target.localDir).deleteRecursively() }
                 refreshStorageBytes()
             }
@@ -643,7 +683,8 @@ class DownloadManager(context: Context) {
                     }
                 }
             } finally {
-                jobs.remove(id)
+                val curJob = coroutineContext[Job]
+                if (curJob != null) jobs.remove(id, curJob) else jobs.remove(id)
                 syncForegroundService()
             }
         }
@@ -707,8 +748,7 @@ class DownloadManager(context: Context) {
         val masterLines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
         if (masterText.contains("#EXT-X-STREAM-INF")) {
-            var audioMediaLine: String? = null
-            var audioPlaylistUrl: String? = null
+            val audioEntries = mutableListOf<Triple<String, String?, Boolean>>() // (line, groupId, isDefault)
             val variants = mutableListOf<Triple<String, String, Int>>() // (infLine, url, heightClass)
 
             var i = 0
@@ -716,9 +756,10 @@ class DownloadManager(context: Context) {
                 val line = masterLines[i]
                 if (line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=AUDIO")) {
                     val uri = extractAttr(line, "URI")
-                    if (!uri.isNullOrBlank() && audioPlaylistUrl == null) {
-                        audioMediaLine = line
-                        audioPlaylistUrl = resolveRelativeUrl(masterUrl, uri)
+                    if (!uri.isNullOrBlank()) {
+                        val gid = extractAttr(line, "GROUP-ID")
+                        val isDef = line.contains("DEFAULT=YES", ignoreCase = true)
+                        audioEntries.add(Triple(line, gid, isDef))
                     }
                 } else if (line.startsWith("#EXT-X-STREAM-INF") && i + 1 < masterLines.size) {
                     val next = masterLines[i + 1]
@@ -738,6 +779,12 @@ class DownloadManager(context: Context) {
             }
             val videoStreamInf = chosen?.first
             val videoPlaylistUrl = chosen?.second
+            val wantedGroup = videoStreamInf?.let { extractAttr(it, "AUDIO") }
+            val pickedAudio = audioEntries.firstOrNull { !wantedGroup.isNullOrBlank() && it.second == wantedGroup }
+                ?: audioEntries.firstOrNull { it.third }
+                ?: audioEntries.firstOrNull()
+            val audioMediaLine = pickedAudio?.first
+            val audioPlaylistUrl = audioMediaLine?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
 
             if (audioOnly && !audioPlaylistUrl.isNullOrBlank()) {
                 val audioPlText = fetchTextWithRetry(audioPlaylistUrl)
@@ -778,9 +825,9 @@ class DownloadManager(context: Context) {
                 it.startsWith("#EXT-X-VERSION") || it.startsWith("#EXT-X-INDEPENDENT-SEGMENTS")
             }.forEach { masterOut.append(it).append('\n') }
 
-            if (audioPair != null && audioMediaLine != null) {
+            if (audioPair != null) {
                 File(dir, "audio.m3u8").writeText(audioPair.first.joinToString("\n") + "\n")
-                val replacedAudioLine = replaceAttr(audioMediaLine, "URI", "audio.m3u8")
+                val replacedAudioLine = replaceAttr(audioMediaLine.orEmpty(), "URI", "audio.m3u8")
                 masterOut.append(replacedAudioLine).append('\n')
             }
             masterOut.append(videoStreamInf ?: "#EXT-X-STREAM-INF:BANDWIDTH=1500000").append('\n')
@@ -954,10 +1001,22 @@ class DownloadManager(context: Context) {
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299 && code != 206) error("HTTP $code")
-                    val append = (code == 206 && existingBytes > 0L)
+                    val contentRange = conn.getHeaderField("Content-Range")
+                    val rangeStartMatches = contentRange?.let { cr ->
+                        Regex("""bytes\s+(\d+)-""").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull() == existingBytes
+                    } ?: true
+                    val append = (code == 206 && existingBytes > 0L && rangeStartMatches)
+                    if (!append && tmp.exists()) {
+                        runCatching { tmp.delete() }
+                    }
                     val baseOffset = if (append) existingBytes else 0L
                     val remainingLen = conn.contentLengthLong
-                    val totalLen = if (remainingLen > 0L) baseOffset + remainingLen else -1L
+                    val crTotal = contentRange?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: -1L
+                    val totalLen = when {
+                        crTotal > 0L -> crTotal
+                        remainingLen > 0L -> baseOffset + remainingLen
+                        else -> -1L
+                    }
                     var copied = baseOffset
                     var lastReport = copied
                     val buf = ByteArray(32 * 1024)
@@ -990,7 +1049,7 @@ class DownloadManager(context: Context) {
                 }
                 throw ce
             } catch (t: Throwable) {
-                if (!preservePartOnCancel()) {
+                if (t.message?.startsWith("HTTP 4") == true) {
                     runCatching { tmp.delete() }
                 }
                 Result.failure(t)

@@ -57,6 +57,10 @@
             android:foregroundServiceType="dataSync" />
 
         <receiver
+            android:name=".downloads.DownloadActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.WeTubeWidgetProvider"
             android:exported="true">
             <intent-filter>

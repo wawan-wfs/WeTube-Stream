@@ -167,14 +167,16 @@ fun LibraryScreen(
                     Text(selPlaylist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("${playlistVideos.size} ${tr("mobile.videos")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = {
-                    renameDraft = selPlaylist.name
-                    showRenamePlaylist = true
-                }) {
-                    Icon(Icons.Default.Edit, contentDescription = tr("mobile.rename_playlist"))
-                }
-                IconButton(onClick = { showDeletePlaylistConfirm = true }) {
-                    Icon(Icons.Default.Delete, contentDescription = tr("mobile.delete_playlist"))
+                if (!selPlaylist.isProtected) {
+                    IconButton(onClick = {
+                        renameDraft = selPlaylist.name
+                        showRenamePlaylist = true
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = tr("mobile.rename_playlist"))
+                    }
+                    IconButton(onClick = { showDeletePlaylistConfirm = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("mobile.delete_playlist"))
+                    }
                 }
             }
             if (playlistVideos.isNotEmpty()) {
@@ -463,7 +465,7 @@ fun LibraryScreen(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .background(YouTubeColors.Red),
+                        .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("W", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -681,7 +683,7 @@ fun LibraryScreen(
                             .clickable { openLocalPlaylist(pl) }
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = YouTubeColors.Red)
+                            Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.height(8.dp))
                             Text(pl.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${pl.count} ${tr("mobile.videos")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

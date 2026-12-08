@@ -25,31 +25,20 @@ class DownloadService : Service() {
         ensureChannel()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        (application as? WeTubeApplication)?.downloadManager?.pauseAllActive()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannel()
         val manager = (application as? WeTubeApplication)?.downloadManager
-        if (manager == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        when (intent?.action) {
-            ACTION_PAUSE_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.pauseDownload(it) }
-            ACTION_RESUME_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.resumeDownload(it) }
-            ACTION_CANCEL_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.cancelDownload(it) }
-            ACTION_PAUSE_ALL -> manager.pauseAllActive()
-            ACTION_CANCEL_ALL -> manager.cancelAllActive()
-        }
-
-        val active = manager.items.filter {
+        val active = manager?.items?.filter {
             it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
-        }
-        if (active.isEmpty()) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        }.orEmpty()
 
-        val avgPct = (active.map { it.progress }.average() * 100.0).toInt().coerceIn(0, 100)
+        val avgPct = if (active.isEmpty()) 0 else (active.map { it.progress }.average() * 100.0).toInt().coerceIn(0, 100)
         val openDownloads = PendingIntent.getActivity(
             this,
             900,
@@ -60,32 +49,33 @@ class DownloadService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val pauseAllIntent = PendingIntent.getService(
+        val pauseAllIntent = PendingIntent.getBroadcast(
             this,
             901,
-            Intent(this, DownloadService::class.java).setAction(ACTION_PAUSE_ALL),
+            Intent(this, DownloadActionReceiver::class.java).setAction(ACTION_PAUSE_ALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val cancelAllIntent = PendingIntent.getService(
+        val cancelAllIntent = PendingIntent.getBroadcast(
             this,
             902,
-            Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL_ALL),
+            Intent(this, DownloadActionReceiver::class.java).setAction(ACTION_CANCEL_ALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         val headTitle = active.firstOrNull { it.status == DownloadStatus.DOWNLOADING }?.title
-            ?: active.first().title
-        val summaryText = if (active.size == 1) {
-            "$headTitle • $avgPct%"
-        } else {
-            "${active.size} active • $avgPct%"
+            ?: active.firstOrNull()?.title
+            ?: "Preparing download…"
+        val summaryText = when {
+            active.isEmpty() -> "Finishing downloads…"
+            active.size == 1 -> "$headTitle • $avgPct%"
+            else -> "${active.size} active • $avgPct%"
         }
 
         val notif = NotificationCompat.Builder(this, SUMMARY_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("WeTube Downloads")
             .setContentText(summaryText)
-            .setProgress(100, avgPct, avgPct == 0)
+            .setProgress(100, avgPct, active.isEmpty() || avgPct == 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openDownloads)
@@ -93,6 +83,7 @@ class DownloadService : Service() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelAllIntent)
             .build()
 
+        // Always enter foreground first to guarantee startForegroundService() contract on API 31–35.
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
@@ -100,6 +91,24 @@ class DownloadService : Service() {
         }
         runCatching {
             ServiceCompat.startForeground(this, FOREGROUND_NOTIFICATION_ID, notif, fgsType)
+        }
+
+        if (manager != null) {
+            when (intent?.action) {
+                ACTION_PAUSE_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.pauseDownload(it) }
+                ACTION_RESUME_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.resumeDownload(it) }
+                ACTION_CANCEL_ID -> intent.getStringExtra(EXTRA_ID)?.let { manager.cancelDownload(it) }
+                ACTION_PAUSE_ALL -> manager.pauseAllActive()
+                ACTION_CANCEL_ALL -> manager.cancelAllActive()
+            }
+        }
+
+        val stillActive = manager?.items?.any {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+        } == true
+        if (!stillActive) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -130,7 +139,12 @@ class DownloadService : Service() {
         const val ACTION_CANCEL_ALL = "com.wfsproject.wetubestream.downloads.CANCEL_ALL"
         const val EXTRA_ID = "download_id"
 
+        @Volatile
+        private var lastRunning = false
+
         fun sync(context: Context, hasActive: Boolean) {
+            if (!hasActive && !lastRunning) return
+            lastRunning = hasActive
             val intent = Intent(context, DownloadService::class.java).setAction(ACTION_SYNC)
             runCatching {
                 if (hasActive) {

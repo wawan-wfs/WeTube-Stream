@@ -12,6 +12,7 @@ object WeTubeRepository {
     val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
+        encodeDefaults = true
     }
 
     private inline fun <reified T> unwrap(raw: String?): Result<T> = runCatching {

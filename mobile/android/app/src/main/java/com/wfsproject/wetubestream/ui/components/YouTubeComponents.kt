@@ -500,7 +500,8 @@ fun YouTubeVideoCard(
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     isDownloaded: Boolean = false,
     progressFraction: Float? = null,
-    roundedCorners: Boolean = false
+    roundedCorners: Boolean = false,
+    hideViewCounts: Boolean = false
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -609,7 +610,7 @@ fun YouTubeVideoCard(
                 Spacer(Modifier.height(3.dp))
                 val meta = listOfNotNull(
                     video.channelName.takeIf { it.isNotBlank() },
-                    video.viewsText?.takeIf { it.isNotBlank() },
+                    if (!hideViewCounts) video.viewsText?.takeIf { it.isNotBlank() } else null,
                     video.publishedText?.takeIf { it.isNotBlank() }
                 ).joinToString(" • ")
                 Text(
@@ -674,7 +675,8 @@ fun YouTubeHorizontalVideoCard(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     isDownloaded: Boolean = false,
-    progressFraction: Float? = null
+    progressFraction: Float? = null,
+    hideViewCounts: Boolean = false
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -767,7 +769,7 @@ fun YouTubeHorizontalVideoCard(
             )
             Spacer(Modifier.height(3.dp))
             val subStats = listOfNotNull(
-                video.viewsText?.takeIf { it.isNotBlank() },
+                if (!hideViewCounts) video.viewsText?.takeIf { it.isNotBlank() } else null,
                 video.publishedText?.takeIf { it.isNotBlank() }
             ).joinToString(" • ")
             if (subStats.isNotBlank()) {

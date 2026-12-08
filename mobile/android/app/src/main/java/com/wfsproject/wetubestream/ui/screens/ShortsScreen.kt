@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import android.view.View
 import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -99,6 +100,7 @@ import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.formatCompactCount
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -131,6 +133,8 @@ fun ShortsScreen(
     var commentsCont by remember { mutableStateOf<String?>(null) }
     var commentsLoading by remember { mutableStateOf(false) }
     var commentsVideoTitle by remember { mutableStateOf("") }
+    var handingOffToWatch by remember { mutableStateOf(false) }
+    var loadingMoreShorts by remember { mutableStateOf(false) }
 
     fun loadInitial() {
         scope.launch {
@@ -155,16 +159,20 @@ fun ShortsScreen(
     }
 
     DisposableEffect(Unit) {
+        controller.suppressAutoplayForShorts = true
         onDispose {
+            controller.suppressAutoplayForShorts = false
             controller.setLooping(false)
-            controller.pause()
+            if (!handingOffToWatch) {
+                controller.pause()
+            }
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         when {
             loading -> CircularProgressIndicator(
-                color = YouTubeColors.Red,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center)
             )
             error != null || shorts.isEmpty() -> Column(
@@ -199,13 +207,19 @@ fun ShortsScreen(
                     if (current != null && controller.activeBundle?.video?.id != current.id) {
                         controller.playVideo(current.id)
                     }
-                    if (pagerState.currentPage >= shorts.size - 3 && continuation != null) {
+                    if (pagerState.currentPage >= shorts.size - 3 && continuation != null && !loadingMoreShorts) {
                         val tok = continuation ?: return@LaunchedEffect
-                        continuation = null
-                        WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
-                            val seen = shorts.map { it.id }.toHashSet()
-                            shorts = shorts + more.videos.filter { it.id !in seen }
-                            continuation = more.continuation
+                        loadingMoreShorts = true
+                        try {
+                            WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
+                                val seen = shorts.map { it.id }.toHashSet()
+                                shorts = shorts + more.videos.filter { it.id !in seen }
+                                continuation = more.continuation
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } finally {
+                            loadingMoreShorts = false
                         }
                     }
                 }
@@ -296,16 +310,19 @@ fun ShortsScreen(
                                 factory = { ctx ->
                                     PlayerView(ctx).apply {
                                         useController = false
+                                        subtitleView?.visibility = View.GONE
                                         setShutterBackgroundColor(AndroidColor.TRANSPARENT)
                                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                         player = controller.exoPlayer
                                     }
                                 },
                                 update = { pv ->
+                                    pv.subtitleView?.visibility = View.GONE
                                     if (pv.player !== controller.exoPlayer) {
                                         pv.player = controller.exoPlayer
                                     }
                                 },
+                                onRelease = { pv -> pv.player = null },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -431,7 +448,7 @@ fun ShortsScreen(
                         val curRating = ratingByVideo[shortItem.id] ?: activeBundle?.userRating ?: 0
                         val likesLabel = activeBundle?.likesCount?.let { formatCompactCount(it) }
                             ?: activeBundle?.likesText?.takeIf { it.isNotBlank() }
-                            ?: "Like"
+                            ?: tr("watch.like")
 
                         Column(
                             modifier = Modifier
@@ -459,7 +476,7 @@ fun ShortsScreen(
                             )
                             ShortActionButton(
                                 icon = Icons.Default.ThumbDown,
-                                label = "Dislike",
+                                label = tr("watch.dislike"),
                                 tint = if (curRating == -1) MaterialTheme.colorScheme.primary else Color.White,
                                 onClick = {
                                     val next = if (curRating == -1) 0 else -1
@@ -514,6 +531,7 @@ fun ShortsScreen(
                                 label = tr("nav.watch"),
                                 onClick = {
                                     val resolved = activeBundle?.video ?: shortItem
+                                    handingOffToWatch = true
                                     controller.setLooping(false)
                                     onOpenFullPlayer(resolved)
                                 }

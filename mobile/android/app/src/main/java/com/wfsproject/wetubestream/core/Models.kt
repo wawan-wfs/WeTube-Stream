@@ -112,8 +112,8 @@ data class AppSettings(
     @SerialName("hide_chapters") val hideChapters: Boolean = false,
     @SerialName("hide_watched_in_feed") val hideWatchedInFeed: Boolean = false,
     @SerialName("default_speed") val defaultSpeed: Double = 1.0,
-    @SerialName("remember_speed_per_channel") val rememberSpeedPerChannel: Boolean = false,
-    @SerialName("seek_step") val seekStep: Double = 10.0,
+    @SerialName("remember_speed_per_channel") val rememberSpeedPerChannel: Boolean = true,
+    @SerialName("seek_step") val seekStep: Double = 5.0,
     @SerialName("captions_enabled") val captionsEnabled: Boolean = false,
     @SerialName("captions_lang") val captionsLang: String = "en",
     @SerialName("caption_size") val captionSize: Int = 100,
@@ -287,7 +287,8 @@ data class WatchInsightsDto(
 data class LocalPlaylistSummary(
     val id: Long = 0,
     val name: String = "",
-    val count: Int = 0
+    val count: Int = 0,
+    @SerialName("protected") val isProtected: Boolean = false
 )
 
 @Serializable
