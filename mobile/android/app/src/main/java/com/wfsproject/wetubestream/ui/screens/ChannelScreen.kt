@@ -1,9 +1,11 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +51,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -177,20 +182,31 @@ fun ChannelScreen(
     fun loadMore() {
         val tok = continuation ?: return
         if (loadingMore) return
+        val reqChannel = channelId
         scope.launch {
             loadingMore = true
             WeTubeRepository.getHomeFeed(0, tok).onSuccess { next ->
-                val existing = videos.map { it.id }.toHashSet()
-                videos = videos + next.videos.filter { it.id !in existing }
-                val existingPl = playlists.map { it.id }.toHashSet()
-                playlists = playlists + next.playlists.filter { it.id !in existingPl }
-                continuation = next.continuation
+                if (reqChannel == channelId) {
+                    val existing = videos.map { it.id }.toHashSet()
+                    videos = videos + next.videos.filter { it.id !in existing }
+                    val existingPl = playlists.map { it.id }.toHashSet()
+                    playlists = playlists + next.playlists.filter { it.id !in existingPl }
+                    continuation = next.continuation
+                }
             }
             loadingMore = false
         }
     }
 
     LaunchedEffect(channelId) { load() }
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        if (inSearchResults) {
+            searchQuery = ""
+            val curTab = payload?.tabs?.getOrNull(selectedTabIdx)
+            loadTab(selectedTabIdx, curTab?.params)
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -268,10 +284,30 @@ fun ChannelScreen(
                     val visibleVideos = remember(videos, hideShorts) {
                         if (hideShorts) videos.filterNot { it.isShort } else videos
                     }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                        contentPadding = PaddingValues(bottom = 104.dp)
-                    ) {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(listState, continuation, loadingMore) {
+                        snapshotFlow {
+                            val total = listState.layoutInfo.totalItemsCount
+                            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                            total > 0 && last >= total - 4
+                        }.distinctUntilChanged().collect { nearEnd ->
+                            if (nearEnd && continuation != null && !loadingMore) {
+                                loadMore()
+                            }
+                        }
+                    }
+                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        val cols = when {
+                            maxWidth >= 840.dp -> 3
+                            maxWidth >= 600.dp -> 2
+                            else -> 1
+                        }
+                        val chunks = remember(visibleVideos, cols) { visibleVideos.withIndex().toList().chunked(cols) }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                            contentPadding = PaddingValues(bottom = 104.dp)
+                        ) {
                         item {
                             if (!cp.banner.isNullOrBlank()) {
                                 AsyncImage(
@@ -454,22 +490,52 @@ fun ChannelScreen(
                                     }
                                 }
                             }
-                            itemsIndexed(visibleVideos, key = { idx, v -> "ch_${v.id}_$idx" }) { _, v ->
-                                YouTubeVideoCard(
-                                    video = v,
-                                    tr = tr,
-                                    isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                                    hideViewCounts = hideViewCounts,
-                                    onClick = { onPlayVideo(v) },
-                                    onDownloadClick = { onDownloadVideo(v) },
-                                    onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                                    onShareClick = { onShareVideo(v) },
-                                    onPlayNext = onPlayNext,
-                                    onAddToQueue = onAddToQueue,
-                                    onBlockChannel = onBlockChannel,
-                                    onCastToDesktop = onCastToDesktop,
-                                    onQueueOnDesktop = onQueueOnDesktop
-                                )
+                            if (cols == 1) {
+                                itemsIndexed(visibleVideos, key = { idx, v -> "ch_${v.id}_$idx" }) { _, v ->
+                                    YouTubeVideoCard(
+                                        video = v,
+                                        tr = tr,
+                                        isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                        hideViewCounts = hideViewCounts,
+                                        onClick = { onPlayVideo(v) },
+                                        onDownloadClick = { onDownloadVideo(v) },
+                                        onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                        onShareClick = { onShareVideo(v) },
+                                        onPlayNext = onPlayNext,
+                                        onAddToQueue = onAddToQueue,
+                                        onBlockChannel = onBlockChannel,
+                                        onCastToDesktop = onCastToDesktop,
+                                        onQueueOnDesktop = onQueueOnDesktop
+                                    )
+                                }
+                            } else {
+                                items(chunks, key = { row -> "chr_${row.first().index}_${row.first().value.id}" }) { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        row.forEach { (_, v) ->
+                                            YouTubeVideoCard(
+                                                video = v,
+                                                tr = tr,
+                                                roundedCorners = true,
+                                                isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                                                hideViewCounts = hideViewCounts,
+                                                onClick = { onPlayVideo(v) },
+                                                onDownloadClick = { onDownloadVideo(v) },
+                                                onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                                                onShareClick = { onShareVideo(v) },
+                                                onPlayNext = onPlayNext,
+                                                onAddToQueue = onAddToQueue,
+                                                onBlockChannel = onBlockChannel,
+                                                onCastToDesktop = onCastToDesktop,
+                                                onQueueOnDesktop = onQueueOnDesktop,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
                             }
                         }
                         if (continuation != null) {
@@ -488,6 +554,7 @@ fun ChannelScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

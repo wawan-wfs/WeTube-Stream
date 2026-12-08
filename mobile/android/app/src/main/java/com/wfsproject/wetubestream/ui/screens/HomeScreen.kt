@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -55,6 +56,7 @@ import com.wfsproject.wetubestream.ui.components.YouTubeShortsShelf
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoSkeletonCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -177,12 +179,46 @@ fun HomeScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
+        LaunchedEffect(listState, gridState, selectedTab, continuation, loadingMore) {
+            snapshotFlow {
+                val listTotal = listState.layoutInfo.totalItemsCount
+                val listLast = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                val gridTotal = gridState.layoutInfo.totalItemsCount
+                val gridLast = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                (listTotal > 0 && listLast >= listTotal - 3) || (gridTotal > 0 && gridLast >= gridTotal - 4)
+            }.distinctUntilChanged().collect { nearEnd ->
+                if (nearEnd && continuation != null && !loadingMore) {
+                    loadMore()
+                }
+            }
+        }
+
         when {
-            loading && videos.isEmpty() -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
-            ) {
-                items(3) { YouTubeVideoSkeletonCard() }
+            loading && videos.isEmpty() -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val skelCols = when {
+                    maxWidth >= 1200.dp -> 4
+                    maxWidth >= 840.dp -> 3
+                    maxWidth >= 600.dp -> 2
+                    else -> 1
+                }
+                if (skelCols == 1) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+                    ) {
+                        items(3) { YouTubeVideoSkeletonCard() }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(skelCols),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(skelCols * 2) { YouTubeVideoSkeletonCard() }
+                    }
+                }
             }
             error != null && videos.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -200,6 +236,7 @@ fun HomeScreen(
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val cols = when {
+                        maxWidth >= 1200.dp -> 4
                         maxWidth >= 840.dp -> 3
                         maxWidth >= 600.dp -> 2
                         else -> 1
@@ -208,7 +245,17 @@ fun HomeScreen(
                     val shortVideos = remember(videos, hideShorts) {
                         if (hideShorts) emptyList() else videos.filter { it.isShort }
                     }
-                    if (cols == 1) {
+                    if (regularVideos.isEmpty() && shortVideos.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(10.dp))
+                                Button(onClick = { load(selectedTab, forceRefresh = true) }) {
+                                    Text(tr("common.retry"))
+                                }
+                            }
+                        }
+                    } else if (cols == 1) {
                         val topVideos = if (shortVideos.isNotEmpty()) regularVideos.take(1) else regularVideos
                         val restVideos = if (shortVideos.isNotEmpty()) regularVideos.drop(1) else emptyList()
                         LazyColumn(

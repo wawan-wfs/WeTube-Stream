@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -208,28 +213,58 @@ fun DownloadsScreen(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(filtered, key = { it.id }) { item ->
-                    DownloadRowCard(
-                        item = item,
-                        tr = tr,
-                        onPlay = {
-                            if (item.status == DownloadStatus.COMPLETED) {
-                                onPlayOffline(item)
-                            }
-                        },
-                        onPause = { downloadManager.pauseDownload(item.id) },
-                        onResume = { downloadManager.resumeDownload(item.id) },
-                        onCancel = { downloadManager.cancelDownload(item.id) },
-                        onRetry = { downloadManager.retryDownload(item.id) },
-                        onDelete = { pendingDelete = item }
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useTwoCols = maxWidth >= 840.dp
+                if (useTwoCols) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp, start = 12.dp, end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        gridItems(filtered, key = { it.id }) { item ->
+                            DownloadRowCard(
+                                item = item,
+                                tr = tr,
+                                onPlay = {
+                                    if (item.status == DownloadStatus.COMPLETED) {
+                                        onPlayOffline(item)
+                                    }
+                                },
+                                onPause = { downloadManager.pauseDownload(item.id) },
+                                onResume = { downloadManager.resumeDownload(item.id) },
+                                onCancel = { downloadManager.cancelDownload(item.id) },
+                                onRetry = { downloadManager.retryDownload(item.id) },
+                                onDelete = { pendingDelete = item }
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { item ->
+                            DownloadRowCard(
+                                item = item,
+                                tr = tr,
+                                onPlay = {
+                                    if (item.status == DownloadStatus.COMPLETED) {
+                                        onPlayOffline(item)
+                                    }
+                                },
+                                onPause = { downloadManager.pauseDownload(item.id) },
+                                onResume = { downloadManager.resumeDownload(item.id) },
+                                onCancel = { downloadManager.cancelDownload(item.id) },
+                                onRetry = { downloadManager.retryDownload(item.id) },
+                                onDelete = { pendingDelete = item }
+                            )
+                        }
+                        item { Spacer(Modifier.height(104.dp)) }
+                    }
                 }
-                item { Spacer(Modifier.height(104.dp)) }
             }
         }
     }
@@ -402,32 +437,32 @@ private fun DownloadRowCard(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             when (item.status) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
-                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Pause, contentDescription = tr("mobile.pause"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Pause, contentDescription = tr("mobile.pause"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.PAUSED -> {
-                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = tr("mobile.resume"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = tr("mobile.resume"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-                    IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = tr("common.retry"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onRetry, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = tr("common.retry"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.COMPLETED -> {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(20.dp))
                     }
                 }
             }

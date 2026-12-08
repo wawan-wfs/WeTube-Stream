@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,14 +134,19 @@ fun LibraryScreen(
     var renameDraft by remember { mutableStateOf("") }
     var showDeletePlaylistConfirm by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var initialLoading by remember { mutableStateOf(true) }
 
     fun refreshAll() {
         scope.launch {
-            WeTubeRepository.getHistory("", 80).onSuccess { history = it }
-            WeTubeRepository.getWatchInsights().onSuccess { insights = it }
-            WeTubeRepository.getPlaylists().onSuccess { playlists = it }
-            WeTubeRepository.getSavedPlaylists().onSuccess { savedPlaylists = it }
-            WeTubeRepository.getNotes("").onSuccess { notes = it }
+            try {
+                WeTubeRepository.getHistory("", 80).onSuccess { history = it }
+                WeTubeRepository.getWatchInsights().onSuccess { insights = it }
+                WeTubeRepository.getPlaylists().onSuccess { playlists = it }
+                WeTubeRepository.getSavedPlaylists().onSuccess { savedPlaylists = it }
+                WeTubeRepository.getNotes("").onSuccess { notes = it }
+            } finally {
+                initialLoading = false
+            }
         }
     }
 
@@ -208,69 +215,92 @@ fun LibraryScreen(
                 }
             }
             HorizontalDivider()
-            LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
-                itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
+            @Composable
+            fun LocalPlaylistItemBlock(idx: Int, v: VideoItem, rounded: Boolean, modifier: Modifier = Modifier) {
+                Column(modifier = modifier) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    WeTubeRepository.moveInPlaylist(selPlaylist.id, v.id, -1L)
+                                    WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
+                                }
+                            },
+                            enabled = idx > 0,
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        WeTubeRepository.moveInPlaylist(selPlaylist.id, v.id, -1L)
-                                        WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
-                                    }
-                                },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(28.dp)
+                            Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    WeTubeRepository.moveInPlaylist(selPlaylist.id, v.id, 1L)
+                                    WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
+                                }
+                            },
+                            enabled = idx in 0 until playlistVideos.lastIndex,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    WeTubeRepository.removeFromPlaylist(selPlaylist.id, v.id)
+                                    WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
+                                    WeTubeRepository.getPlaylists().onSuccess { playlists = it }
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    YouTubeVideoCard(
+                        video = v,
+                        tr = tr,
+                        roundedCorners = rounded,
+                        isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
+                        hideViewCounts = hideViewCounts,
+                        onClick = { onPlayQueue(playlistVideos, idx.coerceAtLeast(0), false) },
+                        onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                            { onOpenChannel(cid) }
+                        },
+                        onDownloadClick = { onDownloadVideo(v) },
+                        onSavePlaylistClick = { onSavePlaylistVideo(v) },
+                        onShareClick = { onShareVideo(v) },
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onBlockChannel = onBlockChannel,
+                        onCastToDesktop = onCastToDesktop,
+                        onQueueOnDesktop = onQueueOnDesktop
+                    )
+                }
+            }
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val cols = if (maxWidth >= 600.dp) 2 else 1
+                val chunks = remember(playlistVideos, cols) { playlistVideos.withIndex().toList().chunked(cols) }
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
+                    if (cols == 1) {
+                        itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
+                            LocalPlaylistItemBlock(idx = idx, v = v, rounded = false)
+                        }
+                    } else {
+                        items(chunks, key = { row -> "lpr_${row.first().index}_${row.first().value.id}" }) { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        WeTubeRepository.moveInPlaylist(selPlaylist.id, v.id, 1L)
-                                        WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
-                                    }
-                                },
-                                enabled = idx in 0 until playlistVideos.lastIndex,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        WeTubeRepository.removeFromPlaylist(selPlaylist.id, v.id)
-                                        WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
-                                        WeTubeRepository.getPlaylists().onSuccess { playlists = it }
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp))
+                                row.forEach { (idx, v) ->
+                                    LocalPlaylistItemBlock(idx = idx, v = v, rounded = true, modifier = Modifier.weight(1f))
+                                }
+                                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
-                        YouTubeVideoCard(
-                            video = v,
-                            tr = tr,
-                            isDownloaded = downloadManager.findCompletedForVideo(v.id) != null,
-                            hideViewCounts = hideViewCounts,
-                            onClick = { onPlayQueue(playlistVideos, idx.coerceAtLeast(0), false) },
-                            onChannelClick = v.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                { onOpenChannel(cid) }
-                            },
-                            onDownloadClick = { onDownloadVideo(v) },
-                            onSavePlaylistClick = { onSavePlaylistVideo(v) },
-                            onShareClick = { onShareVideo(v) },
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onBlockChannel = onBlockChannel,
-                            onCastToDesktop = onCastToDesktop,
-                            onQueueOnDesktop = onQueueOnDesktop
-                        )
                     }
                 }
             }
@@ -400,17 +430,21 @@ fun LibraryScreen(
                         it.video.channelName.contains(q, ignoreCase = true)
                 }
             }
-            LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
-                itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val cols = if (maxWidth >= 600.dp) 2 else 1
+                val chunks = remember(filteredHistory, cols) { filteredHistory.withIndex().toList().chunked(cols) }
+                @Composable
+                fun HistoryRowItem(entry: HistoryEntry, rounded: Boolean, modifier: Modifier = Modifier) {
                     val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat() else null
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = modifier,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             YouTubeVideoCard(
                                 video = entry.video,
                                 tr = tr,
+                                roundedCorners = rounded,
                                 isDownloaded = downloadManager.findCompletedForVideo(entry.video.id) != null,
                                 progressFraction = frac,
                                 hideViewCounts = hideViewCounts,
@@ -447,6 +481,25 @@ fun LibraryScreen(
                         }
                     }
                 }
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
+                    if (cols == 1) {
+                        itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
+                            HistoryRowItem(entry = entry, rounded = false, modifier = Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        items(chunks, key = { row -> "fhr_${row.first().index}_${row.first().value.video.id}" }) { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                row.forEach { (_, entry) ->
+                                    HistoryRowItem(entry = entry, rounded = true, modifier = Modifier.weight(1f))
+                                }
+                                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
             }
         }
         return
@@ -454,6 +507,13 @@ fun LibraryScreen(
 
     val downloadedCount = downloadManager.items.count { it.status == DownloadStatus.COMPLETED }
     val storageLabel = DownloadManager.formatBytes(downloadManager.totalStorageBytes())
+
+    if (initialLoading && history.isEmpty() && playlists.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

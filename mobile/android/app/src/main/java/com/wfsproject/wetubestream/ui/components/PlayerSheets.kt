@@ -438,6 +438,32 @@ fun TranscriptSheet(
     onSeek: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        TranscriptContent(
+            captions = captions,
+            currentPosSecs = currentPosSecs,
+            tr = tr,
+            onSeek = onSeek,
+            fillHeight = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+        )
+    }
+}
+
+@Composable
+fun TranscriptContent(
+    captions: List<CaptionDto>,
+    currentPosSecs: Double,
+    tr: (String) -> String,
+    onSeek: (Double) -> Unit,
+    fillHeight: Boolean = false,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var selectedTrackIdx by remember(captions) {
@@ -491,15 +517,7 @@ fun TranscriptSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-        ) {
+    Column(modifier = modifier) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Subtitles, contentDescription = null)
                 Spacer(Modifier.width(10.dp))
@@ -618,7 +636,7 @@ fun TranscriptSheet(
                 }
                 else -> LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().height(360.dp),
+                    modifier = if (fillHeight) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     itemsIndexed(filtered) { idx, cue ->
@@ -651,7 +669,6 @@ fun TranscriptSheet(
                     }
                 }
             }
-        }
     }
 }
 

@@ -87,6 +87,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,12 +191,12 @@ fun WeTubeApp(
     }
 
     // 5 real YouTube bottom tabs: 0=Home, 1=Shorts, 2=Subscriptions, 3=Downloads, 4=You
-    var navIndex by remember { mutableIntStateOf(0) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    var musicGalleryOpen by remember { mutableStateOf(false) }
-    var activeChannelId by remember { mutableStateOf<String?>(null) }
-    var activePlaylistId by remember { mutableStateOf<String?>(null) }
+    var navIndex by rememberSaveable { mutableIntStateOf(0) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var musicGalleryOpen by rememberSaveable { mutableStateOf(false) }
+    var activeChannelId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activePlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var showCastConnectSheet by remember { mutableStateOf(false) }
     var showRemoteControlSheet by remember { mutableStateOf(false) }
@@ -296,9 +297,13 @@ fun WeTubeApp(
     }
 
     // Hoisted tab caches so switching tabs is instant with zero re-fetch
-    var homeSelectedTab by remember { mutableIntStateOf(0) }
+    var homeSelectedTab by rememberSaveable { mutableIntStateOf(0) }
     val homeVideosByTab = remember { mutableStateMapOf<Int, List<VideoItem>>() }
     val homeContByTab = remember { mutableStateMapOf<Int, String?>() }
+
+    var shortsPageIdx by rememberSaveable { mutableIntStateOf(0) }
+    var shortsItemsCache by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var shortsContCache by remember { mutableStateOf<String?>(null) }
 
     var subsList by remember { mutableStateOf<List<SubscriptionItem>>(emptyList()) }
     var subsFeed by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -797,6 +802,14 @@ fun WeTubeApp(
                         controller = playerController,
                         settings = settings,
                         tr = tr,
+                        cachedShorts = shortsItemsCache.takeIf { it.isNotEmpty() },
+                        cachedCont = shortsContCache,
+                        initialPage = shortsPageIdx,
+                        onUpdateShortsCache = { items, cont ->
+                            shortsItemsCache = items
+                            shortsContCache = cont
+                        },
+                        onPageChanged = { shortsPageIdx = it },
                         onOpenFullPlayer = { openVideo(it) },
                         onDownloadVideo = { downloadTargetVideo = it },
                         onShareVideo = { shareVideoLink(context, it.id, it.title) },
@@ -1487,40 +1500,48 @@ private fun PersistentMiniPlayerOverlay(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Surface(
-                            color = Color(0x99000000),
-                            shape = CircleShape,
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(if (isTablet) 8.dp else 6.dp)
-                                .size(if (isTablet) 36.dp else 30.dp)
-                                .clickable { playerController.togglePlayPause() }
+                                .size(if (isTablet) 44.dp else 40.dp)
+                                .clickable { playerController.togglePlayPause() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
-                                )
+                            Surface(
+                                color = Color(0x99000000),
+                                shape = CircleShape,
+                                modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
+                                    )
+                                }
                             }
                         }
-                        Surface(
-                            color = Color(0x99000000),
-                            shape = CircleShape,
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(if (isTablet) 8.dp else 6.dp)
-                                .size(if (isTablet) 36.dp else 30.dp)
-                                .clickable { playerController.stopAndClear() }
+                                .size(if (isTablet) 44.dp else 40.dp)
+                                .clickable { playerController.stopAndClear() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = tr("common.cancel"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
-                                )
+                            Surface(
+                                color = Color(0x99000000),
+                                shape = CircleShape,
+                                modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = tr("common.cancel"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
+                                    )
+                                }
                             }
                         }
                         if (tuckedSide != 0) {

@@ -120,6 +120,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -183,6 +184,7 @@ import com.wfsproject.wetubestream.ui.components.LiveChatSheet
 import com.wfsproject.wetubestream.ui.components.QueueBottomSheet
 import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
 import com.wfsproject.wetubestream.ui.components.StatsForNerdsOverlay
+import com.wfsproject.wetubestream.ui.components.TranscriptContent
 import com.wfsproject.wetubestream.ui.components.TranscriptSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -249,6 +251,9 @@ fun WatchScreen(
     val cfg = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val bundle = controller.activeBundle
+    val foldState = rememberFoldState()
+    val isTabletWatch = !isFullscreen && !isInPip && (cfg.screenWidthDp >= 840 || foldState.posture == DevicePosture.Book)
+    var tabletRightPane by remember(bundle?.video?.id) { mutableStateOf("related") }
     var subscribed by remember(bundle?.channelId) { mutableStateOf(bundle?.isSubscribed ?: false) }
     var notes by remember(bundle?.video?.id) { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
 
@@ -258,6 +263,9 @@ fun WatchScreen(
     var unlockHintVisible by remember { mutableStateOf(false) }
     var seekFlashText by remember { mutableStateOf<String?>(null) }
     var seekFlashDirection by remember { mutableIntStateOf(0) }
+    var dblTapSide by remember { mutableIntStateOf(0) }
+    var dblTapAccumSecs by remember { mutableLongStateOf(0L) }
+    var dblTapLastMs by remember { mutableLongStateOf(0L) }
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var zoomNotice by remember { mutableStateOf<String?>(null) }
 
@@ -350,6 +358,9 @@ fun WatchScreen(
     BackHandler(enabled = screenLocked) {
         unlockHintVisible = true
     }
+    BackHandler(enabled = isTabletWatch && tabletRightPane != "related") {
+        tabletRightPane = "related"
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -383,9 +394,295 @@ fun WatchScreen(
     }
 
     fun openComments() {
-        showCommentsSheet = true
+        if (isTabletWatch) {
+            tabletRightPane = if (tabletRightPane == "comments") "related" else "comments"
+        } else {
+            showCommentsSheet = true
+        }
         if (!commentsLoadedOnce && !bundle?.commentsToken.isNullOrBlank()) {
             loadCommentsToken(bundle!!.commentsToken!!)
+        }
+    }
+
+    @Composable
+    fun DescriptionPaneList(
+        onDismissAfterSeek: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val b = bundle ?: return
+        LazyColumn(
+            modifier = modifier,
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Text(b.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    listOfNotNull(
+                        b.channelName.takeIf { it.isNotBlank() },
+                        if (!settings.hideViewCounts) b.viewsText.takeIf { it.isNotBlank() } else null,
+                        b.dateText.takeIf { it.isNotBlank() }
+                    ).joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
+            }
+            if (!settings.hideChapters && b.chapters.isNotEmpty()) {
+                item {
+                    Text(tr("watch.chapters"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        b.chapters.forEach { ch ->
+                            OutlinedButton(onClick = {
+                                onDismissAfterSeek()
+                                controller.seekToMs((ch.startSecs * 1000.0).toLong())
+                            }) {
+                                Text("${fmtSecs(ch.startSecs.toLong())} ${ch.title}")
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
+                }
+            }
+            if (!settings.hideDescription) {
+                item {
+                    TimestampLinkText(
+                        text = b.description.ifBlank { "-" },
+                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onBackground),
+                        linkColor = MaterialTheme.colorScheme.primary,
+                        onSeekSecs = { secs ->
+                            onDismissAfterSeek()
+                            controller.seekToMs((secs * 1000.0).toLong())
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun CommentsPaneBody(
+        showTitle: Boolean,
+        onDismissAfterSeek: () -> Unit,
+        listModifier: Modifier,
+        onCloseInline: (() -> Unit)? = null
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showTitle) {
+                Text(tr("shorts.comments"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                bundle?.commentCountText?.takeIf { it.isNotBlank() }?.let { cnt ->
+                    Spacer(Modifier.width(8.dp))
+                    Text(cnt, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            val topTok = commentsSortTopToken ?: bundle?.commentsSortTop
+            val newTok = commentsSortNewToken ?: bundle?.commentsSortNew
+            if (!topTok.isNullOrBlank()) {
+                FilterChip(
+                    selected = !commentsSortIsNewest,
+                    onClick = {
+                        if (commentsSortIsNewest) {
+                            commentsSortIsNewest = false
+                            loadCommentsToken(topTok)
+                        }
+                    },
+                    label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            if (!newTok.isNullOrBlank()) {
+                FilterChip(
+                    selected = commentsSortIsNewest,
+                    onClick = {
+                        if (!commentsSortIsNewest) {
+                            commentsSortIsNewest = true
+                            loadCommentsToken(newTok)
+                        }
+                    },
+                    label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                )
+            }
+            if (onCloseInline != null) {
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = onCloseInline, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        HorizontalDivider()
+        if (commentsLoading && comments.isEmpty()) {
+            Box(listModifier, contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            LazyColumn(
+                modifier = listModifier,
+                contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(comments) { c ->
+                    Column {
+                        Row(verticalAlignment = Alignment.Top) {
+                            ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 30.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (c.isPinned) {
+                                        Icon(
+                                            Icons.Default.PushPin,
+                                            contentDescription = tr("mobile.pinned"),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        "${c.author} • ${c.published}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    if (c.hearted) {
+                                        Icon(
+                                            Icons.Default.Favorite,
+                                            contentDescription = tr("mobile.hearted"),
+                                            tint = Color(0xFFFF3366),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                TimestampLinkText(
+                                    text = c.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    onSeekSecs = { secs ->
+                                        onDismissAfterSeek()
+                                        controller.seekToMs((secs * 1000.0).toLong())
+                                    }
+                                )
+                                if (c.likes.isNotBlank() || c.replyCount.isNotBlank() || !c.repliesToken.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (c.likes.isNotBlank()) {
+                                            Text(
+                                                "👍 ${c.likes}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        val repTok = c.repliesToken
+                                        if (!repTok.isNullOrBlank()) {
+                                            val repLabel = if (c.replyCount.isNotBlank()) {
+                                                "${c.replyCount} ${tr("mobile.replies")}"
+                                            } else {
+                                                tr("mobile.replies")
+                                            }
+                                            Text(
+                                                text = if (loadingRepliesId == c.id) "..." else repLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.clickable {
+                                                    if (repliesByComment.containsKey(c.id)) {
+                                                        repliesByComment = repliesByComment - c.id
+                                                    } else if (loadingRepliesId == null) {
+                                                        loadingRepliesId = c.id
+                                                        scope.launch {
+                                                            WeTubeRepository.getComments(repTok).onSuccess { rp ->
+                                                                repliesByComment = repliesByComment + (c.id to rp.comments)
+                                                            }
+                                                            loadingRepliesId = null
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        } else if (c.replyCount.isNotBlank()) {
+                                            Text(
+                                                c.replyCount,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        repliesByComment[c.id]?.let { reps ->
+                            Column(
+                                modifier = Modifier.padding(start = 40.dp, top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                reps.forEach { r ->
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        ChannelAvatar(name = r.author, avatarUrl = r.authorAvatar, size = 22.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "${r.author} • ${r.published}",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = if (r.isCreator) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            TimestampLinkText(
+                                                text = r.text,
+                                                style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onBackground),
+                                                linkColor = MaterialTheme.colorScheme.primary,
+                                                onSeekSecs = { secs ->
+                                                    onDismissAfterSeek()
+                                                    controller.seekToMs((secs * 1000.0).toLong())
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val nextTok = commentsCont
+                if (!nextTok.isNullOrBlank()) {
+                    item {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            OutlinedButton(onClick = {
+                                if (!commentsLoading) {
+                                    commentsLoading = true
+                                    scope.launch {
+                                        WeTubeRepository.getComments(nextTok).onSuccess { p ->
+                                            val existing = comments.map { it.id }.toHashSet()
+                                            comments = comments + p.comments.filter { it.id !in existing }
+                                            commentsCont = p.continuation
+                                        }
+                                        commentsLoading = false
+                                    }
+                                }
+                            }) {
+                                Text(tr("common.load_more"))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -464,8 +761,6 @@ fun WatchScreen(
     val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     val bufferedFraction = (controller.bufferedPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     val swipeThresholdPx = with(density) { 80.dp.toPx() }
-    val foldState = rememberFoldState()
-    val isTabletWatch = !isFullscreen && !isInPip && (cfg.screenWidthDp >= 840 || foldState.posture == DevicePosture.Book)
 
     val playerBox: @Composable (Modifier) -> Unit = { frameWrapper ->
         Box(
@@ -666,15 +961,19 @@ fun WatchScreen(
                                     val width = size.width.toFloat().coerceAtLeast(1f)
                                     val stepSecs = settings.seekStep.toLong().coerceIn(3L, 60L)
                                     val stepMs = stepSecs * 1000L
-                                    if (offset.x < width * 0.45f) {
-                                        controller.seekByMs(-stepMs)
-                                        seekFlashDirection = -1
-                                        seekFlashText = "-${stepSecs}s"
+                                    val side = if (offset.x < width * 0.45f) -1 else 1
+                                    val nowMs = System.currentTimeMillis()
+                                    val nextAccum = if (dblTapSide == side && nowMs - dblTapLastMs < 900L) {
+                                        dblTapAccumSecs + stepSecs
                                     } else {
-                                        controller.seekByMs(stepMs)
-                                        seekFlashDirection = 1
-                                        seekFlashText = "+${stepSecs}s"
+                                        stepSecs
                                     }
+                                    dblTapSide = side
+                                    dblTapAccumSecs = nextAccum
+                                    dblTapLastMs = nowMs
+                                    controller.seekByMs(side * stepMs)
+                                    seekFlashDirection = side
+                                    seekFlashText = if (side < 0) "-${nextAccum}s" else "+${nextAccum}s"
                                 },
                                 onLongPress = {
                                     if (!screenLocked && !controller.loading && controller.error == null) {
@@ -1099,13 +1398,13 @@ fun WatchScreen(
                                     }
                                 }
                                 if (!isFullscreen) {
-                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(44.dp)) {
+                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(19.dp))
                                     }
                                 }
                                 IconButton(
                                     onClick = { onSetFullscreen(!isFullscreen) },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -1159,15 +1458,20 @@ fun WatchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { controller.unskipLastSegment() }
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = tr("common.cancel"),
-                                tint = Color(0xAAFFFFFF),
+                            Spacer(Modifier.width(2.dp))
+                            Box(
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable { controller.dismissSkipNotice() }
-                            )
+                                    .size(36.dp)
+                                    .clickable { controller.dismissSkipNotice() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = tr("common.cancel"),
+                                    tint = Color(0xAAFFFFFF),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1343,34 +1647,38 @@ fun WatchScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                LazyColumn(
-                    modifier = Modifier.weight(0.64f).fillMaxHeight(),
-                    contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 36.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(0.64f)
+                        .fillMaxHeight()
+                        .padding(start = 16.dp, top = 12.dp, end = 12.dp)
                 ) {
-                    item {
-                        playerBox(
-                            Modifier
+                    playerBox(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black)
+                            .aspectRatio(16f / 9f)
+                    )
+                    if (controller.ambientMode) {
+                        Box(
+                            modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black)
-                                .aspectRatio(16f / 9f)
-                        )
-                        if (controller.ambientMode) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(14.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                                Color.Transparent
-                                            )
+                                .height(14.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            Color.Transparent
                                         )
                                     )
-                            )
-                        }
+                                )
+                        )
                     }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 36.dp)
+                    ) {
                     if (bundle == null) {
                         item {
                             Box(
@@ -1387,7 +1695,9 @@ fun WatchScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { showDescriptionSheet = true }
+                                    .clickable {
+                                        tabletRightPane = if (tabletRightPane == "description") "related" else "description"
+                                    }
                                     .padding(vertical = 10.dp)
                             ) {
                                 Text(
@@ -1520,7 +1830,15 @@ fun WatchScreen(
                                     item { ActionPill(Icons.AutoMirrored.Filled.QueueMusic, "${tr("mobile.queue")} (${controller.queue.size})") { showQueueSheet = true } }
                                 }
                                 if (bundle.captions.isNotEmpty()) {
-                                    item { ActionPill(Icons.Default.Subtitles, tr("mobile.transcript")) { showTranscriptSheet = true } }
+                                    item {
+                                        ActionPill(
+                                            Icons.Default.Subtitles,
+                                            tr("mobile.transcript"),
+                                            highlighted = tabletRightPane == "transcript"
+                                        ) {
+                                            tabletRightPane = if (tabletRightPane == "transcript") "related" else "transcript"
+                                        }
+                                    }
                                 }
                                 item { ActionPill(Icons.Default.Share, tr("watch.share")) { shareVideoLink(context, bundle.video.id, bundle.title) } }
                                 if (!controller.isOfflineMode) {
@@ -1604,8 +1922,10 @@ fun WatchScreen(
                         }
                     }
                 }
+                }
                 val hasRightPane = bundle != null && (
-                    controller.queue.isNotEmpty() ||
+                    tabletRightPane != "related" ||
+                        controller.queue.isNotEmpty() ||
                         (!settings.hideChapters && bundle.chapters.isNotEmpty()) ||
                         (!settings.hideRelated && bundle.related.isNotEmpty())
                     )
@@ -1613,98 +1933,164 @@ fun WatchScreen(
                     if (foldState.posture == DevicePosture.Book) {
                         Spacer(Modifier.width(foldState.hingeSizeDp.dp.coerceAtLeast(12.dp)))
                     }
-                    LazyColumn(
-                        modifier = Modifier.weight(0.36f).fillMaxHeight(),
-                        contentPadding = PaddingValues(top = 12.dp, end = 16.dp, bottom = 36.dp)
-                    ) {
-                        if (controller.queue.isNotEmpty()) {
-                            item {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .clickable { showQueueSheet = true }
+                    when (tabletRightPane) {
+                        "comments" -> Column(
+                            modifier = Modifier
+                                .weight(0.36f)
+                                .fillMaxHeight()
+                                .padding(top = 12.dp, end = 16.dp, bottom = 12.dp)
+                        ) {
+                            CommentsPaneBody(
+                                showTitle = true,
+                                onDismissAfterSeek = {},
+                                listModifier = Modifier.fillMaxWidth().weight(1f),
+                                onCloseInline = { tabletRightPane = "related" }
+                            )
+                        }
+                        "description" -> Column(
+                            modifier = Modifier
+                                .weight(0.36f)
+                                .fillMaxHeight()
+                                .padding(top = 12.dp, end = 16.dp, bottom = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    tr("common.more"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { tabletRightPane = "related" },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            "${tr("mobile.queue")} (${controller.queueIndex + 1}/${controller.queue.size})",
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(tr("common.view_all"), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                    }
+                                    Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
                                 }
                             }
+                            HorizontalDivider()
+                            DescriptionPaneList(
+                                onDismissAfterSeek = {},
+                                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp)
+                            )
                         }
-                        if (!settings.hideChapters && bundle.chapters.isNotEmpty()) {
-                            item {
-                                Text(
-                                    tr("watch.chapters"),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                ) {
-                                    itemsIndexed(bundle.chapters.take(20)) { idx, ch ->
-                                        val nextEnd = bundle.chapters.getOrNull(idx + 1)?.startSecs
-                                            ?: bundle.durationSecs.toDouble().coerceAtLeast(ch.startSecs + 5.0)
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            OutlinedButton(
-                                                onClick = { controller.seekToMs((ch.startSecs * 1000.0).toLong()) },
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("${fmtSecs(ch.startSecs.toLong())} • ${ch.title}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            IconButton(
-                                                onClick = { controller.setAbLoopRange(ch.startSecs, nextEnd, ch.title) },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Repeat,
-                                                    contentDescription = "Loop chapter",
-                                                    tint = if (controller.abLoopLabel == ch.title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
+                        "transcript" -> Column(
+                            modifier = Modifier
+                                .weight(0.36f)
+                                .fillMaxHeight()
+                                .padding(top = 12.dp, end = 16.dp, bottom = 12.dp)
+                        ) {
+                            TranscriptContent(
+                                captions = bundle.captions,
+                                currentPosSecs = controller.positionMs / 1000.0,
+                                tr = tr,
+                                onSeek = { secs -> controller.seekToMs((secs * 1000.0).toLong()) },
+                                fillHeight = true,
+                                modifier = Modifier.fillMaxWidth().weight(1f)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { tabletRightPane = "related" },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text(tr("common.cancel"))
+                            }
+                        }
+                        else -> LazyColumn(
+                            modifier = Modifier.weight(0.36f).fillMaxHeight(),
+                            contentPadding = PaddingValues(top = 12.dp, end = 16.dp, bottom = 36.dp)
+                        ) {
+                            if (controller.queue.isNotEmpty()) {
+                                item {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .clickable { showQueueSheet = true }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "${tr("mobile.queue")} (${controller.queueIndex + 1}/${controller.queue.size})",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(tr("common.view_all"), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                             }
-                        }
-                        if (!settings.hideRelated && bundle.related.isNotEmpty()) {
-                            itemsIndexed(bundle.related, key = { idx, rel -> "trel_${rel.id}_$idx" }) { _, rel ->
-                                YouTubeHorizontalVideoCard(
-                                    video = rel,
-                                    tr = tr,
-                                    thumbWidth = 152.dp,
-                                    isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
-                                    onClick = { onPlayVideo(rel) },
-                                    onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
-                                        { onOpenChannel(cid) }
-                                    },
-                                    onDownloadClick = { onDownloadVideo(rel) },
-                                    onSavePlaylistClick = { onSavePlaylistVideo(rel) },
-                                    onShareClick = { shareVideoLink(context, rel.id, rel.title) },
-                                    onPlayNext = onPlayNext,
-                                    onAddToQueue = onAddToQueue,
-                                    onBlockChannel = onBlockChannel,
-                                    onCastToDesktop = onCastToDesktop,
-                                    onQueueOnDesktop = onQueueOnDesktop,
-                                    hideViewCounts = settings.hideViewCounts
-                                )
+                            if (!settings.hideChapters && bundle.chapters.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        tr("watch.chapters"),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        itemsIndexed(bundle.chapters.take(20)) { idx, ch ->
+                                            val nextEnd = bundle.chapters.getOrNull(idx + 1)?.startSecs
+                                                ?: bundle.durationSecs.toDouble().coerceAtLeast(ch.startSecs + 5.0)
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { controller.seekToMs((ch.startSecs * 1000.0).toLong()) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text("${fmtSecs(ch.startSecs.toLong())} • ${ch.title}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                IconButton(
+                                                    onClick = { controller.setAbLoopRange(ch.startSecs, nextEnd, ch.title) },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Repeat,
+                                                        contentDescription = "Loop chapter",
+                                                        tint = if (controller.abLoopLabel == ch.title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                                }
+                            }
+                            if (!settings.hideRelated && bundle.related.isNotEmpty()) {
+                                itemsIndexed(bundle.related, key = { idx, rel -> "trel_${rel.id}_$idx" }) { _, rel ->
+                                    YouTubeHorizontalVideoCard(
+                                        video = rel,
+                                        tr = tr,
+                                        thumbWidth = 152.dp,
+                                        isDownloaded = downloadManager.findCompletedForVideo(rel.id) != null,
+                                        onClick = { onPlayVideo(rel) },
+                                        onChannelClick = rel.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                            { onOpenChannel(cid) }
+                                        },
+                                        onDownloadClick = { onDownloadVideo(rel) },
+                                        onSavePlaylistClick = { onSavePlaylistVideo(rel) },
+                                        onShareClick = { shareVideoLink(context, rel.id, rel.title) },
+                                        onPlayNext = onPlayNext,
+                                        onAddToQueue = onAddToQueue,
+                                        onBlockChannel = onBlockChannel,
+                                        onCastToDesktop = onCastToDesktop,
+                                        onQueueOnDesktop = onQueueOnDesktop,
+                                        hideViewCounts = settings.hideViewCounts
+                                    )
+                                }
                             }
                         }
                     }
@@ -2357,269 +2743,21 @@ fun WatchScreen(
 
     if (showDescriptionSheet && bundle != null) {
         ModalBottomSheet(onDismissRequest = { showDescriptionSheet = false }) {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                contentPadding = PaddingValues(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    Text(bundle.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        listOfNotNull(
-                            bundle.channelName.takeIf { it.isNotBlank() },
-                            if (!settings.hideViewCounts) bundle.viewsText.takeIf { it.isNotBlank() } else null,
-                            bundle.dateText.takeIf { it.isNotBlank() }
-                        ).joinToString(" • "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
-                }
-                if (!settings.hideChapters && bundle.chapters.isNotEmpty()) {
-                    item {
-                        Text(tr("watch.chapters"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            bundle.chapters.forEach { ch ->
-                                OutlinedButton(onClick = {
-                                    showDescriptionSheet = false
-                                    controller.seekToMs((ch.startSecs * 1000.0).toLong())
-                                }) {
-                                    Text("${fmtSecs(ch.startSecs.toLong())} ${ch.title}")
-                                }
-                            }
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
-                    }
-                }
-                if (!settings.hideDescription) {
-                    item {
-                        TimestampLinkText(
-                            text = bundle.description.ifBlank { "-" },
-                            style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onBackground),
-                            linkColor = MaterialTheme.colorScheme.primary,
-                            onSeekSecs = { secs ->
-                                showDescriptionSheet = false
-                                controller.seekToMs((secs * 1000.0).toLong())
-                            }
-                        )
-                    }
-                }
-            }
+            DescriptionPaneList(
+                onDismissAfterSeek = { showDescriptionSheet = false },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
+            )
         }
     }
 
     if (showCommentsSheet) {
         ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(tr("shorts.comments"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    bundle?.commentCountText?.takeIf { it.isNotBlank() }?.let { cnt ->
-                        Spacer(Modifier.width(8.dp))
-                        Text(cnt, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    val topTok = commentsSortTopToken ?: bundle?.commentsSortTop
-                    val newTok = commentsSortNewToken ?: bundle?.commentsSortNew
-                    if (!topTok.isNullOrBlank()) {
-                        FilterChip(
-                            selected = !commentsSortIsNewest,
-                            onClick = {
-                                if (commentsSortIsNewest) {
-                                    commentsSortIsNewest = false
-                                    loadCommentsToken(topTok)
-                                }
-                            },
-                            label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    if (!newTok.isNullOrBlank()) {
-                        FilterChip(
-                            selected = commentsSortIsNewest,
-                            onClick = {
-                                if (!commentsSortIsNewest) {
-                                    commentsSortIsNewest = true
-                                    loadCommentsToken(newTok)
-                                }
-                            },
-                            label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        )
-                    }
-                }
-                HorizontalDivider()
-                if (commentsLoading && comments.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().height(420.dp),
-                        contentPadding = PaddingValues(vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(comments) { c ->
-                            Column {
-                                Row(verticalAlignment = Alignment.Top) {
-                                    ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 30.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (c.isPinned) {
-                                                Icon(
-                                                    Icons.Default.PushPin,
-                                                    contentDescription = tr("mobile.pinned"),
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
-                                            Text(
-                                                "${c.author} • ${c.published}",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                            if (c.hearted) {
-                                                Icon(
-                                                    Icons.Default.Favorite,
-                                                    contentDescription = tr("mobile.hearted"),
-                                                    tint = Color(0xFFFF3366),
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(2.dp))
-                                        TimestampLinkText(
-                                            text = c.text,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 13.sp,
-                                                lineHeight = 18.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            linkColor = MaterialTheme.colorScheme.primary,
-                                            onSeekSecs = { secs ->
-                                                showCommentsSheet = false
-                                                controller.seekToMs((secs * 1000.0).toLong())
-                                            }
-                                        )
-                                        if (c.likes.isNotBlank() || c.replyCount.isNotBlank() || !c.repliesToken.isNullOrBlank()) {
-                                            Spacer(Modifier.height(4.dp))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                if (c.likes.isNotBlank()) {
-                                                    Text(
-                                                        "👍 ${c.likes}",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                val repTok = c.repliesToken
-                                                if (!repTok.isNullOrBlank()) {
-                                                    val repLabel = if (c.replyCount.isNotBlank()) {
-                                                        "${c.replyCount} ${tr("mobile.replies")}"
-                                                    } else {
-                                                        tr("mobile.replies")
-                                                    }
-                                                    Text(
-                                                        text = if (loadingRepliesId == c.id) "..." else repLabel,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.clickable {
-                                                            if (repliesByComment.containsKey(c.id)) {
-                                                                repliesByComment = repliesByComment - c.id
-                                                            } else if (loadingRepliesId == null) {
-                                                                loadingRepliesId = c.id
-                                                                scope.launch {
-                                                                    WeTubeRepository.getComments(repTok).onSuccess { rp ->
-                                                                        repliesByComment = repliesByComment + (c.id to rp.comments)
-                                                                    }
-                                                                    loadingRepliesId = null
-                                                                }
-                                                            }
-                                                        }
-                                                    )
-                                                } else if (c.replyCount.isNotBlank()) {
-                                                    Text(
-                                                        c.replyCount,
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                repliesByComment[c.id]?.let { reps ->
-                                    Column(
-                                        modifier = Modifier.padding(start = 40.dp, top = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        reps.forEach { r ->
-                                            Row(verticalAlignment = Alignment.Top) {
-                                                ChannelAvatar(name = r.author, avatarUrl = r.authorAvatar, size = 22.dp)
-                                                Spacer(Modifier.width(8.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        "${r.author} • ${r.published}",
-                                                        fontSize = 10.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        fontWeight = if (r.isCreator) FontWeight.Bold else FontWeight.Normal
-                                                    )
-                                                    TimestampLinkText(
-                                                        text = r.text,
-                                                        style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onBackground),
-                                                        linkColor = MaterialTheme.colorScheme.primary,
-                                                        onSeekSecs = { secs ->
-                                                            showCommentsSheet = false
-                                                            controller.seekToMs((secs * 1000.0).toLong())
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val nextTok = commentsCont
-                        if (!nextTok.isNullOrBlank()) {
-                            item {
-                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    OutlinedButton(onClick = {
-                                        if (!commentsLoading) {
-                                            commentsLoading = true
-                                            scope.launch {
-                                                WeTubeRepository.getComments(nextTok).onSuccess { p ->
-                                                    val existing = comments.map { it.id }.toHashSet()
-                                                    comments = comments + p.comments.filter { it.id !in existing }
-                                                    commentsCont = p.continuation
-                                                }
-                                                commentsLoading = false
-                                            }
-                                        }
-                                    }) {
-                                        Text(tr("common.load_more"))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                CommentsPaneBody(
+                    showTitle = true,
+                    onDismissAfterSeek = { showCommentsSheet = false },
+                    listModifier = Modifier.fillMaxWidth().height(420.dp)
+                )
             }
         }
     }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -69,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +97,7 @@ import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
@@ -439,7 +442,20 @@ fun SearchScreen(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     val isTabletSearch = maxWidth >= 600.dp
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(listState, continuation, loadingMore) {
+                        snapshotFlow {
+                            val total = listState.layoutInfo.totalItemsCount
+                            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                            total > 0 && last >= total - 4
+                        }.distinctUntilChanged().collect { nearEnd ->
+                            if (nearEnd && continuation != null && !loadingMore) {
+                                loadMore()
+                            }
+                        }
+                    }
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
                         contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)

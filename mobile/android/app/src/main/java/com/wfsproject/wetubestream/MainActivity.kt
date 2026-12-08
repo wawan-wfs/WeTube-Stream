@@ -114,6 +114,12 @@ class MainActivity : ComponentActivity() {
         playerController = app.playerController
         downloadManager = app.downloadManager
         remoteController = app.remoteController
+        if (savedInstanceState != null) {
+            if (savedInstanceState.getBoolean("watch_open", false) && playerController.activeBundle != null) {
+                watchOpenState = true
+                fullscreenState = savedInstanceState.getBoolean("fullscreen", false)
+            }
+        }
         ContextCompat.registerReceiver(
             this,
             pipActionReceiver,
@@ -598,6 +604,12 @@ class MainActivity : ComponentActivity() {
             return segs[idx + 1].trim().takeIf { isValidYtId(it) }
         }
         return if (isValidYtId(s)) s.trim() else null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("watch_open", watchOpenState)
+        outState.putBoolean("fullscreen", fullscreenState)
     }
 
     companion object {

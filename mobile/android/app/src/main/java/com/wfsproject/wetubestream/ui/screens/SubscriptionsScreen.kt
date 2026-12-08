@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -149,6 +150,10 @@ fun SubscriptionsScreen(
     }
     LaunchedEffect(hideShorts) {
         if (hideShorts && typeFilter == 2) typeFilter = 0
+    }
+    BackHandler(enabled = searchOpen) {
+        searchOpen = false
+        feedQuery = ""
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -373,11 +378,31 @@ fun SubscriptionsScreen(
         }
 
         when {
-            loading -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
-            ) {
-                items(3) { YouTubeVideoSkeletonCard() }
+            loading -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val skelCols = when {
+                    maxWidth >= 1200.dp -> 4
+                    maxWidth >= 840.dp -> 3
+                    maxWidth >= 600.dp -> 2
+                    else -> 1
+                }
+                if (skelCols == 1) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+                    ) {
+                        items(3) { YouTubeVideoSkeletonCard() }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(skelCols),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(skelCols * 2) { YouTubeVideoSkeletonCard() }
+                    }
+                }
             }
             feedError != null && visible.isEmpty() -> Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -403,6 +428,7 @@ fun SubscriptionsScreen(
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val cols = when {
+                        maxWidth >= 1200.dp -> 4
                         maxWidth >= 840.dp -> 3
                         maxWidth >= 600.dp -> 2
                         else -> 1

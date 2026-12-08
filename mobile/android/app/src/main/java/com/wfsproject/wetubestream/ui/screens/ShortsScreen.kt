@@ -78,10 +78,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +115,11 @@ fun ShortsScreen(
     controller: PlayerController,
     settings: AppSettings = AppSettings(),
     tr: (String) -> String,
+    cachedShorts: List<VideoItem>? = null,
+    cachedCont: String? = null,
+    initialPage: Int = 0,
+    onUpdateShortsCache: (List<VideoItem>, String?) -> Unit = { _, _ -> },
+    onPageChanged: (Int) -> Unit = {},
     onOpenFullPlayer: (VideoItem) -> Unit,
     onDownloadVideo: (VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
@@ -121,9 +128,10 @@ fun ShortsScreen(
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
-    var shorts by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var continuation by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val haptics = LocalHapticFeedback.current
+    var shorts by remember { mutableStateOf(cachedShorts ?: emptyList()) }
+    var continuation by remember { mutableStateOf(cachedCont) }
+    var loading by remember { mutableStateOf(cachedShorts.isNullOrEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     val ratingByVideo = remember { mutableStateMapOf<String, Int>() }
     val subscribedByChannel = remember { mutableStateMapOf<String, Boolean>() }
@@ -144,6 +152,7 @@ fun ShortsScreen(
                 onSuccess = { feed ->
                     shorts = feed.videos
                     continuation = feed.continuation
+                    onUpdateShortsCache(feed.videos, feed.continuation)
                     loading = false
                 },
                 onFailure = { e ->
@@ -155,7 +164,9 @@ fun ShortsScreen(
     }
 
     LaunchedEffect(Unit) {
-        loadInitial()
+        if (shorts.isEmpty()) {
+            loadInitial()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -192,7 +203,10 @@ fun ShortsScreen(
                 }
             }
             else -> {
-                val pagerState = rememberPagerState(pageCount = { shorts.size })
+                val pagerState = rememberPagerState(
+                    initialPage = initialPage.coerceIn(0, (shorts.size - 1).coerceAtLeast(0)),
+                    pageCount = { shorts.size }
+                )
                 var doubleTapLikeVisible by remember { mutableStateOf(false) }
 
                 LaunchedEffect(doubleTapLikeVisible) {
@@ -203,6 +217,7 @@ fun ShortsScreen(
                 }
 
                 LaunchedEffect(pagerState.currentPage, shorts.size, settings.shortsAutoadvance) {
+                    onPageChanged(pagerState.currentPage)
                     val current = shorts.getOrNull(pagerState.currentPage)
                     controller.setLooping(!settings.shortsAutoadvance)
                     if (current != null && controller.activeBundle?.video?.id != current.id) {
@@ -215,8 +230,10 @@ fun ShortsScreen(
                             try {
                                 WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
                                     val seen = shorts.map { it.id }.toHashSet()
-                                    shorts = shorts + more.videos.filter { it.id !in seen }
+                                    val merged = shorts + more.videos.filter { it.id !in seen }
+                                    shorts = merged
                                     continuation = more.continuation
+                                    onUpdateShortsCache(merged, more.continuation)
                                 }
                             } finally {
                                 loadingMoreShorts = false
@@ -283,12 +300,30 @@ fun ShortsScreen(
                                         }
                                     }
                                 }
+                                .pointerInput(isCurrent, activeBundle?.channelId, shortItem.channelId) {
+                                    var dragAccum = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragAccum = 0f },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            dragAccum += dragAmount
+                                        },
+                                        onDragEnd = {
+                                            if (isCurrent && dragAccum < -90f) {
+                                                val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
+                                                if (cid.isNotBlank()) onOpenChannel(cid)
+                                            }
+                                            dragAccum = 0f
+                                        },
+                                        onDragCancel = { dragAccum = 0f }
+                                    )
+                                }
                                 .pointerInput(isCurrent, shortItem.id, activeBundle?.video?.id) {
                                     detectTapGestures(
                                         onTap = {
                                             if (isCurrent) controller.togglePlayPause()
                                         },
                                         onDoubleTap = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             doubleTapLikeVisible = true
                                             ratingByVideo[shortItem.id] = 1
                                             if (isCurrent && (activeBundle?.userRating ?: 0) != 1) {
@@ -299,6 +334,7 @@ fun ShortsScreen(
                                         },
                                         onLongPress = {
                                             if (isCurrent && !controller.loading && controller.error == null) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 controller.startBoost2x()
                                             }
                                         }
@@ -623,7 +659,7 @@ fun ShortsScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .height(14.dp)
+                                    .height(32.dp)
                                     .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                                     .pointerInput(Unit) {
                                         detectTapGestures { offset ->
