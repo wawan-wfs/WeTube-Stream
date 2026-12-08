@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Replay10
@@ -47,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -110,6 +112,7 @@ fun CastConnectSheet(
     var pinDraft by remember { mutableStateOf(remoteController.savedPin) }
     var pairUriDraft by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         remoteController.scanLanDevices()
@@ -332,6 +335,15 @@ fun CastConnectSheet(
                 Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
             }
             HorizontalDivider()
+            FilledTonalButton(
+                onClick = { showQrScanner = true },
+                enabled = !connecting,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("mobile.scan_qr"), fontWeight = FontWeight.SemiBold)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -363,6 +375,27 @@ fun CastConnectSheet(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            tr = tr,
+            onQrDetected = { rawUri ->
+                showQrScanner = false
+                pairUriDraft = rawUri
+                remoteController.clearError()
+                connecting = true
+                remoteController.pairFromUri(rawUri) { ok, _ ->
+                    connecting = false
+                    if (ok) {
+                        pairUriDraft = ""
+                        onDismiss()
+                        onOpenRemoteControls()
+                    }
+                }
+            },
+            onDismiss = { showQrScanner = false }
+        )
     }
 }
 

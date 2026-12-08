@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -313,6 +314,9 @@ class MainActivity : ComponentActivity() {
                         initialRouteEvent = routeEventState,
                         onConsumeRouteEvent = { routeEventState = null }
                     )
+                    LaunchedEffect(watchOpenState, playerController.isPlaying, playerController.isPortraitVideo) {
+                        updatePipParams()
+                    }
                 }
             }
         }
@@ -358,11 +362,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isTypingInTextField(): Boolean {
+        if (currentFocus is EditText) return true
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (imm?.isAcceptingText == true) return true
+        val rootInsets = window?.decorView?.let { decor ->
+            decor.rootWindowInsets?.let { WindowInsetsCompat.toWindowInsetsCompat(it, decor) }
+        }
+        return rootInsets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    }
+
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && currentFocus !is EditText) {
-            val hasMedia = watchOpenState || playerController.activeBundle != null || playerController.activeMusicTrack != null
-            if (hasMedia) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && fullscreenState) {
+                setFullscreen(false)
+                return true
+            }
+            val hasModifier = event.isCtrlPressed || event.isAltPressed || event.isMetaPressed
+            if (!hasModifier && !isTypingInTextField()) {
+                val hasMedia = watchOpenState || playerController.activeBundle != null || playerController.activeMusicTrack != null
+                if (hasMedia) {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_K -> {
                         playerController.togglePlayPause()
@@ -409,6 +429,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
         }
         return super.dispatchKeyEvent(event)
     }
@@ -420,15 +441,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun buildPipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching { setPictureInPictureParams(buildPipParams()) }
+    }
+
     private fun enterPipIfPossible() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
-            val builder = PictureInPictureParams.Builder()
-                .setAspectRatio(if (playerController.isPortraitVideo) Rational(9, 16) else Rational(16, 9))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(watchOpenState && playerController.isPlaying)
-            }
-            enterPictureInPictureMode(builder.build())
+            enterPictureInPictureMode(buildPipParams())
         }
     }
 

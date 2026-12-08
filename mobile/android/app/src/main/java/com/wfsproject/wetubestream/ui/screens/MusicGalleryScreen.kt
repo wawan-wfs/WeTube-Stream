@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,11 +51,13 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NightsStay
@@ -94,14 +98,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +118,7 @@ import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.LocalAudioTrack
 import com.wfsproject.wetubestream.downloads.LocalMusicLibrary
+import com.wfsproject.wetubestream.downloads.LrcParser
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.components.AudioFxSheet
 import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
@@ -983,6 +991,16 @@ private fun MusicNowPlayingSheet(
     val dur = controller.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     var dragPos by remember { mutableFloatStateOf(-1f) }
     val pos = if (dragPos >= 0f) dragPos.toLong() else controller.positionMs.coerceIn(0L, dur)
+    var showLyrics by remember { mutableStateOf(false) }
+    val lyrics = controller.activeMusicLyrics
+    val activeLyricIdx = remember(lyrics, pos) { LrcParser.activeIndex(lyrics, pos) }
+    val lyricsListState = rememberLazyListState()
+
+    LaunchedEffect(showLyrics, activeLyricIdx) {
+        if (showLyrics && activeLyricIdx >= 0 && activeLyricIdx < lyrics.size) {
+            lyricsListState.animateScrollToItem((activeLyricIdx - 1).coerceAtLeast(0))
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -994,11 +1012,55 @@ private fun MusicNowPlayingSheet(
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            MusicArtworkBox(
-                artUri = track.albumArtUri,
-                fallbackIcon = Icons.Default.MusicNote,
-                modifier = Modifier.size(210.dp).clip(RoundedCornerShape(18.dp))
-            )
+            if (showLyrics) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                ) {
+                    if (lyrics.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                tr("mobile.no_lyrics"),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = lyricsListState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(lyrics) { lIdx, line ->
+                                val isCurLine = lIdx == activeLyricIdx
+                                Text(
+                                    text = line.text,
+                                    fontSize = if (isCurLine) 15.sp else 13.sp,
+                                    fontWeight = if (isCurLine) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurLine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { controller.seekToMs(line.timeMs) }
+                                        .padding(vertical = 4.dp, horizontal = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                MusicArtworkBox(
+                    artUri = track.albumArtUri,
+                    fallbackIcon = Icons.Default.MusicNote,
+                    modifier = Modifier.size(210.dp).clip(RoundedCornerShape(18.dp))
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Text(
                 track.title,
@@ -1095,6 +1157,26 @@ private fun MusicNowPlayingSheet(
                     Spacer(Modifier.width(4.dp))
                     Text(controller.sleepTimerLabel ?: "Timer", fontSize = 11.sp, maxLines = 1)
                 }
+                if (showLyrics) {
+                    Button(
+                        onClick = { showLyrics = false },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("mobile.lyrics"), fontSize = 11.sp, maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(onClick = { showLyrics = true }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("mobile.lyrics"), fontSize = 11.sp, maxLines = 1)
+                    }
+                }
             }
         }
     }
@@ -1132,17 +1214,64 @@ private fun MusicQueueSheet(
                     Text(tr("mobile.queue_empty"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
+                val rowStepPx = with(LocalDensity.current) { 58.dp.toPx() }
                 LazyColumn(modifier = Modifier.fillMaxWidth().height(380.dp)) {
-                    itemsIndexed(controller.musicQueue) { idx, track ->
+                    itemsIndexed(controller.musicQueue, key = { _, t -> t.contentUri }) { idx, track ->
                         val isCur = idx == controller.musicQueueIndex
+                        val curIdxState = rememberUpdatedState(idx)
+                        val maxIdxState = rememberUpdatedState(controller.musicQueue.lastIndex)
+                        var dragAccum by remember(track.contentUri) { mutableFloatStateOf(0f) }
+                        var isDragging by remember(track.contentUri) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isCur) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                                .background(
+                                    when {
+                                        isDragging -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                        isCur -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else -> Color.Transparent
+                                    }
+                                )
                                 .clickable { controller.playLocalMusicAt(idx) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(
+                                Icons.Default.DragHandle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .padding(end = 6.dp)
+                                    .pointerInput(track.contentUri) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                isDragging = true
+                                                dragAccum = 0f
+                                            },
+                                            onDragEnd = {
+                                                isDragging = false
+                                                dragAccum = 0f
+                                            },
+                                            onDragCancel = {
+                                                isDragging = false
+                                                dragAccum = 0f
+                                            },
+                                            onVerticalDrag = { _, dragAmount ->
+                                                dragAccum += dragAmount
+                                                val steps = (dragAccum / rowStepPx).toInt()
+                                                if (steps != 0) {
+                                                    val from = curIdxState.value
+                                                    val to = (from + steps).coerceIn(0, maxIdxState.value)
+                                                    if (from != to) {
+                                                        controller.moveLocalMusicQueueItem(from, to)
+                                                        dragAccum -= steps * rowStepPx
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                            )
                             MusicArtworkBox(
                                 artUri = track.albumArtUri,
                                 fallbackIcon = Icons.Default.MusicNote,
@@ -1154,19 +1283,19 @@ private fun MusicQueueSheet(
                                     track.title,
                                     fontSize = 13.sp,
                                     fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isCur) YouTubeColors.Red else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isCur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(track.artist, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp))
                             }
                         }

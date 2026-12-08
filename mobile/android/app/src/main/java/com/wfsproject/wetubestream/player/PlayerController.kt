@@ -27,6 +27,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
@@ -40,6 +41,8 @@ import com.wfsproject.wetubestream.core.WatchBundle
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.LocalAudioTrack
+import com.wfsproject.wetubestream.downloads.LrcParser
+import com.wfsproject.wetubestream.downloads.LyricLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -207,6 +210,8 @@ class PlayerController(context: Context) {
         private set
     var musicRepeatMode: Int by mutableIntStateOf(0) // 0=Off, 1=All, 2=One
         private set
+    var activeMusicLyrics: List<LyricLine> by mutableStateOf(emptyList())
+        private set
     val activeMusicTrack: LocalAudioTrack?
         get() = if (isLocalMusicMode) musicQueue.getOrNull(musicQueueIndex) else null
 
@@ -219,7 +224,9 @@ class PlayerController(context: Context) {
     }
     private var prefetchedNextId: String? = null
     private var captionJob: Job? = null
+    private var lyricsJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var sleepRestoreVolume: Float? = null
 
     private var lastSkippedBackToSecs: Double by mutableDoubleStateOf(0.0)
     private val skippedUuids = HashSet<String>()
@@ -271,15 +278,14 @@ class PlayerController(context: Context) {
                 if (sleepEndOfVideo) {
                     sleepEndOfVideo = false
                     sleepTimerJob?.cancel()
+                    restoreSleepVolume()
                     exo?.pause()
                     return
                 }
                 if (isLocalMusicMode) {
-                    if (musicRepeatMode == 2) {
-                        exo?.seekTo(0L)
-                        exo?.play()
-                    } else {
-                        playLocalMusicNext(fromAutoAdvance = true)
+                    // Gapless multi-item playlist handles ALL/ONE automatically; stop cleanly at queue end when repeat=OFF.
+                    if (exo != null && exo.mediaItemCount <= 1 && musicRepeatMode == 1 && musicQueue.isNotEmpty()) {
+                        playLocalMusicAt(0)
                     }
                     return
                 }
@@ -291,6 +297,22 @@ class PlayerController(context: Context) {
                     if (autoplayNext && b != null && b.related.isNotEmpty()) {
                         playNextRelated()
                     }
+                }
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (!isLocalMusicMode) return
+            val exo = exoPlayer ?: return
+            val idx = exo.currentMediaItemIndex
+            if (idx in musicQueue.indices) {
+                val changed = idx != musicQueueIndex
+                musicQueueIndex = idx
+                val trk = musicQueue[idx]
+                durationMs = if (exo.duration > 0) exo.duration else trk.durationMs
+                positionMs = exo.currentPosition.coerceAtLeast(0L)
+                if (changed) {
+                    loadMusicLyricsFor(trk)
                 }
             }
         }
@@ -392,7 +414,14 @@ class PlayerController(context: Context) {
                 playerReady = true
                 pendingLocalTrack?.let { trk ->
                     pendingLocalTrack = null
-                    attachLocalMusicTrack(exo, trk)
+                    if (isLocalMusicMode && musicQueue.isNotEmpty()) {
+                        val idx = musicQueue.indexOfFirst { it.contentUri == trk.contentUri }
+                            .takeIf { it >= 0 }
+                            ?: musicQueueIndex.coerceIn(0, musicQueue.lastIndex)
+                        attachLocalMusicQueue(exo, idx)
+                    } else {
+                        attachLocalMusicMediaSingle(exo, trk)
+                    }
                 } ?: pendingOfflineItem?.let { item ->
                     pendingOfflineItem = null
                     playOffline(item)
@@ -906,8 +935,16 @@ class PlayerController(context: Context) {
         }
     }
 
+    private fun restoreSleepVolume() {
+        sleepRestoreVolume?.let { base ->
+            exoPlayer?.volume = base
+        }
+        sleepRestoreVolume = null
+    }
+
     fun setSleepTimerMinutes(minutes: Int) {
         sleepTimerJob?.cancel()
+        restoreSleepVolume()
         sleepEndOfVideo = false
         val total = (minutes * 60).coerceAtLeast(1)
         sleepRemainingSecs = total
@@ -917,14 +954,23 @@ class PlayerController(context: Context) {
                 delay(1000)
                 rem--
                 sleepRemainingSecs = rem
+                if (rem in 1..5) {
+                    val exo = exoPlayer
+                    if (exo != null) {
+                        val base = sleepRestoreVolume ?: exo.volume.also { sleepRestoreVolume = it }
+                        exo.volume = (base * (rem / 5f)).coerceIn(0f, base)
+                    }
+                }
             }
             sleepRemainingSecs = null
             pause()
+            restoreSleepVolume()
         }
     }
 
     fun setSleepTimerEndOfVideo() {
         sleepTimerJob?.cancel()
+        restoreSleepVolume()
         sleepRemainingSecs = null
         sleepEndOfVideo = true
         exoPlayer?.repeatMode = Player.REPEAT_MODE_OFF
@@ -935,6 +981,7 @@ class PlayerController(context: Context) {
         sleepTimerJob = null
         sleepRemainingSecs = null
         sleepEndOfVideo = false
+        restoreSleepVolume()
         exoPlayer?.let { applyPlayerOptions(it) }
     }
 
@@ -1222,11 +1269,59 @@ class PlayerController(context: Context) {
         isOfflineMode = false
         isLocalMusicMode = false
         musicQueueIndex = -1
+        lyricsJob?.cancel()
+        activeMusicLyrics = emptyList()
+        restoreSleepVolume()
         hasRenderedFirstFrame = false
         isPortraitVideo = false
         captionJob?.cancel()
         activeCaptionLang = null
         activeCaptionCues = emptyList()
+    }
+
+    private fun exoRepeatModeForMusic(): Int = when (musicRepeatMode) {
+        1 -> Player.REPEAT_MODE_ALL
+        2 -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+    }
+
+    private fun loadMusicLyricsFor(track: LocalAudioTrack) {
+        lyricsJob?.cancel()
+        activeMusicLyrics = emptyList()
+        val uri = track.contentUri
+        lyricsJob = scope.launch {
+            val loaded = LrcParser.loadForTrack(appContext, track)
+            if (isLocalMusicMode && activeMusicTrack?.contentUri == uri) {
+                activeMusicLyrics = loaded
+            }
+        }
+    }
+
+    private fun buildLocalMusicMediaSource(track: LocalAudioTrack): MediaSource {
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+        track.albumArtUri?.let { art ->
+            metaBuilder.setArtworkUri(Uri.parse(art))
+        }
+        val isHls = track.contentUri.endsWith(".m3u8", ignoreCase = true)
+        val itemBuilder = MediaItem.Builder()
+            .setMediaId(track.contentUri)
+            .setUri(Uri.parse(track.contentUri))
+            .setMediaMetadata(metaBuilder.build())
+        if (isHls) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        val item = itemBuilder.build()
+        return if (isHls) {
+            HlsMediaSource.Factory(localAndHttpDataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(item)
+        } else {
+            ProgressiveMediaSource.Factory(localAndHttpDataSourceFactory)
+                .createMediaSource(item)
+        }
     }
 
     fun playLocalMusicQueue(tracks: List<LocalAudioTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
@@ -1242,7 +1337,27 @@ class PlayerController(context: Context) {
         }
         musicQueue = list
         val idx = if (shuffle) 0 else startIndex.coerceIn(0, list.lastIndex)
-        playLocalMusicAt(idx)
+        val track = musicQueue.getOrNull(idx) ?: return
+        musicQueueIndex = idx
+        isLocalMusicMode = true
+        isOfflineMode = true
+        audioOnly = true
+        activeBundle = null
+        loading = false
+        error = null
+        durationMs = track.durationMs
+        positionMs = 0L
+        loadMusicLyricsFor(track)
+
+        ensureServiceConnected()
+        ensureListenerAttached()
+        val exo = exoPlayer
+        if (exo == null) {
+            pendingLocalTrack = track
+            return
+        }
+        playerReady = true
+        attachLocalMusicQueue(exo, idx)
     }
 
     fun playLocalMusicAt(index: Int) {
@@ -1256,6 +1371,7 @@ class PlayerController(context: Context) {
         error = null
         durationMs = track.durationMs
         positionMs = 0L
+        loadMusicLyricsFor(track)
 
         ensureServiceConnected()
         ensureListenerAttached()
@@ -1265,55 +1381,73 @@ class PlayerController(context: Context) {
             return
         }
         playerReady = true
-        attachLocalMusicTrack(exo, track)
+        if (exo.mediaItemCount == musicQueue.size) {
+            exo.repeatMode = exoRepeatModeForMusic()
+            exo.seekTo(index, 0L)
+            exo.playWhenReady = true
+        } else {
+            attachLocalMusicQueue(exo, index)
+        }
     }
 
-    private fun attachLocalMusicTrack(exo: ExoPlayer, track: LocalAudioTrack) {
-        val metaBuilder = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artist)
-            .setAlbumTitle(track.album)
-        track.albumArtUri?.let { art ->
-            metaBuilder.setArtworkUri(Uri.parse(art))
-        }
-        val isHls = track.contentUri.endsWith(".m3u8", ignoreCase = true)
-        val itemBuilder = MediaItem.Builder()
-            .setUri(Uri.parse(track.contentUri))
-            .setMediaMetadata(metaBuilder.build())
-        if (isHls) {
-            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        }
-        val item = itemBuilder.build()
-        val mediaSource = if (isHls) {
-            HlsMediaSource.Factory(localAndHttpDataSourceFactory)
-                .setAllowChunklessPreparation(true)
-                .createMediaSource(item)
-        } else {
-            ProgressiveMediaSource.Factory(localAndHttpDataSourceFactory)
-                .createMediaSource(item)
-        }
-        exo.setMediaSource(mediaSource)
+    private fun attachLocalMusicQueue(exo: ExoPlayer, startIndex: Int) {
+        if (musicQueue.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, musicQueue.lastIndex)
+        val sources = musicQueue.map { buildLocalMusicMediaSource(it) }
+        exo.setMediaSources(sources, safeIdx, 0L)
         applyPlayerOptions(exo)
-        exo.repeatMode = if (musicRepeatMode == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        exo.repeatMode = exoRepeatModeForMusic()
+        exo.prepare()
+        exo.playWhenReady = true
+        loadMusicLyricsFor(musicQueue[safeIdx])
+    }
+
+    private fun attachLocalMusicMediaSingle(exo: ExoPlayer, track: LocalAudioTrack) {
+        exo.setMediaSource(buildLocalMusicMediaSource(track))
+        applyPlayerOptions(exo)
+        exo.repeatMode = exoRepeatModeForMusic()
         exo.seekTo(0L)
         exo.prepare()
         exo.playWhenReady = true
+        loadMusicLyricsFor(track)
     }
 
     fun enqueueLocalMusicNext(track: LocalAudioTrack) {
         val current = activeMusicTrack
-        val nextList = musicQueue.filterNot { it.contentUri == track.contentUri }.toMutableList()
+        if (isLocalMusicMode && current?.contentUri == track.contentUri) return
+        val oldIdx = musicQueue.indexOfFirst { it.contentUri == track.contentUri }
+        val exo = if (isLocalMusicMode) exoPlayer else null
+        val synced = exo != null && exo.mediaItemCount == musicQueue.size
+        val nextList = musicQueue.toMutableList()
+        if (oldIdx >= 0) {
+            nextList.removeAt(oldIdx)
+            if (synced) exo!!.removeMediaItem(oldIdx)
+        }
         val curIdx = if (current != null) nextList.indexOfFirst { it.contentUri == current.contentUri } else -1
         val insertIdx = if (curIdx >= 0) (curIdx + 1).coerceAtMost(nextList.size) else 0
         nextList.add(insertIdx, track)
+        if (synced) {
+            exo!!.addMediaSource(insertIdx.coerceAtMost(exo.mediaItemCount), buildLocalMusicMediaSource(track))
+        }
         musicQueue = nextList
         if (curIdx >= 0) musicQueueIndex = curIdx
     }
 
     fun enqueueLocalMusicLast(track: LocalAudioTrack) {
         val current = activeMusicTrack
-        val nextList = musicQueue.filterNot { it.contentUri == track.contentUri }.toMutableList()
+        if (isLocalMusicMode && current?.contentUri == track.contentUri) return
+        val oldIdx = musicQueue.indexOfFirst { it.contentUri == track.contentUri }
+        val exo = if (isLocalMusicMode) exoPlayer else null
+        val synced = exo != null && exo.mediaItemCount == musicQueue.size
+        val nextList = musicQueue.toMutableList()
+        if (oldIdx >= 0) {
+            nextList.removeAt(oldIdx)
+            if (synced) exo!!.removeMediaItem(oldIdx)
+        }
         nextList.add(track)
+        if (synced) {
+            exo!!.addMediaSource(buildLocalMusicMediaSource(track))
+        }
         musicQueue = nextList
         if (current != null) {
             musicQueueIndex = nextList.indexOfFirst { it.contentUri == current.contentUri }
@@ -1322,6 +1456,8 @@ class PlayerController(context: Context) {
 
     fun removeLocalMusicFromQueue(index: Int) {
         if (index !in musicQueue.indices) return
+        val exo = if (isLocalMusicMode) exoPlayer else null
+        val synced = exo != null && exo.mediaItemCount == musicQueue.size
         val removedActive = index == musicQueueIndex
         val nextList = musicQueue.toMutableList()
         nextList.removeAt(index)
@@ -1334,16 +1470,27 @@ class PlayerController(context: Context) {
         }
         if (removedActive) {
             if (musicQueueIndex in musicQueue.indices) {
-                playLocalMusicAt(musicQueueIndex)
+                if (synced) {
+                    exo!!.removeMediaItem(index)
+                    exo.seekTo(musicQueueIndex, 0L)
+                    exo.playWhenReady = true
+                    loadMusicLyricsFor(musicQueue[musicQueueIndex])
+                } else {
+                    playLocalMusicAt(musicQueueIndex)
+                }
             } else {
                 stopAndClear()
             }
+        } else if (synced) {
+            exo!!.removeMediaItem(index)
         }
     }
 
     fun moveLocalMusicQueueItem(from: Int, to: Int) {
         if (from !in musicQueue.indices || to !in musicQueue.indices || from == to) return
         val cur = activeMusicTrack
+        val exo = if (isLocalMusicMode) exoPlayer else null
+        val synced = exo != null && exo.mediaItemCount == musicQueue.size
         val nextList = musicQueue.toMutableList()
         val item = nextList.removeAt(from)
         nextList.add(to, item)
@@ -1351,13 +1498,23 @@ class PlayerController(context: Context) {
         if (cur != null) {
             musicQueueIndex = nextList.indexOfFirst { it.contentUri == cur.contentUri }
         }
+        if (synced) {
+            exo!!.moveMediaItem(from, to)
+        }
     }
 
     fun clearLocalMusicQueue() {
         val keep = activeMusicTrack
+        val oldIdx = musicQueueIndex
+        val exo = if (isLocalMusicMode) exoPlayer else null
+        val synced = exo != null && exo.mediaItemCount == musicQueue.size
         if (keep != null) {
             musicQueue = listOf(keep)
             musicQueueIndex = 0
+            if (synced && oldIdx >= 0 && exo!!.mediaItemCount > 1) {
+                if (oldIdx != 0) exo.moveMediaItem(oldIdx, 0)
+                exo.removeMediaItems(1, exo.mediaItemCount)
+            }
         } else {
             musicQueue = emptyList()
             musicQueueIndex = -1
@@ -1369,9 +1526,19 @@ class PlayerController(context: Context) {
         musicGalleryPrefs.edit().putBoolean("music_shuffle", musicShuffle).apply()
         if (musicShuffle && musicQueue.size > 1) {
             val cur = activeMusicTrack
+            val oldIdx = musicQueueIndex
+            val exo = if (isLocalMusicMode) exoPlayer else null
+            val synced = exo != null && exo.mediaItemCount == musicQueue.size && cur != null && oldIdx >= 0
             val rest = musicQueue.filterNot { it == cur }.shuffled()
             musicQueue = if (cur != null) listOf(cur) + rest else rest
             musicQueueIndex = if (cur != null) 0 else -1
+            if (synced) {
+                if (oldIdx != 0) exo!!.moveMediaItem(oldIdx, 0)
+                if (exo!!.mediaItemCount > 1) {
+                    exo.removeMediaItems(1, exo.mediaItemCount)
+                }
+                exo.addMediaSources(rest.map { buildLocalMusicMediaSource(it) })
+            }
         }
     }
 
@@ -1379,7 +1546,7 @@ class PlayerController(context: Context) {
         musicRepeatMode = (musicRepeatMode + 1) % 3
         musicGalleryPrefs.edit().putInt("music_repeat_mode", musicRepeatMode).apply()
         if (isLocalMusicMode) {
-            exoPlayer?.repeatMode = if (musicRepeatMode == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            exoPlayer?.repeatMode = exoRepeatModeForMusic()
         }
     }
 

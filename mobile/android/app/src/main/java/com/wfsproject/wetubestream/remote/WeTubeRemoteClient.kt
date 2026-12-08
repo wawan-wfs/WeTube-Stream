@@ -29,8 +29,46 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.util.LinkedHashMap
+
+data class ParsedPairUri(
+    val host: String,
+    val port: Int,
+    val pin: String
+)
+
+internal fun isValidRemoteHost(host: String): Boolean {
+    val h = host.trim()
+    if (h.isEmpty() || h.length > 253) return false
+    return !h.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' || it == '@' || it.isISOControl() }
+}
+
+fun parsePairUri(raw: String): ParsedPairUri? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "wetube" && scheme != "wetube-stream") return null
+    val query = uri.rawQuery ?: return null
+    val params = LinkedHashMap<String, String>()
+    for (part in query.split('&')) {
+        if (part.isEmpty()) continue
+        val eq = part.indexOf('=')
+        val k = if (eq >= 0) part.substring(0, eq) else part
+        val v = if (eq >= 0) part.substring(eq + 1) else ""
+        val dk = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k)
+        val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+        params[dk] = dv
+    }
+    val host = params["host"]?.trim().orEmpty()
+    if (!isValidRemoteHost(host)) return null
+    val port = params["port"]?.trim()?.toIntOrNull()?.coerceIn(1, 65535) ?: 38422
+    val pin = params["pin"]?.trim().orEmpty()
+    return ParsedPairUri(host = host, port = port, pin = pin)
+}
 
 @Serializable
 data class DiscoveredDesktop(
@@ -143,13 +181,9 @@ class RemoteController(context: Context) {
     }
 
     fun pairFromUri(raw: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
-        val parsed = runCatching { android.net.Uri.parse(raw.trim()) }.getOrNull()
-        val scheme = parsed?.scheme?.lowercase()
-        val hostParam = parsed?.getQueryParameter("host")?.trim().orEmpty()
-        val portParam = parsed?.getQueryParameter("port")?.toIntOrNull() ?: 38422
-        val pinParam = parsed?.getQueryParameter("pin")?.trim().orEmpty()
-        if ((scheme == "wetube" || scheme == "wetube-stream") && isValidHost(hostParam)) {
-            pairAndConnect(hostParam, portParam, pinParam, onResult)
+        val parsed = parsePairUri(raw)
+        if (parsed != null) {
+            pairAndConnect(parsed.host, parsed.port, parsed.pin, onResult)
         } else {
             lastError = "Invalid pairing link"
             onResult(false, lastError)
@@ -244,11 +278,7 @@ class RemoteController(context: Context) {
         results.values.toList()
     }
 
-    private fun isValidHost(host: String): Boolean {
-        val h = host.trim()
-        if (h.isEmpty() || h.length > 253) return false
-        return !h.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' || it == '@' || it.isISOControl() }
-    }
+    private fun isValidHost(host: String): Boolean = isValidRemoteHost(host)
 
     fun probeHostInfo(host: String, port: Int = 38422, onResult: (DiscoveredDesktop?) -> Unit) {
         val cleanHost = host.trim()

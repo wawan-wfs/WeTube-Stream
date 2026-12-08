@@ -173,6 +173,8 @@ import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.player.PlayerController
+import com.wfsproject.wetubestream.ui.DevicePosture
+import com.wfsproject.wetubestream.ui.rememberFoldState
 import com.wfsproject.wetubestream.ui.components.AudioFxSheet
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.LiveChatSheet
@@ -438,7 +440,8 @@ fun WatchScreen(
     val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     val bufferedFraction = (controller.bufferedPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     val swipeThresholdPx = with(density) { 80.dp.toPx() }
-    val isTabletWatch = !isFullscreen && !isInPip && cfg.screenWidthDp >= 840
+    val foldState = rememberFoldState()
+    val isTabletWatch = !isFullscreen && !isInPip && (cfg.screenWidthDp >= 840 || foldState.posture == DevicePosture.Book)
 
     val playerBox: @Composable (Modifier) -> Unit = { frameWrapper ->
         Box(modifier = frameWrapper) {
@@ -1564,6 +1567,9 @@ fun WatchScreen(
                         (!settings.hideRelated && bundle.related.isNotEmpty())
                     )
                 if (bundle != null && hasRightPane) {
+                    if (foldState.posture == DevicePosture.Book) {
+                        Spacer(Modifier.width(foldState.hingeSizeDp.dp.coerceAtLeast(12.dp)))
+                    }
                     LazyColumn(
                         modifier = Modifier.weight(0.36f).fillMaxHeight(),
                         contentPadding = PaddingValues(top = 12.dp, end = 16.dp, bottom = 36.dp)
@@ -1662,27 +1668,56 @@ fun WatchScreen(
                 }
             }
         } else {
+        val isTabletop = foldState.posture == DevicePosture.Tabletop && !isFullscreen && !isInPip
         Column(modifier = Modifier.fillMaxSize()) {
-            val playerFrameWrapper = when {
-                isFullscreen -> Modifier.fillMaxSize().background(Color.Black)
-                cfg.screenWidthDp > cfg.screenHeightDp -> {
-                    Modifier
+            if (isTabletop) {
+                Box(
+                    modifier = Modifier
                         .fillMaxWidth()
+                        .weight(0.48f)
                         .background(Color.Black)
                         .statusBarsPadding()
-                        .heightIn(max = (cfg.screenHeightDp * 0.45f).dp)
-                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                ) {
+                    playerBox(Modifier.fillMaxSize())
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            tr("mobile.tabletop_mode"),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
-                else -> Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().aspectRatio(16f / 9f)
-            }
+                Spacer(Modifier.height(foldState.hingeSizeDp.dp.coerceAtLeast(8.dp)))
+            } else {
+                val playerFrameWrapper = when {
+                    isFullscreen -> Modifier.fillMaxSize().background(Color.Black)
+                    cfg.screenWidthDp > cfg.screenHeightDp -> {
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .statusBarsPadding()
+                            .heightIn(max = (cfg.screenHeightDp * 0.45f).dp)
+                            .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                    }
+                    else -> Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().aspectRatio(16f / 9f)
+                }
 
-            playerBox(playerFrameWrapper)
+                playerBox(playerFrameWrapper)
+            }
 
             if (isFullscreen) {
                 return@Column
             }
 
-            if (controller.ambientMode) {
+            if (!isTabletop && controller.ambientMode) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1699,7 +1734,10 @@ fun WatchScreen(
             }
 
             if (bundle == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    if (isTabletop) Modifier.fillMaxWidth().weight(0.52f) else Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
                     if (controller.loading) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 return@Column
@@ -1709,7 +1747,8 @@ fun WatchScreen(
             val completedDownload = downloadManager.findCompletedForVideo(bundle.video.id)
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                modifier = (if (isTabletop) Modifier.fillMaxWidth().weight(0.52f) else Modifier.fillMaxSize())
+                    .navigationBarsPadding(),
                 contentPadding = PaddingValues(bottom = 28.dp)
             ) {
                 item {

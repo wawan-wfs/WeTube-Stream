@@ -100,6 +100,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -525,6 +526,7 @@ fun WeTubeApp(
                                             .widthIn(max = 520.dp)
                                             .height(40.dp)
                                             .clip(RoundedCornerShape(24.dp))
+                                            .testTag("top_search_btn")
                                             .clickable { searchOpen = true }
                                     ) {
                                         Row(
@@ -577,9 +579,12 @@ fun WeTubeApp(
                                     }
                                 }
                             }
-                            IconButton(onClick = {
-                                if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
+                                },
+                                modifier = Modifier.testTag("top_cast_btn")
+                            ) {
                                 Icon(
                                     if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                                     contentDescription = tr("mobile.cast_remote"),
@@ -587,7 +592,10 @@ fun WeTubeApp(
                                 )
                             }
                             if (!isTablet) {
-                                IconButton(onClick = { searchOpen = true }) {
+                                IconButton(
+                                    onClick = { searchOpen = true },
+                                    modifier = Modifier.testTag("top_search_btn")
+                                ) {
                                     Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                                 }
                             }
@@ -609,7 +617,10 @@ fun WeTubeApp(
                                     }
                                 }
                             }
-                            IconButton(onClick = { settingsOpen = true }) {
+                            IconButton(
+                                onClick = { settingsOpen = true },
+                                modifier = Modifier.testTag("top_settings_btn")
+                            ) {
                                 Icon(Icons.Default.Settings, contentDescription = tr("nav.settings"))
                             }
                         }
@@ -1374,7 +1385,8 @@ private fun PersistentMiniPlayerOverlay(
                             if (playerController.playerReady && !playerController.audioOnly) {
                                 AndroidView(
                                     factory = { ctx ->
-                                        (LayoutInflater.from(ctx).inflate(R.layout.pip_texture_player_view, null) as PlayerView).apply {
+                                        val parent = android.widget.FrameLayout(ctx)
+                                        (LayoutInflater.from(ctx).inflate(R.layout.pip_texture_player_view, parent, false) as PlayerView).apply {
                                             useController = false
                                             subtitleView?.visibility = View.GONE
                                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
