@@ -555,6 +555,12 @@ fn translated(key: &str) -> Option<[&'static str; 10]> {
         "mobile.show_storyboard" => ["Scrubbing thumbnails & heatmap", "Pratinjau geser & heatmap", "シーク時プレビューとヒートマップ", "탐색 미리보기 및 히트맵", "拖动预览缩略图与热度曲线", "Miniaturas y mapa de calor", "Miniaturas e mapa de calor", "Vorschau & Heatmap", "Aperçus et zones clés", "معاينة التمرير ومنحنى التفاعل"],
         "mobile.heatmap" => ["Most replayed heatmap", "Heatmap bagian paling sering diputar", "最もリプレイされた箇所", "가장 많이 다시 본 구간", "高能热度曲线", "Mapa de calor de repeticiones", "Mapa de calor das cenas", "Am häufigsten wiederholt", "Moments les plus rejoués", "خريطة المقاطع الأكثر إعادة"],
         "live.badge" => ["LIVE", "LIVE", "ライブ", "라이브", "直播", "EN VIVO", "AO VIVO", "LIVE", "EN DIRECT", "مباشر"],
+        "mobile.scan_qr" => ["Scan QR Code", "Pindai Kode QR", "QRコードをスキャン", "QR 코드 스캔", "扫描二维码", "Escanear código QR", "Escanear código QR", "QR-Code scannen", "Scanner le code QR", "مسح رمز QR"],
+        "mobile.scan_qr_hint" => ["Point the camera at the QR code shown in Desktop Cast", "Arahkan kamera ke kode QR di Cast Desktop", "デスクトップ版 Cast の QR コードを映してください", "데스크톱 Cast 화면의 QR 코드를 비추세요", "将相机对准桌面端 Cast 界面的二维码", "Apunta la cámara al código QR de Cast en el escritorio", "Aponte a câmera para o QR Code no Cast do computador", "Kamera auf den QR-Code in Desktop Cast richten", "Pointez la caméra vers le QR du Cast bureau", "وجّه الكاميرا نحو رمز QR في تطبيق سطح المكتب"],
+        "mobile.qr_from_gallery" => ["Choose QR image", "Pilih gambar QR", "QR画像を選択", "QR 이미지 선택", "从相册选择二维码", "Elegir imagen QR", "Escolher imagem QR", "QR-Bild wählen", "Choisir une image QR", "اختيار صورة QR"],
+        "mobile.lyrics" => ["Lyrics", "Lirik", "歌詞", "가사", "歌词", "Letra", "Letras", "Songtext", "Paroles", "كلمات الأغنية"],
+        "mobile.no_lyrics" => ["No synced lyrics (.lrc / .vtt) found for this track", "Lirik tersinkron (.lrc / .vtt) tidak ditemukan untuk lagu ini", "同期歌詞（.lrc / .vtt）が見つかりません", "이 트랙의 동기화된 가사(.lrc / .vtt)가 없습니다", "未找到此曲目的同步歌词（.lrc / .vtt）", "No se encontraron letras sincronizadas (.lrc / .vtt)", "Nenhuma letra sincronizada (.lrc / .vtt) encontrada", "Kein synchronisierter Songtext (.lrc / .vtt) gefunden", "Aucune parole synchronisée (.lrc / .vtt) trouvée", "لم يتم العثور على كلمات متزامنة (.lrc / .vtt)"],
+        "mobile.tabletop_mode" => ["Tabletop mode", "Mode Meja Lipat", "テーブルトップモード", "테이블탑 모드", "桌面悬停模式", "Modo mesa", "Modo mesa", "Tischmodus", "Mode chevalet", "وضع الطاولة"],
 
         _ => return None,
     })

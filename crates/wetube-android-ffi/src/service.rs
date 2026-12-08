@@ -261,6 +261,12 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.show_storyboard",
     "mobile.heatmap",
     "live.badge",
+    "mobile.scan_qr",
+    "mobile.scan_qr_hint",
+    "mobile.qr_from_gallery",
+    "mobile.lyrics",
+    "mobile.no_lyrics",
+    "mobile.tabletop_mode",
 ];
 
 #[derive(Serialize)]
