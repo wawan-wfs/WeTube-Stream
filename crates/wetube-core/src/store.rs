@@ -781,6 +781,14 @@ pub fn delete_profile(id: i64) {
     let _ = conn.execute("DELETE FROM profile_channels WHERE profile_id=?1", [id]);
 }
 
+pub fn rename_profile(id: i64, name: &str) {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let _ = db().lock().execute("UPDATE profiles SET name=?1 WHERE id=?2", params![clean, id]);
+}
+
 pub fn set_profile_channel(profile_id: i64, channel_id: &str, member: bool) {
     let conn = db().lock();
     let _ = if member {

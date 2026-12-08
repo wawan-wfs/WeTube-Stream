@@ -230,6 +230,35 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.eq_voice",
     "mobile.eq_cinema",
     "mobile.eq_night",
+    "mobile.pause",
+    "mobile.resume",
+    "mobile.paused",
+    "mobile.edit_group",
+    "mobile.top_channels",
+    "mobile.caption_styling",
+    "mobile.caption_size",
+    "mobile.caption_bg_opacity",
+    "mobile.default_speed",
+    "mobile.seek_step",
+    "mobile.remember_channel_speed",
+    "mobile.distraction_free",
+    "mobile.hide_live",
+    "mobile.hide_related",
+    "mobile.hide_comments",
+    "mobile.hide_view_counts",
+    "mobile.hide_description",
+    "mobile.hide_chapters",
+    "mobile.hide_watched_feed",
+    "mobile.dearrow_thumbnails",
+    "mobile.pinned",
+    "mobile.hearted",
+    "mobile.qr_pair",
+    "mobile.auto_advance",
+    "mobile.hd",
+    "mobile.four_k",
+    "mobile.subtitles_filter",
+    "mobile.creative_commons",
+    "mobile.show_storyboard",
 ];
 
 #[derive(Serialize)]
@@ -285,6 +314,28 @@ pub struct SettingsDto {
     pub resume_playback: bool,
     pub check_updates: bool,
     pub version: String,
+    pub dearrow_thumbnails: bool,
+    pub hide_live: bool,
+    pub hide_related: bool,
+    pub hide_view_counts: bool,
+    pub hide_comments: bool,
+    pub hide_description: bool,
+    pub hide_chapters: bool,
+    pub hide_watched_in_feed: bool,
+    pub default_speed: f64,
+    pub remember_speed_per_channel: bool,
+    pub seek_step: f64,
+    pub captions_enabled: bool,
+    pub captions_lang: String,
+    pub caption_size: u32,
+    pub caption_font: String,
+    pub caption_color: u32,
+    pub caption_bg_opacity: u32,
+    pub caption_edge: String,
+    pub show_storyboard: bool,
+    pub show_heatmap: bool,
+    pub shorts_autoadvance: bool,
+    pub sb_actions: std::collections::HashMap<String, String>,
 }
 
 fn current_settings_dto() -> SettingsDto {
@@ -323,6 +374,28 @@ fn current_settings_dto() -> SettingsDto {
         resume_playback: s.resume_playback,
         check_updates: s.check_updates,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        dearrow_thumbnails: s.dearrow_thumbnails,
+        hide_live: s.hide_live,
+        hide_related: s.hide_related,
+        hide_view_counts: s.hide_view_counts,
+        hide_comments: s.hide_comments,
+        hide_description: s.hide_description,
+        hide_chapters: s.hide_chapters,
+        hide_watched_in_feed: s.hide_watched_in_feed,
+        default_speed: s.default_speed,
+        remember_speed_per_channel: s.remember_speed_per_channel,
+        seek_step: s.seek_step,
+        captions_enabled: s.captions_enabled,
+        captions_lang: s.captions_lang.clone(),
+        caption_size: s.caption_size,
+        caption_font: s.caption_font.clone(),
+        caption_color: s.caption_color,
+        caption_bg_opacity: s.caption_bg_opacity,
+        caption_edge: s.caption_edge.clone(),
+        show_storyboard: s.show_storyboard,
+        show_heatmap: s.show_heatmap,
+        shorts_autoadvance: s.shorts_autoadvance,
+        sb_actions: s.sb_actions.clone(),
     }
 }
 
@@ -509,12 +582,13 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
     })
 }
 
-pub fn search_videos_filtered(
+pub fn search_videos_filtered_v2(
     query: &str,
     sort: i32,
     date: i32,
     duration: i32,
     kind: i32,
+    features_mask: i32,
     continuation: Option<&str>,
 ) -> String {
     let s = store::settings_snapshot();
@@ -534,8 +608,13 @@ pub fn search_videos_filtered(
             sort: sort.clamp(0, 3) as u8,
             date: date.clamp(0, 5) as u8,
             duration: duration.clamp(0, 3) as u8,
-            kind: kind.clamp(0, 3) as u8,
-            ..Default::default()
+            kind: kind.clamp(0, 4) as u8,
+            hd: (features_mask & 1) != 0,
+            subtitles: (features_mask & 2) != 0,
+            four_k: (features_mask & 4) != 0,
+            live: (features_mask & 8) != 0,
+            creative_commons: (features_mask & 16) != 0,
+            hdr: (features_mask & 32) != 0,
         };
         innertube::search(query.trim(), &filter)
     };
@@ -551,6 +630,17 @@ pub fn search_videos_filtered(
         }
         Err(e) => err_json(e.to_string()),
     }
+}
+
+pub fn search_videos_filtered(
+    query: &str,
+    sort: i32,
+    date: i32,
+    duration: i32,
+    kind: i32,
+    continuation: Option<&str>,
+) -> String {
+    search_videos_filtered_v2(query, sort, date, duration, kind, 0, continuation)
 }
 
 pub fn search_videos(query: &str, continuation: Option<&str>) -> String {
@@ -602,6 +692,24 @@ struct CaptionDto {
 }
 
 #[derive(Serialize)]
+struct StoryboardDto {
+    url_template: String,
+    width: u32,
+    height: u32,
+    count: u32,
+    cols: u32,
+    rows: u32,
+    interval_ms: u32,
+}
+
+#[derive(Serialize)]
+struct HeatmapPointDto {
+    start_secs: f64,
+    duration_secs: f64,
+    intensity: f32,
+}
+
+#[derive(Serialize)]
 struct SponsorSegmentDto {
     uuid: String,
     category: String,
@@ -644,6 +752,8 @@ struct WatchBundleDto {
     live_chat_token: Option<String>,
     live_chat_all_token: Option<String>,
     heatmap_peak_secs: Option<f64>,
+    heatmap: Vec<HeatmapPointDto>,
+    storyboard: Option<StoryboardDto>,
     user_rating: i8,
     qualities: Vec<u32>,
     selected_quality: u32,
@@ -865,12 +975,30 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
         })
         .collect();
 
+    let heatmap: Vec<HeatmapPointDto> = watch
+        .heatmap
+        .iter()
+        .map(|&(start_secs, duration_secs, intensity)| HeatmapPointDto {
+            start_secs,
+            duration_secs,
+            intensity,
+        })
+        .collect();
     let heatmap_peak_secs = watch
         .heatmap
         .iter()
         .filter(|(start, _, intensity)| *start > 15.0 && *intensity >= 0.7)
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map(|(start, _, _)| *start);
+    let storyboard = stream_info.storyboard.map(|sb| StoryboardDto {
+        url_template: sb.url_template,
+        width: sb.width,
+        height: sb.height,
+        count: sb.count,
+        cols: sb.cols,
+        rows: sb.rows,
+        interval_ms: sb.interval_ms,
+    });
     let user_rating = store::rating(vid);
 
     ok_json(WatchBundleDto {
@@ -909,6 +1037,8 @@ pub fn get_watch_bundle_inner(video_id: &str, quality: i32, audio_only: bool, re
         live_chat_token: watch.live_chat.as_ref().map(|c| c.0.clone()),
         live_chat_all_token: watch.live_chat.as_ref().map(|c| c.1.clone()),
         heatmap_peak_secs,
+        heatmap,
+        storyboard,
         user_rating,
         qualities,
         selected_quality: target_q,
@@ -1062,6 +1192,35 @@ pub fn clear_history() -> String {
     ok_json(true)
 }
 
+pub fn remove_history_item(video_id: &str) -> String {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return err_json("Empty video ID");
+    }
+    store::history_remove(vid);
+    ok_json(true)
+}
+
+pub fn get_channel_speed(channel_id: &str) -> String {
+    let cid = channel_id.trim();
+    ok_json(if cid.is_empty() { None } else { store::channel_speed(cid) })
+}
+
+pub fn set_channel_speed(channel_id: &str, speed: f64) -> String {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return err_json("Empty channel ID");
+    }
+    if speed <= 0.0 || !speed.is_finite() {
+        store::clear_channel_speed(cid);
+        ok_json(Option::<f64>::None)
+    } else {
+        let clamped = speed.clamp(0.25, 4.0);
+        store::set_channel_speed(cid, clamped);
+        ok_json(Some(clamped))
+    }
+}
+
 pub fn get_watch_insights() -> String {
     let wi = store::watch_insights();
     let top: Vec<Value> = wi
@@ -1188,6 +1347,28 @@ pub struct SettingsPatch {
     pub jump_ahead: Option<bool>,
     pub resume_playback: Option<bool>,
     pub check_updates: Option<bool>,
+    pub dearrow_thumbnails: Option<bool>,
+    pub hide_live: Option<bool>,
+    pub hide_related: Option<bool>,
+    pub hide_view_counts: Option<bool>,
+    pub hide_comments: Option<bool>,
+    pub hide_description: Option<bool>,
+    pub hide_chapters: Option<bool>,
+    pub hide_watched_in_feed: Option<bool>,
+    pub default_speed: Option<f64>,
+    pub remember_speed_per_channel: Option<bool>,
+    pub seek_step: Option<f64>,
+    pub captions_enabled: Option<bool>,
+    pub captions_lang: Option<String>,
+    pub caption_size: Option<u32>,
+    pub caption_font: Option<String>,
+    pub caption_color: Option<u32>,
+    pub caption_bg_opacity: Option<u32>,
+    pub caption_edge: Option<String>,
+    pub show_storyboard: Option<bool>,
+    pub show_heatmap: Option<bool>,
+    pub shorts_autoadvance: Option<bool>,
+    pub sb_actions: Option<std::collections::HashMap<String, String>>,
 }
 
 pub fn update_settings_patch(patch_json: &str) -> String {
@@ -1280,6 +1461,84 @@ pub fn update_settings_patch(patch_json: &str) -> String {
         }
         if let Some(v) = patch.check_updates {
             s.check_updates = v;
+        }
+        if let Some(v) = patch.dearrow_thumbnails {
+            s.dearrow_thumbnails = v;
+        }
+        if let Some(v) = patch.hide_live {
+            s.hide_live = v;
+        }
+        if let Some(v) = patch.hide_related {
+            s.hide_related = v;
+        }
+        if let Some(v) = patch.hide_view_counts {
+            s.hide_view_counts = v;
+        }
+        if let Some(v) = patch.hide_comments {
+            s.hide_comments = v;
+        }
+        if let Some(v) = patch.hide_description {
+            s.hide_description = v;
+        }
+        if let Some(v) = patch.hide_chapters {
+            s.hide_chapters = v;
+        }
+        if let Some(v) = patch.hide_watched_in_feed {
+            s.hide_watched_in_feed = v;
+        }
+        if let Some(v) = patch.default_speed
+            && v.is_finite()
+        {
+            s.default_speed = v.clamp(0.25, 4.0);
+        }
+        if let Some(v) = patch.remember_speed_per_channel {
+            s.remember_speed_per_channel = v;
+        }
+        if let Some(v) = patch.seek_step
+            && v.is_finite()
+        {
+            s.seek_step = v.clamp(1.0, 60.0);
+        }
+        if let Some(v) = patch.captions_enabled {
+            s.captions_enabled = v;
+        }
+        if let Some(v) = patch.captions_lang {
+            s.captions_lang = v.trim().to_string();
+        }
+        if let Some(v) = patch.caption_size {
+            s.caption_size = v.clamp(50, 300);
+        }
+        if let Some(v) = patch.caption_font
+            && matches!(v.as_str(), "sans" | "serif" | "mono" | "casual")
+        {
+            s.caption_font = v;
+        }
+        if let Some(v) = patch.caption_color {
+            s.caption_color = v & 0xFFFFFF;
+        }
+        if let Some(v) = patch.caption_bg_opacity {
+            s.caption_bg_opacity = v.min(100);
+        }
+        if let Some(v) = patch.caption_edge
+            && matches!(v.as_str(), "outline-shadow" | "outline" | "shadow" | "none")
+        {
+            s.caption_edge = v;
+        }
+        if let Some(v) = patch.show_storyboard {
+            s.show_storyboard = v;
+        }
+        if let Some(v) = patch.show_heatmap {
+            s.show_heatmap = v;
+        }
+        if let Some(v) = patch.shorts_autoadvance {
+            s.shorts_autoadvance = v;
+        }
+        if let Some(map) = patch.sb_actions {
+            for (k, val) in map {
+                if matches!(val.as_str(), "skip" | "ask" | "show" | "off") {
+                    s.sb_actions.insert(k, val);
+                }
+            }
         }
     });
     ok_json(current_settings_dto())
@@ -1382,6 +1641,24 @@ pub fn get_online_playlist(playlist_id: &str) -> String {
                 "videos": videos,
                 "continuation": pl.continuation,
                 "is_saved": store::is_playlist_saved(&pl.info.id),
+            }))
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn get_online_playlist_more(continuation: &str) -> String {
+    let tok = continuation.trim();
+    if tok.is_empty() {
+        return ok_json(json!({ "videos": [], "continuation": Value::Null }));
+    }
+    let s = store::settings_snapshot();
+    match innertube::browse_continue(tok) {
+        Ok(page) => {
+            let (videos, _, _) = split_items(page.items, &s);
+            ok_json(json!({
+                "videos": videos,
+                "continuation": page.continuation,
             }))
         }
         Err(e) => err_json(e.to_string()),
@@ -1601,6 +1878,15 @@ pub fn delete_profile(id: i64) -> String {
     ok_json(true)
 }
 
+pub fn rename_profile(id: i64, name: &str) -> String {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return err_json("Group name cannot be empty");
+    }
+    store::rename_profile(id, clean);
+    ok_json(true)
+}
+
 pub fn set_profile_channel(profile_id: i64, channel_id: &str, member: bool) -> String {
     let cid = channel_id.trim();
     if cid.is_empty() {
@@ -1734,5 +2020,34 @@ mod tests {
             assert_ne!(en, key, "Missing English translation for mobile key {key}");
             assert!(!i18n::t_for("id", key).is_empty(), "Empty Indonesian translation for {key}");
         }
+    }
+
+    #[test]
+    fn profile_rename_channel_speed_and_extended_patch_work() {
+        ensure_test_dir();
+        let created: Value = serde_json::from_str(&create_profile("Gaming", 0xFF0033)).unwrap();
+        let pid = created["data"]["id"].as_i64().unwrap();
+        let renamed: Value = serde_json::from_str(&rename_profile(pid, "Pro Gaming")).unwrap();
+        assert_eq!(renamed["ok"], true);
+        let list: Value = serde_json::from_str(&get_profiles()).unwrap();
+        assert!(list["data"].as_array().unwrap().iter().any(|p| p["id"] == pid && p["name"] == "Pro Gaming"));
+        delete_profile(pid);
+
+        let spd: Value = serde_json::from_str(&set_channel_speed("UCtestSpd1", 1.75)).unwrap();
+        assert_eq!(spd["data"], 1.75);
+        let got: Value = serde_json::from_str(&get_channel_speed("UCtestSpd1")).unwrap();
+        assert_eq!(got["data"], 1.75);
+        let cleared: Value = serde_json::from_str(&set_channel_speed("UCtestSpd1", 0.0)).unwrap();
+        assert!(cleared["data"].is_null());
+
+        let patched: Value = serde_json::from_str(&update_settings_patch(
+            r#"{"dearrow_thumbnails":true,"default_speed":1.25,"seek_step":15.0,"hide_related":true,"caption_size":140,"sb_actions":{"sponsor":"ask"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(patched["ok"], true);
+        assert_eq!(patched["data"]["dearrow_thumbnails"], true);
+        assert_eq!(patched["data"]["hide_related"], true);
+        assert_eq!(patched["data"]["caption_size"], 140);
+        assert_eq!(patched["data"]["sb_actions"]["sponsor"], "ask");
     }
 }

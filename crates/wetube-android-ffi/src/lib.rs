@@ -675,3 +675,86 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setPro
         Err(e) => service::err_json(e),
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideosFilteredV2(
+    mut env: JNIEnv,
+    _cls: JClass,
+    query: JString,
+    sort: jint,
+    date: jint,
+    duration: jint,
+    kind: jint,
+    features_mask: jint,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match (get_str(env, query), get_str(env, continuation)) {
+        (Ok(q), Ok(c)) => {
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            service::search_videos_filtered_v2(&q, sort, date, duration, kind, features_mask, cont)
+        }
+        (Err(e), _) | (_, Err(e)) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeHistoryItem(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::remove_history_item(&vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_renameProfile(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+    name: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, name) {
+        Ok(nm) => service::rename_profile(id, &nm),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannelSpeed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, channel_id) {
+        Ok(cid) => service::get_channel_speed(&cid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setChannelSpeed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    speed: jdouble,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, channel_id) {
+        Ok(cid) => service::set_channel_speed(&cid, speed),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnlinePlaylistMore(
+    mut env: JNIEnv,
+    _cls: JClass,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, continuation) {
+        Ok(tok) => service::get_online_playlist_more(&tok),
+        Err(e) => service::err_json(e),
+    })
+}
