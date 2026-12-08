@@ -83,14 +83,14 @@ jobs:
           cp target/armv7-linux-androideabi/release/libwetube_android_ffi.so mobile/android/app/src/main/jniLibs/armeabi-v7a/
           cp target/x86_64-linux-android/release/libwetube_android_ffi.so mobile/android/app/src/main/jniLibs/x86_64/
 
-      - name: Gradle Lint (debug)
+      - name: Android JVM Unit Tests & Lint (debug)
         working-directory: mobile/android
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
         run: |
           chmod +x gradlew
           for attempt in 1 2; do
-            if ./gradlew lintDebug --no-daemon --stacktrace; then
+            if ./gradlew testDebugUnitTest lintDebug --no-daemon --stacktrace; then
               exit 0
             fi
             if [ "$attempt" -eq 2 ]; then
