@@ -479,11 +479,17 @@ fn agent() -> ureq::Agent {
     {
         return cached_agent.clone();
     }
+    let ip_family = if ipv4 {
+        ureq::config::IpFamily::Ipv4Only
+    } else {
+        ureq::config::IpFamily::Any
+    };
     let mut b = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .ip_family(crate::store::ip_family())
+        .ip_family(ip_family)
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
-        .timeout_recv_body(Some(std::time::Duration::from_secs(30)));
+        .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
+        .timeout_recv_body(None);
     // video data goes through the user's proxy too (HTTP or SOCKS)
     if !proxy.is_empty()
         && let Ok(parsed) = ureq::Proxy::new(&proxy)

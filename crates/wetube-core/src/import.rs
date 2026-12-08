@@ -175,13 +175,16 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
             }
         }
         for cs in v["channel_speeds"].as_array().into_iter().flatten() {
-            if let (Some(cid), Some(spd)) = (cs["channel_id"].as_str(), cs["speed"].as_f64()) {
+            if let (Some(cid), Some(spd)) = (cs["channel_id"].as_str(), cs["speed"].as_f64())
+                && spd.is_finite()
+                && (0.25..=4.0).contains(&spd)
+            {
                 store::set_channel_speed(cid, spd);
             }
         }
         let now_ts = crate::api::json::now();
         for q in v["search_history"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            store::search_history_merge_remote(q, now_ts);
+            store::search_history_restore(q, now_ts);
         }
         for r in v["ratings"].as_array().into_iter().flatten() {
             if let (Some(vid), Some(val)) = (r["video_id"].as_str(), r["rating"].as_i64()) {
@@ -209,7 +212,6 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
             if s.is_object() {
                 // a backup from another version keeps UI/playback preferences but never
                 // overwrites machine-local executables, directories, or network/remote security settings
-                let imported = store::settings_from_value(s.clone());
                 store::update_settings(|cur| {
                     let ytdlp_path = cur.ytdlp_path.clone();
                     let external_player = cur.external_player.clone();
@@ -222,7 +224,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                     let remote_require_pin = cur.remote_require_pin;
                     let remote_port = cur.remote_port;
                     let remote_device_name = cur.remote_device_name.clone();
-                    *cur = imported;
+                    *cur = store::merge_settings_value(cur, s.clone());
                     cur.ytdlp_path = ytdlp_path;
                     cur.external_player = external_player;
                     cur.download_dir = download_dir;

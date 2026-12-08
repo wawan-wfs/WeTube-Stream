@@ -185,7 +185,11 @@ fn extract_url_expire_secs(url: &str) -> Option<i64> {
 
 fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
     let mut earliest = now_unix + CACHE_TTL_SECS;
-    for url in info.hls_url.iter().chain(info.video.iter().chain(info.audio.iter()).map(|f| &f.url)) {
+    for url in info
+        .hls_url
+        .iter()
+        .chain(info.video.iter().chain(info.audio.iter()).chain(info.muxed.iter()).map(|f| &f.url))
+    {
         if let Some(exp) = extract_url_expire_secs(url) {
             earliest = earliest.min(exp - 300);
         }

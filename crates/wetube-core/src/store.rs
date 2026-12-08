@@ -379,6 +379,26 @@ pub(crate) fn settings_from_value(raw: serde_json::Value) -> Settings {
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default()
 }
 
+/// Merges partial backup JSON keys onto existing settings so omitted fields keep their values.
+pub(crate) fn merge_settings_value(cur: &Settings, raw: serde_json::Value) -> Settings {
+    let serde_json::Value::Object(stored) = raw else { return cur.clone() };
+    let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(cur) else {
+        return cur.clone();
+    };
+    for (k, v) in stored {
+        if !merged.contains_key(&k) {
+            continue;
+        }
+        let prev = merged.insert(k.clone(), v);
+        if serde_json::from_value::<Settings>(serde_json::Value::Object(merged.clone())).is_err() {
+            if let Some(p) = prev {
+                merged.insert(k, p);
+            }
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| cur.clone())
+}
+
 fn write_settings_file(s: &Settings) -> Result<()> {
     let path = settings_file();
     let tmp = path.with_extension("json.tmp");
@@ -395,10 +415,24 @@ fn normalize_settings(s: &mut Settings) {
             s.default_quality = 1080;
         }
     }
-    s.ui_scale = s.ui_scale.clamp(0.75, 1.5);
-    if s.ui_scale == 0.0 {
+    if !s.ui_scale.is_finite() || s.ui_scale <= 0.0 {
         s.ui_scale = 1.0;
+    } else {
+        s.ui_scale = s.ui_scale.clamp(0.75, 1.5);
     }
+    if !s.default_speed.is_finite() {
+        s.default_speed = 1.0;
+    } else {
+        s.default_speed = s.default_speed.clamp(0.25, 4.0);
+    }
+    if !s.seek_step.is_finite() {
+        s.seek_step = 5.0;
+    } else {
+        s.seek_step = s.seek_step.clamp(1.0, 60.0);
+    }
+    s.caption_size = s.caption_size.clamp(20, 120);
+    s.caption_opacity = s.caption_opacity.min(100);
+    s.caption_bg_opacity = s.caption_bg_opacity.min(100);
     if !matches!(s.audio_preset.as_str(), "flat" | "cinema" | "voice" | "bass" | "night") {
         s.audio_preset = "flat".into();
     }
@@ -1009,6 +1043,18 @@ pub fn search_history_merge_remote(q: &str, at: i64) -> bool {
     db().lock().execute("INSERT OR IGNORE INTO search_history VALUES (?1, ?2)", params![q.trim(), at]).map(|n| n > 0).unwrap_or(false)
 }
 
+/// Restores a search query from a backup file regardless of current tracking toggle.
+pub fn search_history_restore(q: &str, at: i64) -> bool {
+    let trimmed = q.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    db().lock()
+        .execute("INSERT OR IGNORE INTO search_history VALUES (?1, ?2)", params![trimmed, at])
+        .map(|n| n > 0)
+        .unwrap_or(false)
+}
+
 pub fn search_history_remove(q: &str) {
     let _ = db().lock().execute("DELETE FROM search_history WHERE query=?1", [q]);
 }
@@ -1062,7 +1108,7 @@ pub fn playlist_create(name: &str) -> i64 {
 }
 
 pub fn playlist_rename(id: i64, name: &str) {
-    let _ = db().lock().execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]);
+    let _ = db().lock().execute("UPDATE playlists SET name=?2 WHERE id=?1 AND protected=0", params![id, name]);
 }
 
 pub fn playlist_delete(id: i64) {
@@ -1251,7 +1297,10 @@ pub fn all_ratings() -> Vec<(String, i8)> {
     rows.filter_map(Result::ok)
         .filter_map(|(k, v)| {
             let vid = k.strip_prefix("rating:")?.to_string();
-            let val = v.parse::<i8>().ok()?;
+            let val = serde_json::from_str::<String>(&v)
+                .ok()
+                .and_then(|s| s.parse::<i8>().ok())
+                .or_else(|| v.parse::<i8>().ok())?;
             Some((vid, val))
         })
         .collect()
@@ -1593,8 +1642,8 @@ fn redact_diagnostic_line(line: &str) -> String {
             let pos = cursor + rel;
             let after_scheme = pos + scheme.len();
             let rest = &s[after_scheme..];
-            let host_end = rest.find(['/', ' ', '\t', '"', '\'']).unwrap_or(rest.len());
-            if let Some(at) = rest[..host_end].find('@') {
+            let host_end = rest.find(['/', '?', '#', ' ', '\t', '"', '\'']).unwrap_or(rest.len());
+            if let Some(at) = rest[..host_end].rfind('@') {
                 if &rest[..at] == "<redacted>" {
                     cursor = after_scheme + at + 1;
                 } else {
@@ -1865,13 +1914,23 @@ mod settings_tests {
 
     #[test]
     fn redact_diagnostic_line_handles_multiple_credential_urls_without_looping() {
-        let line = "proxy https://ok.example/path and http://alice:s3cr3t@proxy.local:8080/foo socks5://bob:pw@127.0.0.1:1080";
+        let line = "proxy https://ok.example/path?email=a@b.com and http://alice:s3@r3t@proxy.local:8080/foo socks5://bob:pw@127.0.0.1:1080";
         let redacted = super::redact_diagnostic_line(line);
         assert!(!redacted.contains("alice"));
-        assert!(!redacted.contains("s3cr3t"));
+        assert!(!redacted.contains("s3@r3t"));
         assert!(!redacted.contains("bob:pw"));
+        assert!(redacted.contains("https://ok.example/path?email=a@b.com"));
         assert!(redacted.contains("http://<redacted>@proxy.local:8080/foo"));
         assert!(redacted.contains("socks5://<redacted>@127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn all_ratings_unwraps_json_encoded_values() {
+        let _guard = super::STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::set_rating("ratTestVid01", 1);
+        assert_eq!(super::rating("ratTestVid01"), 1);
+        let all = super::all_ratings();
+        assert!(all.iter().any(|(v, r)| v == "ratTestVid01" && *r == 1));
     }
 
     #[test]

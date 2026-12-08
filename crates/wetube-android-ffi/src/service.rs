@@ -259,6 +259,8 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.subtitles_filter",
     "mobile.creative_commons",
     "mobile.show_storyboard",
+    "mobile.heatmap",
+    "live.badge",
 ];
 
 #[derive(Serialize)]
@@ -387,7 +389,7 @@ fn current_settings_dto() -> SettingsDto {
         seek_step: s.seek_step,
         captions_enabled: s.captions_enabled,
         captions_lang: s.captions_lang.clone(),
-        caption_size: s.caption_size,
+        caption_size: core_pts_to_android_pct(s.caption_size),
         caption_font: s.caption_font.clone(),
         caption_color: s.caption_color,
         caption_bg_opacity: s.caption_bg_opacity,
@@ -450,14 +452,47 @@ struct FeedPayload {
     continuation: Option<String>,
 }
 
+fn core_pts_to_android_pct(pts: u32) -> u32 {
+    (((pts.clamp(20, 120) as f32) / 40.0) * 100.0).round() as u32
+}
+
+fn android_pct_to_core_pts(pct: u32) -> u32 {
+    (((pct.clamp(50, 300) as f32) / 100.0) * 40.0).round() as u32
+}
+
+fn is_watched_completed(v: &VideoItem, watched: &std::collections::HashMap<String, (f64, f64)>) -> bool {
+    watched
+        .get(&v.id)
+        .is_some_and(|&(prog, dur)| dur > 0.0 && (prog / dur) >= 0.90)
+}
+
+fn filter_feed_videos(videos: Vec<VideoItem>, s: &store::Settings) -> Vec<VideoItem> {
+    if !s.hide_watched_in_feed {
+        return videos;
+    }
+    let watched = store::progress_map();
+    videos
+        .into_iter()
+        .filter(|v| !is_watched_completed(v, &watched))
+        .collect()
+}
+
 fn split_items(items: Vec<Item>, s: &store::Settings) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
+    let watched = if s.hide_watched_in_feed {
+        Some(store::progress_map())
+    } else {
+        None
+    };
     let mut videos = Vec::new();
     let mut channels = Vec::new();
     let mut playlists = Vec::new();
     for item in items {
         match item {
             Item::Video(v) => {
-                if !store::is_filtered(&v, s) {
+                let watched_hide = watched
+                    .as_ref()
+                    .is_some_and(|m| is_watched_completed(&v, m));
+                if !watched_hide && !store::is_filtered(&v, s) {
                     videos.push(v);
                 }
             }
@@ -526,11 +561,11 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
             subs_feed = feed::refresh(None, |_, _| {}).0;
         }
         if !subs_feed.is_empty() {
-            let videos: Vec<VideoItem> = subs_feed
+            let filtered: Vec<VideoItem> = subs_feed
                 .into_iter()
                 .filter(|v| !store::is_filtered(v, &s))
-                .take(80)
                 .collect();
+            let videos: Vec<VideoItem> = filter_feed_videos(filtered, &s).into_iter().take(80).collect();
             return ok_json(FeedPayload {
                 videos,
                 channels: Vec::new(),
@@ -571,6 +606,7 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
             break;
         }
     }
+    let videos = filter_feed_videos(videos, &s);
     if videos.is_empty() {
         return err_json("Could not load home feed");
     }
@@ -1077,7 +1113,7 @@ pub fn get_channel_tab(channel_id: &str, tab_params: Option<&str>) -> String {
                 "videos": videos,
                 "playlists": playlists,
                 "continuation": cp.page.continuation,
-                "is_subscribed": store::is_subscribed(cid),
+                "is_subscribed": store::is_subscribed(&cp.info.id),
             }))
         }
         Err(e) => err_json(e.to_string()),
@@ -1140,9 +1176,12 @@ pub fn get_subscriptions_feed(refresh: bool) -> String {
             cached
         }
     };
-    let filtered: Vec<VideoItem> = videos
+    let filtered_raw: Vec<VideoItem> = videos
         .into_iter()
         .filter(|v| !store::is_filtered(v, &s))
+        .collect();
+    let filtered: Vec<VideoItem> = filter_feed_videos(filtered_raw, &s)
+        .into_iter()
         .take(150)
         .collect();
     ok_json(filtered)
@@ -1252,6 +1291,7 @@ pub fn get_playlists() -> String {
                 "id": p.id,
                 "name": p.name,
                 "count": p.count,
+                "protected": p.protected,
             })
         })
         .collect();
@@ -1506,7 +1546,7 @@ pub fn update_settings_patch(patch_json: &str) -> String {
             s.captions_lang = v.trim().to_string();
         }
         if let Some(v) = patch.caption_size {
-            s.caption_size = v.clamp(50, 300);
+            s.caption_size = android_pct_to_core_pts(v);
         }
         if let Some(v) = patch.caption_font
             && matches!(v.as_str(), "sans" | "serif" | "mono" | "casual")
@@ -1903,7 +1943,7 @@ pub fn get_shorts_feed(continuation: Option<&str>) -> String {
         Ok((items, cont)) if !items.is_empty() => {
             let videos: Vec<VideoItem> = items
                 .into_iter()
-                .filter(|v| !store::is_filtered(v, &s))
+                .filter(|v| !store::is_filtered(&VideoItem { is_short: false, ..v.clone() }, &s))
                 .collect();
             ok_json(FeedPayload {
                 videos,
@@ -1916,7 +1956,9 @@ pub fn get_shorts_feed(continuation: Option<&str>) -> String {
             let filter = innertube::SearchFilter::default();
             match innertube::search("#shorts", &filter) {
                 Ok(p) => {
-                    let (mut videos, channels, playlists) = split_items(p.items, &s);
+                    let mut s_no_short_hide = s.as_ref().clone();
+                    s_no_short_hide.hide_shorts = false;
+                    let (mut videos, channels, playlists) = split_items(p.items, &s_no_short_hide);
                     let shorts_only: Vec<VideoItem> = videos
                         .iter()
                         .filter(|v| v.is_short || v.duration_secs.map(|d| d <= 90).unwrap_or(false))
@@ -2049,5 +2091,40 @@ mod tests {
         assert_eq!(patched["data"]["hide_related"], true);
         assert_eq!(patched["data"]["caption_size"], 140);
         assert_eq!(patched["data"]["sb_actions"]["sponsor"], "ask");
+    }
+
+    #[test]
+    fn partial_video_item_and_watched_filter_and_caption_scale_work() {
+        ensure_test_dir();
+        // Simulates Kotlin Json(encodeDefaults = false) omitting default booleans
+        let minimal_json = r#"{"id":"partVid1234","title":"Partial Video","channel_name":"Chan"}"#;
+        let prog: Value = serde_json::from_str(&record_progress(minimal_json, 95.0, 100.0)).unwrap();
+        assert_eq!(prog["ok"], true);
+        let note: Value = serde_json::from_str(&add_note(minimal_json, 12.0, "Check point")).unwrap();
+        assert_eq!(note["ok"], true);
+        let nid = note["data"]["id"].as_i64().unwrap();
+        delete_note(nid);
+
+        assert_eq!(super::core_pts_to_android_pct(super::android_pct_to_core_pts(100)), 100);
+        assert_eq!(super::core_pts_to_android_pct(super::android_pct_to_core_pts(140)), 140);
+
+        let mut s = store::settings_snapshot().as_ref().clone();
+        s.hide_watched_in_feed = true;
+        let watched_vid = wetube_core::api::types::VideoItem {
+            id: "partVid1234".into(),
+            title: "Partial Video".into(),
+            ..Default::default()
+        };
+        let fresh_vid = wetube_core::api::types::VideoItem {
+            id: "freshVid999".into(),
+            title: "Fresh".into(),
+            ..Default::default()
+        };
+        let kept = super::filter_feed_videos(vec![watched_vid, fresh_vid], &s);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "freshVid999");
+
+        let pls: Value = serde_json::from_str(&get_playlists()).unwrap();
+        assert!(pls["data"].as_array().unwrap().iter().any(|p| p["protected"].is_boolean()));
     }
 }

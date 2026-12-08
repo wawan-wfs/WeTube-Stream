@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct VideoItem {
     pub id: String,
     pub title: String,
@@ -21,6 +22,7 @@ pub struct VideoItem {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ChannelItem {
     pub id: String,
     pub name: String,
@@ -32,6 +34,7 @@ pub struct ChannelItem {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct PlaylistItem {
     pub id: String,
     pub title: String,

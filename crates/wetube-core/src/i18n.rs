@@ -553,6 +553,8 @@ fn translated(key: &str) -> Option<[&'static str; 10]> {
         "mobile.subtitles_filter" => ["Subtitles / CC", "Subtitle / CC", "字幕あり", "자막 있음", "有字幕", "Subtítulos", "Legendas", "Untertitel", "Sous-titres", "ترجمة"],
         "mobile.creative_commons" => ["Creative Commons", "Creative Commons", "クリエイティブ・コモンズ", "크리에이티브 커먼즈", "知识共享", "Creative Commons", "Creative Commons", "Creative Commons", "Creative Commons", "المشاع الإبداعي"],
         "mobile.show_storyboard" => ["Scrubbing thumbnails & heatmap", "Pratinjau geser & heatmap", "シーク時プレビューとヒートマップ", "탐색 미리보기 및 히트맵", "拖动预览缩略图与热度曲线", "Miniaturas y mapa de calor", "Miniaturas e mapa de calor", "Vorschau & Heatmap", "Aperçus et zones clés", "معاينة التمرير ومنحنى التفاعل"],
+        "mobile.heatmap" => ["Most replayed heatmap", "Heatmap bagian paling sering diputar", "最もリプレイされた箇所", "가장 많이 다시 본 구간", "高能热度曲线", "Mapa de calor de repeticiones", "Mapa de calor das cenas", "Am häufigsten wiederholt", "Moments les plus rejoués", "خريطة المقاطع الأكثر إعادة"],
+        "live.badge" => ["LIVE", "LIVE", "ライブ", "라이브", "直播", "EN VIVO", "AO VIVO", "LIVE", "EN DIRECT", "مباشر"],
 
         _ => return None,
     })
