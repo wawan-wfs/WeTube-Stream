@@ -770,7 +770,61 @@ impl Render for ShortsPage {
                         .focus_visible(move |s| s.border_color(p.text))
                         .on_click(move |_, window, cx| {
                         navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
-                    })),
+                    }))
+                    .child({
+                        let auto_on = store::settings_snapshot().shorts_autoadvance;
+                        action("sh-auto", "fast-forward", if auto_on { "Auto" } else { "Loop" }.into(), cx)
+                            .focusable()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label("Toggle Shorts Auto-Advance")
+                            .border_1()
+                            .border_color(transparent_black())
+                            .rounded_lg()
+                            .focus_visible(move |s| s.border_color(p.text))
+                            .when(auto_on, |d| d.text_color(p.accent))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                let next = !store::settings_snapshot().shorts_autoadvance;
+                                store::update_settings(|s| s.shorts_autoadvance = next);
+                                player(cx).update(cx, |p, _| p.set_loop(!next));
+                                toast(cx, if next { "Shorts auto-advance enabled" } else { "Shorts loop enabled" });
+                                cx.notify();
+                            }))
+                    })
+                    .child({
+                        let cc_on = player(cx).read(cx).caption.is_some();
+                        let has_cc = player(cx).read(cx).streams.as_ref().map(|s| !s.captions.is_empty()).unwrap_or(false);
+                        action("sh-cc", "captions", "CC".into(), cx)
+                            .focusable()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label("Toggle Shorts Captions")
+                            .border_1()
+                            .border_color(transparent_black())
+                            .rounded_lg()
+                            .focus_visible(move |s| s.border_color(p.text))
+                            .when(cc_on, |d| d.text_color(p.accent))
+                            .when(!has_cc && !cc_on, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                let toggled = player(cx).update(cx, |p, cx| {
+                                    if p.caption.is_some() {
+                                        p.set_caption(None, cx);
+                                        Some(false)
+                                    } else if p.streams.as_ref().is_some_and(|s| !s.captions.is_empty()) {
+                                        p.set_caption(Some(0), cx);
+                                        Some(true)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                match toggled {
+                                    Some(true) => toast(cx, "Captions enabled"),
+                                    Some(false) => toast(cx, "Captions hidden"),
+                                    None => toast(cx, "No captions available"),
+                                }
+                                cx.notify();
+                            }))
+                    }),
             )
             .when(self.show_comments, |d| {
                 let b = self.comments_bounds.clone();

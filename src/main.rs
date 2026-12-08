@@ -6,6 +6,7 @@ mod downloads;
 mod links;
 mod os_desktop;
 mod player;
+mod qr;
 mod remote;
 mod ui;
 mod updater;
@@ -202,6 +203,7 @@ fn main() {
                                 os_desktop::DesktopEvent::Quit => {
                                     os_desktop::mark_quitting();
                                     player::controller::player(cx).update(cx, |p, _| p.save_progress(true));
+                                    remote::stop();
                                     os_desktop::shutdown();
                                     cx.quit();
                                 }

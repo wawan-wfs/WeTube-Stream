@@ -60,6 +60,7 @@ pub struct WatchPage {
     transcript_scroll: ScrollHandle,
     transcript_ticker: Option<Task<()>>,
     transcript_shown: Option<usize>,
+    transcript_follow: bool,
     note_input: Entity<InputState>,
     note_tag: &'static str,
     show_original_title: bool,
@@ -182,6 +183,7 @@ impl WatchPage {
             transcript_scroll: ScrollHandle::new(),
             transcript_ticker: None,
             transcript_shown: None,
+            transcript_follow: true,
             note_input,
             note_tag: "",
             show_original_title: false,
@@ -222,6 +224,7 @@ impl WatchPage {
         let now = player(cx).read(cx).time.max(0.0);
         let item = self.current_video_item(cx);
         store::video_note_add(&item, now, &body);
+        player(cx).update(cx, |p, _| p.refresh_note_markers());
         toast(cx, format!("Saved note at {}", crate::api::json::format_duration(now as u64)));
         cx.refresh_windows();
     }
@@ -731,6 +734,84 @@ impl WatchPage {
 
     fn render_info(&mut self, w: &WatchInfo, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
+        if let Some(local_path) = w.id.strip_prefix("local:") {
+            let local_p = local_path.to_string();
+            let note_count = store::video_notes_for(&w.id).len();
+            let notes_label: SharedString = if note_count > 0 {
+                format!("{} ({note_count})", crate::i18n::t("watch.notes")).into()
+            } else {
+                crate::i18n::t("watch.notes").into()
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .pt_3()
+                .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(p.text).child(w.title.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded_xl()
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .size(px(40.))
+                                        .flex_none()
+                                        .rounded_lg()
+                                        .bg(p.chip)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("music").size_5().text_color(p.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(w.channel.name.clone()))
+                                        .child(div().text_xs().text_color(p.text2).truncate().child(local_path.to_string())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(pill("lm-folder", Some("folder-open"), "Show in folder", cx).on_click(move |_, _, cx| {
+                                    crate::ui::app::reveal_in_folder(&local_p, cx);
+                                }))
+                                .child(pill("lm-gallery", Some("music"), "Music Gallery", cx).on_click(|_, window, cx| {
+                                    navigate(Route::Downloads, window, cx);
+                                }))
+                                .child(
+                                    pill("lm-notes", Some("bookmark"), notes_label, cx)
+                                        .when(notes_open(), |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
+                                        .on_click(|_, _, cx| {
+                                            let next = !notes_open();
+                                            NOTES_OPEN.store(next, std::sync::atomic::Ordering::SeqCst);
+                                            cx.refresh_windows();
+                                        }),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
         let s = store::settings_snapshot();
         let subscribed = store::is_subscribed(&w.channel.id);
         let rating = store::rating(&w.id);
@@ -1461,6 +1542,7 @@ impl WatchPage {
         }
         let now = player(cx).read(cx).time;
         let q = self.transcript_filter.read(cx).value().trim().to_lowercase();
+        let prev_shown = self.transcript_shown;
         let active_idx = self.transcript.as_ref().and_then(|t| t.ready()).and_then(|cues| {
             cues.iter().rposition(|c| c.start <= now + 0.1)
         });
@@ -1495,12 +1577,17 @@ impl WatchPage {
             Some(Load::Ready(cues)) => {
                 let mut list = div().id("tr-list").flex().flex_col().max_h(px(420.)).overflow_y_scroll().track_scroll(&self.transcript_scroll).py_1();
                 let mut count = 0usize;
+                let mut active_row = None;
                 for (i, cue) in cues.iter().enumerate() {
                     if !q.is_empty() && !cue.text.to_lowercase().contains(&q) {
                         continue;
                     }
+                    let row_idx = count;
                     count += 1;
                     let active = active_idx == Some(i);
+                    if active {
+                        active_row = Some(row_idx);
+                    }
                     let start = cue.start;
                     let ts_str = crate::api::json::format_duration(start.max(0.0) as u64);
                     let quote_str = format!("[{ts_str}] \"{}\"", cue.text);
@@ -1539,6 +1626,10 @@ impl WatchPage {
                 }
                 if count == 0 {
                     list = list.child(div().p_4().text_sm().text_color(p.text2).child("No matching lines."));
+                } else if self.transcript_follow && prev_shown != active_idx {
+                    if let Some(row_idx) = active_row {
+                        self.transcript_scroll.scroll_to_item(row_idx);
+                    }
                 }
                 nested_scroll("tr-wrap", list).into_any_element()
             }
@@ -1579,6 +1670,14 @@ impl WatchPage {
                                 .flex()
                                 .items_center()
                                 .gap_1()
+                                .child(
+                                    pill("tr-follow", Some("locate-fixed"), "Follow", cx)
+                                        .when(self.transcript_follow, |d| d.bg(p.chip_active_bg).text_color(p.chip_active_fg))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.transcript_follow = !this.transcript_follow;
+                                            cx.notify();
+                                        })),
+                                )
                                 .when(tracks.len() > 1, |d| {
                                     let tracks = tracks.clone();
                                     let page = page.clone();
@@ -1698,6 +1797,7 @@ impl WatchPage {
                         .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(body_owned))
                         .child(icon_button(SharedString::from(format!("wnd-{nid}")), "trash-2", cx).on_click(move |_, _, cx| {
                             store::video_note_delete(nid);
+                            player(cx).update(cx, |p, _| p.refresh_note_markers());
                             cx.refresh_windows();
                         })),
                 );
@@ -2089,7 +2189,7 @@ impl Render for WatchPage {
         let primary_info: AnyElement = match (&self.info, &info) {
             (_, Some(w)) => {
                 let i = self.render_info(w, cx);
-                if ui.zen {
+                if ui.zen || w.id.starts_with("local:") {
                     i
                 } else {
                     let c = self.render_comments(w, cx);
@@ -2103,8 +2203,8 @@ impl Render for WatchPage {
         let transcript_panel = self.render_transcript_panel(cx);
         let notes_panel = self.render_notes_panel(cx);
         let queue_panel = if ui.zen { None } else { self.render_queue_panel(cx) };
-        let chat_panel = if ui.zen { None } else { self.render_chat(cx) };
-        let related = if ui.zen { None } else { info.as_ref().map(|w| self.render_related(w, cx)) };
+        let chat_panel = if ui.zen || self.id.starts_with("local:") { None } else { self.render_chat(cx) };
+        let related = if ui.zen || self.id.starts_with("local:") { None } else { info.as_ref().map(|w| self.render_related(w, cx)) };
         let secondary = div()
             .flex()
             .flex_col()

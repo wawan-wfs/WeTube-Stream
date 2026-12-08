@@ -750,7 +750,120 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod win {
+    use super::DesktopEvent;
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use gpui_kit::Window;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static QUITTING: AtomicBool = AtomicBool::new(false);
+    static MEDIA_KEYS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+    pub fn start() -> Option<UnboundedReceiver<DesktopEvent>> {
+        let (tx, rx) = unbounded();
+        // Lightweight MPRIS2/playerctl bridge for Linux desktop media keys (no external crates).
+        std::thread::Builder::new()
+            .name("wetube-linux-media".into())
+            .spawn(move || {
+                let mut child = std::process::Command::new("dbus-monitor")
+                    .args([
+                        "--session",
+                        "type='signal',interface='org.mpris.MediaPlayer2.Player'",
+                    ])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let Ok(ref mut proc) = child else { return };
+                let Some(stdout) = proc.stdout.take() else { return };
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if QUITTING.load(Ordering::Relaxed) {
+                        let _ = proc.kill();
+                        break;
+                    }
+                    if !MEDIA_KEYS_ENABLED.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let ev = if line.contains("member=PlayPause") {
+                        Some(DesktopEvent::PlayPause)
+                    } else if line.contains("member=Next") {
+                        Some(DesktopEvent::Next)
+                    } else if line.contains("member=Previous") {
+                        Some(DesktopEvent::Prev)
+                    } else if line.contains("member=Stop") {
+                        Some(DesktopEvent::Stop)
+                    } else {
+                        None
+                    };
+                    if let Some(ev) = ev {
+                        let _ = tx.unbounded_send(ev);
+                    }
+                }
+            })
+            .ok();
+        Some(rx)
+    }
+
+    pub fn set_main_window(_window: &Window) {}
+    pub fn sync_settings(_tray_enabled: bool, media_keys_enabled: bool, _accent: u32) {
+        MEDIA_KEYS_ENABLED.store(media_keys_enabled, Ordering::Relaxed);
+    }
+    pub fn set_tray_tooltip(_text: &str) {}
+    pub fn set_taskbar_progress(_fraction: Option<f32>, _error: bool) {}
+    pub fn hide_main_window(_window: &Window) {}
+    pub fn show_main_window(window: &Window) {
+        let _ = window;
+    }
+    pub fn toggle_main_window(_window: &Window) {}
+    pub fn mark_quitting() {
+        QUITTING.store(true, Ordering::SeqCst);
+    }
+    pub fn is_quitting() -> bool {
+        QUITTING.load(Ordering::Relaxed)
+    }
+    pub fn shutdown() {
+        QUITTING.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod win {
+    use super::DesktopEvent;
+    use futures::channel::mpsc::UnboundedReceiver;
+    use gpui_kit::Window;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static QUITTING: AtomicBool = AtomicBool::new(false);
+    static MEDIA_KEYS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+    pub fn start() -> Option<UnboundedReceiver<DesktopEvent>> {
+        None
+    }
+    pub fn set_main_window(_window: &Window) {}
+    pub fn sync_settings(_tray_enabled: bool, media_keys_enabled: bool, _accent: u32) {
+        MEDIA_KEYS_ENABLED.store(media_keys_enabled, Ordering::Relaxed);
+    }
+    pub fn set_tray_tooltip(_text: &str) {}
+    pub fn set_taskbar_progress(_fraction: Option<f32>, _error: bool) {}
+    pub fn hide_main_window(_window: &Window) {}
+    pub fn show_main_window(window: &Window) {
+        let _ = window;
+    }
+    pub fn toggle_main_window(_window: &Window) {}
+    pub fn mark_quitting() {
+        QUITTING.store(true, Ordering::SeqCst);
+    }
+    pub fn is_quitting() -> bool {
+        QUITTING.load(Ordering::Relaxed)
+    }
+    pub fn shutdown() {
+        QUITTING.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod win {
     use super::DesktopEvent;
     use futures::channel::mpsc::UnboundedReceiver;

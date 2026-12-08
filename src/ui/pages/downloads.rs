@@ -1,10 +1,12 @@
 use crate::api::types::VideoItem;
 use crate::downloads::{Downloads, JobStatus};
 use crate::store;
-use crate::ui::app::{Route, navigate};
+use crate::ui::app::{MenuItem, Route, navigate, open_menu, prompt_text};
 use crate::ui::widgets::*;
 use crate::ui::*;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -87,10 +89,51 @@ pub fn scan_local_audio_tracks(download_dir: &str) -> Vec<LocalAudioTrack> {
     out
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct LocalMusicPlaylist {
+    name: String,
+    tracks: Vec<String>,
+}
+
+const KEY_MUSIC_FAVORITES: &str = "desktop_music_favorites";
+const KEY_MUSIC_PLAYLISTS: &str = "desktop_music_playlists";
+
+fn load_music_favorites() -> HashSet<String> {
+    store::kv_get(KEY_MUSIC_FAVORITES)
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_music_favorites(favs: &HashSet<String>) {
+    let mut vec: Vec<&String> = favs.iter().collect();
+    vec.sort();
+    if let Ok(json) = serde_json::to_string(&vec) {
+        store::kv_set(KEY_MUSIC_FAVORITES, &json);
+    }
+}
+
+fn load_music_playlists() -> Vec<LocalMusicPlaylist> {
+    store::kv_get(KEY_MUSIC_PLAYLISTS)
+        .and_then(|s| serde_json::from_str::<Vec<LocalMusicPlaylist>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_music_playlists(pls: &[LocalMusicPlaylist]) {
+    if let Ok(json) = serde_json::to_string(pls) {
+        store::kv_set(KEY_MUSIC_PLAYLISTS, &json);
+    }
+}
+
 pub struct DownloadsPage {
     scroll: ScrollHandle,
     filter: u8,
     music_tracks: Vec<LocalAudioTrack>,
+    music_search: Entity<InputState>,
+    music_subfilter: usize,
+    favorites: HashSet<String>,
+    playlists: Vec<LocalMusicPlaylist>,
+    _music_sub: Subscription,
 }
 
 fn dir_storage_stats(dir: &str) -> (usize, u64) {
@@ -109,18 +152,31 @@ fn dir_storage_stats(dir: &str) -> (usize, u64) {
 }
 
 impl DownloadsPage {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dir = store::settings_snapshot().download_dir.clone();
+        let music_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search local music…"));
+        let music_sub = cx.subscribe_in(&music_search, window, |_, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         Self {
             scroll: ScrollHandle::new(),
             filter: 0,
             music_tracks: scan_local_audio_tracks(&dir),
+            music_search,
+            music_subfilter: 0,
+            favorites: load_music_favorites(),
+            playlists: load_music_playlists(),
+            _music_sub: music_sub,
         }
     }
 
     fn refresh_music(&mut self) {
         let dir = store::settings_snapshot().download_dir.clone();
         self.music_tracks = scan_local_audio_tracks(&dir);
+        self.favorites = load_music_favorites();
+        self.playlists = load_music_playlists();
     }
 }
 
@@ -246,7 +302,28 @@ impl Render for DownloadsPage {
             })));
         let body: AnyElement = if self.filter == 4 {
             let tracks = self.music_tracks.clone();
-            let all_items: Vec<VideoItem> = tracks.iter().map(local_track_video_item).collect();
+            let q_filter = self.music_search.read(cx).value().trim().to_lowercase();
+            let sub_idx = self.music_subfilter.min(self.playlists.len().saturating_add(1));
+            let fav_count = tracks.iter().filter(|t| self.favorites.contains(&t.path)).count();
+            let filtered_tracks: Vec<LocalAudioTrack> = tracks
+                .iter()
+                .filter(|t| {
+                    let sub_ok = match sub_idx {
+                        0 => true,
+                        1 => self.favorites.contains(&t.path),
+                        n => self
+                            .playlists
+                            .get(n - 2)
+                            .is_some_and(|pl| pl.tracks.iter().any(|p| p == &t.path)),
+                    };
+                    let search_ok = q_filter.is_empty()
+                        || t.title.to_lowercase().contains(&q_filter)
+                        || t.folder.to_lowercase().contains(&q_filter);
+                    sub_ok && search_ok
+                })
+                .cloned()
+                .collect();
+            let shown_items: Vec<VideoItem> = filtered_tracks.iter().map(local_track_video_item).collect();
             let mut mlist = div().flex().flex_col().gap_2();
             if tracks.is_empty() {
                 mlist = mlist.child(empty_state(
@@ -256,15 +333,84 @@ impl Render for DownloadsPage {
                     cx,
                 ));
             } else {
-                let items_play = all_items.clone();
-                let items_shuf = all_items.clone();
+                let items_play = shown_items.clone();
+                let items_shuf = shown_items.clone();
+                let mut sub_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(chip("mg-sub-all", format!("All ({})", tracks.len()), sub_idx == 0, cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.music_subfilter = 0;
+                        cx.notify();
+                    })))
+                    .child(chip("mg-sub-fav", format!("Favorites ({fav_count})"), sub_idx == 1, cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.music_subfilter = 1;
+                        cx.notify();
+                    })));
+                for (pi, pl) in self.playlists.iter().enumerate() {
+                    let idx_chip = pi + 2;
+                    sub_row = sub_row.child(
+                        chip(SharedString::from(format!("mg-sub-pl-{pi}")), format!("{} ({})", pl.name, pl.tracks.len()), sub_idx == idx_chip, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.music_subfilter = idx_chip;
+                                cx.notify();
+                            })),
+                    );
+                }
+                let page_weak = cx.entity().downgrade();
+                sub_row = sub_row.child(pill("mg-new-pl", Some("plus"), "New Playlist", cx).on_click(move |_, window, cx| {
+                    let page_w = page_weak.clone();
+                    prompt_text("New Music Playlist", "Playlist name", window, cx, move |name, _, cx| {
+                        let clean = name.trim().to_string();
+                        if clean.is_empty() {
+                            return;
+                        }
+                        if let Some(page) = page_w.upgrade() {
+                            page.update(cx, |this, cx| {
+                                this.playlists.push(LocalMusicPlaylist { name: clean.clone(), tracks: Vec::new() });
+                                save_music_playlists(&this.playlists);
+                                this.music_subfilter = this.playlists.len() + 1;
+                                cx.notify();
+                            });
+                        }
+                        toast(cx, format!("Created playlist “{clean}”"));
+                    });
+                }));
+                if sub_idx >= 2 {
+                    let del_idx = sub_idx - 2;
+                    sub_row = sub_row.child(pill("mg-del-pl", Some("trash-2"), "Delete playlist", cx).on_click(cx.listener(move |this, _, _, cx| {
+                        if del_idx < this.playlists.len() {
+                            let removed = this.playlists.remove(del_idx);
+                            save_music_playlists(&this.playlists);
+                            this.music_subfilter = 0;
+                            toast(cx, format!("Deleted playlist “{}”", removed.name));
+                            cx.notify();
+                        }
+                    })));
+                }
                 mlist = mlist.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .pb_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .h_9()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.surface)
+                                .child(icon("search").size_4().text_color(p.text2))
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.music_search).appearance(false).cleanable(true))),
+                        )
                         .child(pill("mg-play-all", Some("play"), "Play All", cx).on_click(move |_, window, cx| {
                             let Some(first) = items_play.first().cloned() else { return };
                             let q = items_play.clone();
@@ -287,10 +433,17 @@ impl Render for DownloadsPage {
                             cx.notify();
                         }))),
                 );
-                for (idx, t) in tracks.iter().enumerate() {
-                    let q_item = all_items.clone();
-                    let nav_id = all_items[idx].id.clone();
+                mlist = mlist.child(sub_row.pb_1());
+                if filtered_tracks.is_empty() {
+                    mlist = mlist.child(empty_state("music", "No matching tracks", "Try another search or subfilter", cx));
+                }
+                for (idx, t) in filtered_tracks.iter().enumerate() {
+                    let q_item = shown_items.clone();
+                    let nav_id = shown_items[idx].id.clone();
                     let reveal_p = t.path.clone();
+                    let fav_p = t.path.clone();
+                    let pl_track_p = t.path.clone();
+                    let is_fav = self.favorites.contains(&t.path);
                     let sz = store::format_bytes(t.size);
                     mlist = mlist.child(
                         div()
@@ -325,6 +478,81 @@ impl Render for DownloadsPage {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .child(
+                                        icon_button(SharedString::from(format!("mgfav-{idx}")), "heart", cx)
+                                            .when(is_fav, |b| b.text_color(p.accent).bg(p.chip))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this.favorites.contains(&fav_p) {
+                                                    this.favorites.remove(&fav_p);
+                                                } else {
+                                                    this.favorites.insert(fav_p.clone());
+                                                }
+                                                save_music_favorites(&this.favorites);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(icon_button(SharedString::from(format!("mgpl-{idx}")), "list-video", cx).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                        let page_w = cx.entity().downgrade();
+                                        let track_path = pl_track_p.clone();
+                                        let mut items = Vec::new();
+                                        for (pi, pl) in this.playlists.iter().enumerate() {
+                                            let contains = pl.tracks.iter().any(|x| x == &track_path);
+                                            let tp = track_path.clone();
+                                            let pw = page_w.clone();
+                                            let pl_name = pl.name.clone();
+                                            items.push(
+                                                MenuItem::new(
+                                                    if contains { "check" } else { "plus" },
+                                                    pl.name.clone(),
+                                                    move |_, cx| {
+                                                        if let Some(page) = pw.upgrade() {
+                                                            page.update(cx, |this, cx| {
+                                                                if let Some(target) = this.playlists.get_mut(pi) {
+                                                                    if target.tracks.iter().any(|x| x == &tp) {
+                                                                        target.tracks.retain(|x| x != &tp);
+                                                                        toast(cx, format!("Removed from “{pl_name}”"));
+                                                                    } else {
+                                                                        target.tracks.push(tp.clone());
+                                                                        toast(cx, format!("Added to “{pl_name}”"));
+                                                                    }
+                                                                    save_music_playlists(&this.playlists);
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    },
+                                                )
+                                                .selected(contains),
+                                            );
+                                        }
+                                        let pw2 = page_w.clone();
+                                        let tp2 = track_path.clone();
+                                        items.push(MenuItem::new("plus", "Create new playlist…", move |_, cx| {
+                                            let Some(w) = crate::ui::app::main_window(cx) else { return };
+                                            let pw3 = pw2.clone();
+                                            let tp3 = tp2.clone();
+                                            let _ = w.update(cx, |_, window, cx| {
+                                                prompt_text("New Music Playlist", "Playlist name", window, cx, move |name, _, cx| {
+                                                    let clean = name.trim().to_string();
+                                                    if clean.is_empty() {
+                                                        return;
+                                                    }
+                                                    if let Some(page) = pw3.upgrade() {
+                                                        page.update(cx, |this, cx| {
+                                                            this.playlists.push(LocalMusicPlaylist {
+                                                                name: clean.clone(),
+                                                                tracks: vec![tp3.clone()],
+                                                            });
+                                                            save_music_playlists(&this.playlists);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                    toast(cx, format!("Added to “{clean}”"));
+                                                });
+                                            });
+                                        }));
+                                        open_menu(ev.position(), items, window, cx);
+                                    })))
                                     .child(pill(SharedString::from(format!("mgplay-{idx}")), Some("play"), crate::i18n::t("dl.play_here"), cx).on_click(move |_, window, cx| {
                                         let q = q_item.clone();
                                         crate::player::controller::player(cx).update(cx, |pl, cx| {

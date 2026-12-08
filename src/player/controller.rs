@@ -252,6 +252,32 @@ pub enum PlayerEvent {
     Ambient,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::All => "All",
+            Self::One => "One",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
 pub struct Player {
     /// speed to go back to while a press-and-hold plays at 2x
     pub boost: Option<f64>,
@@ -292,6 +318,8 @@ pub struct Player {
     pub ambient: Option<Rgba>,
     ambient_tick: u32,
     pub loop_video: bool,
+    pub repeat_mode: RepeatMode,
+    pub note_markers: Vec<f64>,
     load_serial: u64,
     last_progress_save: f64,
     pub storyboard: Option<Storyboard>,
@@ -422,6 +450,8 @@ impl Player {
             ambient: None,
             ambient_tick: 0,
             loop_video: s.loop_video,
+            repeat_mode: if s.loop_video { RepeatMode::One } else { RepeatMode::Off },
+            note_markers: Vec::new(),
             load_serial: 0,
             last_progress_save: 0.0,
             storyboard: None,
@@ -724,7 +754,7 @@ impl Player {
             cx.notify();
             return;
         }
-        if self.loop_video {
+        if self.loop_video || self.repeat_mode == RepeatMode::One {
             self.seek_to(0.0);
             self.set_paused(false);
             return;
@@ -734,6 +764,15 @@ impl Player {
                 self.play_queue_index(pos + 1, cx);
                 return;
             }
+        }
+        if self.repeat_mode == RepeatMode::All {
+            if !self.queue.is_empty() {
+                self.play_queue_index(0, cx);
+                return;
+            }
+            self.seek_to(0.0);
+            self.set_paused(false);
+            return;
         }
         cx.emit(PlayerEvent::Ended);
     }
@@ -953,6 +992,7 @@ impl Player {
         self.audio_delay = 0.0;
         self.sub_delay = 0.0;
         self.secondary_caption = None;
+        self.note_markers.clear();
         self.apply_video_tuning();
         self.apply_sync();
         self.time = 0.0;
@@ -969,6 +1009,7 @@ impl Player {
         self.ambient = None;
         self.channel_id = video.channel_id.clone();
         self.audio_track = None;
+        self.refresh_note_markers();
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
         }
@@ -1293,6 +1334,7 @@ impl Player {
         self.heatmap.clear();
         self.storyboard = None;
         self.annotations = Arc::new(Vec::new());
+        self.refresh_note_markers();
         self.loading = false;
         self.error = None;
         self.time = 0.0;
@@ -1670,6 +1712,7 @@ impl Player {
             }
         } else {
             self.secondary_caption = None;
+        self.note_markers.clear();
         }
     }
 
@@ -1677,8 +1720,10 @@ impl Player {
         self.caption = idx;
         if idx.is_none() {
             self.secondary_caption = None;
+        self.note_markers.clear();
         } else if self.secondary_caption == idx {
             self.secondary_caption = None;
+        self.note_markers.clear();
         }
         self.apply_caption();
         if let Some(i) = idx {
@@ -1948,8 +1993,26 @@ impl Player {
         }
     }
 
+    pub fn refresh_note_markers(&mut self) {
+        self.note_markers = self
+            .video
+            .as_ref()
+            .map(|v| store::video_notes_for(&v.id).into_iter().map(|n| n.timestamp_secs).collect())
+            .unwrap_or_default();
+    }
+
     pub fn set_loop(&mut self, l: bool) {
         self.loop_video = l;
+        self.repeat_mode = if l { RepeatMode::One } else { RepeatMode::Off };
+    }
+
+    pub fn cycle_repeat_mode(&mut self, cx: &mut Context<Self>) {
+        let next = self.repeat_mode.next();
+        self.repeat_mode = next;
+        self.loop_video = next == RepeatMode::One;
+        let icon_name = if next == RepeatMode::One { "repeat-1" } else { "repeat" };
+        self.show_osd(icon_name, format!("Repeat: {}", next.label()), cx);
+        cx.notify();
     }
 
     pub fn frame_step(&mut self, forward: bool) {
@@ -2002,6 +2065,7 @@ impl Player {
         self.audio_delay = 0.0;
         self.sub_delay = 0.0;
         self.secondary_caption = None;
+        self.note_markers.clear();
         self.apply_video_tuning();
         self.apply_sync();
         self.sleep_task = None;

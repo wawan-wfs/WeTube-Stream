@@ -1047,18 +1047,19 @@ fn context_items(player: &Entity<Player>, cx: &App) -> Vec<crate::ui::app::MenuI
     let pl = player.read(cx);
     let id = pl.video.as_ref().map(|v| v.id.clone()).unwrap_or_default();
     let t = pl.time.max(0.0) as u64;
-    let looping = pl.loop_video;
+    let repeat_mode = pl.repeat_mode;
     let stats = pl.show_stats;
     let is_local = id.starts_with("local:");
     let (p1, p2, p3, p4) = (player.clone(), player.clone(), player.clone(), player.clone());
     let (id1, id2) = (id.clone(), id);
     let mut items = vec![
-        MenuItem::new("repeat", if looping { "Loop: on" } else { "Loop: off" }, move |_, cx| {
-            p1.update(cx, |p, cx| {
-                p.set_loop(!looping);
-                cx.notify()
-            })
-        }),
+        MenuItem::new(
+            if repeat_mode == crate::player::controller::RepeatMode::One { "repeat-1" } else { "repeat" },
+            format!("Repeat: {}", repeat_mode.label()),
+            move |_, cx| {
+                p1.update(cx, |p, cx| p.cycle_repeat_mode(cx));
+            },
+        ),
     ];
     if !is_local {
         items.push(MenuItem::new("link", "Copy video URL", move |_, cx| {
@@ -1449,20 +1450,18 @@ impl PlayerView {
             }
         }
         if duration > 0.0 && !self.pip {
-            if let Some(vid) = pl.video.as_ref().map(|v| v.id.as_str()) {
-                for note in store::video_notes_for(vid) {
-                    let f = (note.timestamp_secs / duration).clamp(0.0, 1.0) as f32;
-                    bar = bar.child(
-                        div()
-                            .absolute()
-                            .top(px(-3.))
-                            .h(px(base_h + 6.))
-                            .left(relative(f))
-                            .w(px(3.))
-                            .rounded_full()
-                            .bg(rgb(0x38bdf8)),
-                    );
-                }
+            for &ts in &pl.note_markers {
+                let f = (ts / duration).clamp(0.0, 1.0) as f32;
+                bar = bar.child(
+                    div()
+                        .absolute()
+                        .top(px(-3.))
+                        .h(px(base_h + 6.))
+                        .left(relative(f))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(rgb(0x38bdf8)),
+                );
             }
         }
         bar = bar.child(
@@ -2148,7 +2147,6 @@ impl PlayerView {
                     .unwrap_or_else(|| "Off".into());
                 let audio_tracks = pl.audio_tracks();
                 let audio_only = pl.audio_only;
-                let looping = pl.loop_video;
                 let speed = pl.speed;
                 let source = pl.streams.as_ref().map(|s| s.source).unwrap_or("");
                 let sound_val = if st.audio_preset != "flat" {
@@ -2241,10 +2239,12 @@ impl PlayerView {
                             }),
                         ))
                     })
-                    .child(
-                        row("m-l".into(), Some("repeat"), crate::i18n::t("player.loop").into(), Some(if looping { "On".into() } else { "Off".into() }), false)
-                            .on_click(cx.listener(move |t, _, _, cx| t.player.update(cx, |p, cx| { p.set_loop(!looping); cx.notify() }))),
-                    )
+                    .child({
+                        let rep = pl.repeat_mode;
+                        let rep_icon = if rep == crate::player::controller::RepeatMode::One { "repeat-1" } else { "repeat" };
+                        row("m-l".into(), Some(rep_icon), crate::i18n::t("player.loop").into(), Some(rep.label().into()), false)
+                            .on_click(cx.listener(|t, _, _, cx| t.player.update(cx, |p, cx| p.cycle_repeat_mode(cx))))
+                    })
                     .child(
                         row("m-stats".into(), Some("activity"), crate::i18n::t("player.stats").into(), None, false).on_click(cx.listener(|t, _, _, cx| {
                             t.menu = None;

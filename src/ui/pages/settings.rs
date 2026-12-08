@@ -225,11 +225,14 @@ impl SettingsPage {
 }
 
 /// Applies a changed setting to the running app (theme, palette, current playback).
-fn after_change(_id: &str, window: &mut Window, cx: &mut App) {
+fn after_change(id: &str, window: &mut Window, cx: &mut App) {
     apply_theme(Some(window), cx);
     let s = store::settings_snapshot();
     crate::os_desktop::sync_settings(s.minimize_to_tray, s.global_media_keys, s.accent);
     crate::player::controller::apply_settings(cx);
+    if matches!(id, "remote-enabled" | "remote_port" | "remote-pin-req" | "remote_device_name") {
+        crate::remote::reload();
+    }
     crate::ui::app::refresh_all_pages(cx);
 }
 
@@ -606,6 +609,9 @@ impl SettingsPage {
                 cx,
             ))
             .child(toggle_row("Keep original pitch", "Preserve natural pitch when changing playback speed", "pitch", s.pitch_correction, |s, v| s.pitch_correction = v, cx))
+            .child(toggle_row("Mono audio", "Downmix stereo audio into a single mono channel", "amono", s.audio_mono, |s, v| s.audio_mono = v, cx))
+            .child(toggle_row("Dynamic range compressor", "Smooth sudden volume spikes and boost quiet speech", "acomp", s.audio_compressor, |s, v| s.audio_compressor = v, cx))
+            .child(toggle_row("Skip silence", "Fast-forward silent pauses during lectures and podcasts", "askip", s.audio_silence_skip, |s, v| s.audio_silence_skip = v, cx))
             .child(row(
                 "Video fill / aspect",
                 "Default framing mode inside the player",
@@ -1219,7 +1225,7 @@ impl SettingsPage {
             ))
             .child(row(
                 "Remote TCP Port",
-                "Default 38422 (1024-65535, restart required after changing port)",
+                "Default 38422 (1024-65535, applies immediately)",
                 text_field(&self.input("remote_port"), 120., cx),
                 cx,
             ))
@@ -1239,13 +1245,20 @@ impl SettingsPage {
             ))
             .child(row(
                 &format!("Pairing PIN: {pin}"),
-                "Enter this 6-digit PIN in WeTube Stream Android -> Cast",
-                pill("new-pin", Some("refresh-cw"), "New PIN", cx).on_click(cx.listener(|_, _, _, cx| {
-                    let next = store::regenerate_remote_pin();
-                    crate::remote::clear_paired_tokens();
-                    toast(cx, format!("New Remote PIN: {next}"));
-                    cx.notify();
-                })),
+                "Scan the QR code or enter this 6-digit PIN in WeTube Stream Android -> Cast",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(pill("show-qr", Some("cast"), "Show QR Code", cx).on_click(|_, _, cx| {
+                        crate::ui::app::open_remote_cast(cx);
+                    }))
+                    .child(pill("new-pin", Some("refresh-cw"), "New PIN", cx).on_click(cx.listener(|_, _, _, cx| {
+                        let next = store::regenerate_remote_pin();
+                        crate::remote::clear_paired_tokens();
+                        toast(cx, format!("New Remote PIN: {next}"));
+                        cx.notify();
+                    }))),
                 cx,
             ))
     }
@@ -1253,7 +1266,43 @@ impl SettingsPage {
     fn downloads(&self, cx: &mut Context<Self>) -> Div {
         let s = store::settings_snapshot();
         card(cx)
-            .child(row("Download folder", "", text_field(&self.input("download_dir"), 360., cx), cx))
+            .child(row(
+                "Download folder",
+                "",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(text_field(&self.input("download_dir"), 300., cx))
+                    .child(pill("dl-browse", Some("folder-open"), "Browse…", cx).on_click(cx.listener(|_, _, window, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Select download folder".into()),
+                        });
+                        cx.spawn_in(window, async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await
+                                && let Some(dir) = paths.into_iter().next()
+                            {
+                                let path_str = dir.to_string_lossy().into_owned();
+                                let _ = this.update_in(cx, |this, window, cx| {
+                                    let p2 = path_str.clone();
+                                    store::update_settings(|s| {
+                                        s.download_dir = p2;
+                                        s.download_dir_chosen = true;
+                                    });
+                                    this.input("download_dir").update(cx, |i, cx| i.set_value(path_str, window, cx));
+                                    toast(cx, "Download folder updated");
+                                    crate::ui::app::refresh_all_pages(cx);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    }))),
+                cx,
+            ))
             .child(row(
                 "Default format",
                 "",
@@ -1722,6 +1771,7 @@ impl Render for SettingsPage {
             Section::About => self.about(cx),
         };
         let title = SECTIONS.iter().find(|s| s.0 == self.section).map(|s| crate::i18n::t(s.1)).unwrap_or("");
+        let can_reset = !matches!(self.section, Section::About | Section::Data);
         page_scroll("settings-scroll", &self.scroll).child(
             layout.child(nav).child(
                 div()
@@ -1731,10 +1781,173 @@ impl Render for SettingsPage {
                     .flex_1().max_w(px(860.))
                     .min_w_0()
                     .when(!wide, |d| d.flex_none().w_full())
-                    .child(section_title(title, cx).text_2xl())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(section_title(title, cx).text_2xl())
+                            .when(can_reset, |d| {
+                                let sec = self.section;
+                                d.child(pill("sec-reset", Some("rotate-ccw"), "Reset section", cx).on_click(cx.listener(move |this, _, window, cx| {
+                                    this.reset_section(sec, window, cx);
+                                })))
+                            }),
+                    )
                     .child(content),
             ),
         )
+    }
+}
+
+impl SettingsPage {
+    fn reset_section(&mut self, sec: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let def = Settings::default();
+        store::update_settings(|s| match sec {
+            Section::General => {
+                s.theme = def.theme;
+                s.accent = def.accent;
+                s.ui_language = def.ui_language;
+                s.start_page = def.start_page;
+                s.grid_columns = def.grid_columns;
+                s.region = def.region;
+                s.language = def.language;
+                s.ui_scale = def.ui_scale;
+                s.density = def.density;
+                s.thumb_radius = def.thumb_radius;
+                s.oled_black = def.oled_black;
+                s.high_contrast = def.high_contrast;
+                s.reduced_motion = def.reduced_motion;
+                s.minimize_to_tray = def.minimize_to_tray;
+                s.global_media_keys = def.global_media_keys;
+                s.always_scrollbars = def.always_scrollbars;
+                s.show_continue_watching = def.show_continue_watching;
+                s.restore_tabs = def.restore_tabs;
+            }
+            Section::Player => {
+                s.default_quality = def.default_quality;
+                s.codec_pref = def.codec_pref;
+                s.default_speed = def.default_speed;
+                s.remember_speed_per_channel = def.remember_speed_per_channel;
+                s.autoplay_next = def.autoplay_next;
+                s.resume_playback = def.resume_playback;
+                s.volume = def.volume;
+                s.hwdec = def.hwdec;
+                s.audio_only = def.audio_only;
+                s.captions_enabled = def.captions_enabled;
+                s.captions_lang = def.captions_lang;
+                s.loop_video = def.loop_video;
+                s.seek_step = def.seek_step;
+                s.caption_size = def.caption_size;
+                s.caption_background = def.caption_background;
+                s.caption_font = def.caption_font;
+                s.caption_color = def.caption_color;
+                s.caption_opacity = def.caption_opacity;
+                s.caption_bg_color = def.caption_bg_color;
+                s.caption_bg_opacity = def.caption_bg_opacity;
+                s.caption_edge = def.caption_edge;
+                s.controls_hide_ms = def.controls_hide_ms;
+                s.show_storyboard = def.show_storyboard;
+            }
+            Section::Premium => {
+                s.background_play = def.background_play;
+                s.show_heatmap = def.show_heatmap;
+                s.jump_ahead = def.jump_ahead;
+                s.enhanced_bitrate = def.enhanced_bitrate;
+                s.ambient_mode = def.ambient_mode;
+                s.annotations = def.annotations;
+                s.original_audio = def.original_audio;
+                s.stable_volume = def.stable_volume;
+                s.audio_preset = def.audio_preset;
+                s.audio_boost_mb = def.audio_boost_mb;
+                s.pitch_correction = def.pitch_correction;
+                s.audio_mono = def.audio_mono;
+                s.audio_balance = def.audio_balance;
+                s.audio_compressor = def.audio_compressor;
+                s.audio_silence_skip = def.audio_silence_skip;
+                s.video_aspect = def.video_aspect;
+                s.video_deband = def.video_deband;
+                s.video_sharpen = def.video_sharpen;
+                s.hdr_tone_mapping = def.hdr_tone_mapping;
+            }
+            Section::Tweaks => {
+                s.shorts_in_player = def.shorts_in_player;
+                s.shorts_autoadvance = def.shorts_autoadvance;
+                s.remember_quality = def.remember_quality;
+                s.exit_fullscreen_at_end = def.exit_fullscreen_at_end;
+                s.controls_shade = def.controls_shade;
+                s.double_click_fullscreen = def.double_click_fullscreen;
+                s.hover_preview = def.hover_preview;
+            }
+            Section::SponsorBlock => {
+                s.sponsorblock = def.sponsorblock;
+                s.sponsorblock_server = def.sponsorblock_server;
+                s.sb_actions = def.sb_actions;
+                s.sb_min_duration = def.sb_min_duration;
+                s.sb_notify = def.sb_notify;
+                s.dearrow_titles = def.dearrow_titles;
+                s.dearrow_thumbnails = def.dearrow_thumbnails;
+                s.ryd = def.ryd;
+            }
+            Section::Content => {
+                s.hide_shorts = def.hide_shorts;
+                s.hide_live = def.hide_live;
+                s.hide_upcoming = def.hide_upcoming;
+                s.hide_comments = def.hide_comments;
+                s.hide_related = def.hide_related;
+                s.hide_watched_in_feed = def.hide_watched_in_feed;
+                s.hide_view_counts = def.hide_view_counts;
+                s.hide_description = def.hide_description;
+                s.hide_channel_avatars = def.hide_channel_avatars;
+                s.hide_chapters = def.hide_chapters;
+                s.hide_explore = def.hide_explore;
+                s.blocked_keywords = def.blocked_keywords;
+                s.blocked_channels = def.blocked_channels;
+            }
+            Section::Subscriptions => {
+                s.feed_source = def.feed_source;
+                s.feed_include_shorts = def.feed_include_shorts;
+                s.feed_include_live = def.feed_include_live;
+            }
+            Section::Privacy => {
+                s.history_enabled = def.history_enabled;
+                s.search_history_enabled = def.search_history_enabled;
+                s.check_updates = def.check_updates;
+                s.break_reminder_mins = def.break_reminder_mins;
+                s.auto_backup_days = def.auto_backup_days;
+                s.obs_now_playing = def.obs_now_playing;
+            }
+            Section::Network => {
+                s.stream_backend = def.stream_backend;
+                s.display_server = def.display_server;
+                s.ytdlp_path = def.ytdlp_path;
+                s.proxy = def.proxy;
+                s.ipv4_only = def.ipv4_only;
+                s.remote_enabled = def.remote_enabled;
+                s.remote_port = def.remote_port;
+                s.remote_require_pin = def.remote_require_pin;
+                s.remote_device_name = def.remote_device_name;
+            }
+            Section::Downloads => {
+                s.download_dir = def.download_dir;
+                s.download_dir_chosen = def.download_dir_chosen;
+                s.download_format = def.download_format;
+                s.external_player = def.external_player;
+                s.download_embed_meta = def.download_embed_meta;
+                s.download_sb_remove = def.download_sb_remove;
+                s.download_rate_limit = def.download_rate_limit;
+            }
+            Section::Data | Section::About => {}
+        });
+        let snap = store::settings_snapshot();
+        for (k, st) in &self.inputs {
+            let val = current_input_value_for(k, &snap);
+            st.update(cx, |i, cx| i.set_value(val, window, cx));
+        }
+        after_change(if sec == Section::Network { "remote-enabled" } else { "reset" }, window, cx);
+        toast(cx, "Section reset to defaults");
+        cx.notify();
     }
 }
 

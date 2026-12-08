@@ -378,6 +378,16 @@ pub enum Dialog {
     Update,
     CommandPalette,
     Shortcuts,
+    RemoteCast,
+}
+
+pub fn open_remote_cast(cx: &mut App) {
+    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+        app.update(cx, |a, cx| {
+            a.dialog = Some(Dialog::RemoteCast);
+            cx.notify();
+        });
+    }
 }
 
 struct PaletteCommand {
@@ -2751,6 +2761,25 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .child(self.render_dl_button(cx))
+                    .child({
+                        let (running, _, _, _) = crate::remote::status_summary();
+                        let active = settings.remote_enabled && running;
+                        icon_button("cast-btn", "cast", cx)
+                            .aria_label("Remote Cast & QR Pairing")
+                            .when(active, |b| b.bg(p.chip).border_color(p.accent))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(if active {
+                                    "WeTube Remote active — click for QR pairing"
+                                } else {
+                                    "Cast & Remote Pairing"
+                                })
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dialog = Some(Dialog::RemoteCast);
+                                cx.notify();
+                            }))
+                    })
                     .when(!compact, |d| {
                         let incog = store::incognito();
                         d.child(
@@ -3091,7 +3120,13 @@ impl AppView {
     fn render_mini_player(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let pl = player(cx);
-        let video = pl.read(cx).video.clone()?;
+        let (video, paused, time, duration, repeat_mode) = {
+            let pr = pl.read(cx);
+            let Some(v) = pr.video.clone() else {
+                return None;
+            };
+            (v, pr.paused, pr.time, pr.duration, pr.repeat_mode)
+        };
         if matches!(self.route, Route::Watch { .. } | Route::Shorts(_)) {
             return None;
         }
@@ -3099,6 +3134,128 @@ impl AppView {
             return None;
         }
         let id = video.id.clone();
+        if id.starts_with("local:") {
+            let frac = if duration > 0.0 { (time / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let cur_s = crate::api::json::format_duration(time.max(0.0) as u64);
+            let tot_s = crate::api::json::format_duration(duration.max(0.0) as u64);
+            let rep_icon = if repeat_mode == crate::player::controller::RepeatMode::One { "repeat-1" } else { "repeat" };
+            let rep_on = repeat_mode != crate::player::controller::RepeatMode::Off;
+            let nav_id = id.clone();
+            return Some(
+                div()
+                    .id("music-dock")
+                    .absolute()
+                    .left(px(16.))
+                    .right(px(16.))
+                    .bottom(px(12.))
+                    .h(px(64.))
+                    .rounded_xl()
+                    .overflow_hidden()
+                    .bg(p.surface2)
+                    .shadow_2xl()
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.))
+                            .bg(p.chip)
+                            .child(div().h_full().w(relative(frac)).bg(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_4()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .id("md-open")
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.go(Route::Watch { id: nav_id.clone(), playlist: None, start: None }, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(38.))
+                                            .flex_none()
+                                            .rounded_lg()
+                                            .bg(p.chip)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon("music").size_5().text_color(p.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(video.title))
+                                            .child(div().text_xs().text_color(p.text2).truncate().child(format!("{} • {cur_s} / {tot_s}", video.channel_name))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon_button("md-prev", "skip-back", cx).on_click(|_, _, cx| {
+                                        player(cx).update(cx, |p, cx| p.play_prev(cx));
+                                    }))
+                                    .child(
+                                        icon_button("md-play", if paused { "play" } else { "pause" }, cx)
+                                            .bg(p.chip)
+                                            .on_click(|_, _, cx| {
+                                                player(cx).update(cx, |p, cx| {
+                                                    p.toggle_pause();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(icon_button("md-next", "skip-forward", cx).on_click(|_, window, cx| {
+                                        let jumped = player(cx).update(cx, |p, cx| {
+                                            if let Some(pos) = p.queue_pos {
+                                                if pos + 1 < p.queue.len() {
+                                                    p.play_queue_index(pos + 1, cx);
+                                                    return true;
+                                                }
+                                            }
+                                            if p.repeat_mode == crate::player::controller::RepeatMode::All && !p.queue.is_empty() && p.queue_pos.is_some() {
+                                                p.play_queue_index(0, cx);
+                                                return true;
+                                            }
+                                            false
+                                        });
+                                        if !jumped {
+                                            play_next(window, cx);
+                                        }
+                                    }))
+                                    .child(
+                                        icon_button("md-rep", rep_icon, cx)
+                                            .when(rep_on, |b| b.text_color(p.accent).bg(p.chip))
+                                            .on_click(|_, _, cx| {
+                                                player(cx).update(cx, |p, cx| p.cycle_repeat_mode(cx));
+                                            }),
+                                    )
+                                    .child(icon_button("md-close", "x", cx).on_click(|_, _, cx| {
+                                        player(cx).update(cx, |p, cx| p.stop(cx));
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
         let (right, bottom, w) = self.mini_geom;
         let h = w * 9.0 / 16.0;
         let start = |resize: bool| {
@@ -4242,10 +4399,173 @@ impl AppView {
             .into_any_element()
     }
 
+    fn render_remote_cast(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let s = store::settings_snapshot();
+        let (running, port, ips, pin) = crate::remote::status_summary();
+        let active = s.remote_enabled && running;
+        let uri = crate::remote::pairing_uri();
+        let qr = crate::qr::QrCode::encode(uri.as_bytes());
+        let addr_str = if ips.is_empty() {
+            format!("127.0.0.1:{port}")
+        } else {
+            ips.iter().map(|ip| format!("{ip}:{port}")).collect::<Vec<_>>().join("  •  ")
+        };
+
+        let qr_widget: AnyElement = if let Some(code) = qr {
+            let cell = if code.size <= 33 { 5.0 } else { 4.0 };
+            let mut rows = div().flex().flex_col().bg(white());
+            for y in 0..code.size {
+                let mut row = div().flex();
+                for x in 0..code.size {
+                    let dark = code.is_dark(x, y);
+                    row = row.child(
+                        div()
+                            .w(px(cell))
+                            .h(px(cell))
+                            .bg(if dark { black() } else { white() }),
+                    );
+                }
+                rows = rows.child(row);
+            }
+            div()
+                .p_3()
+                .rounded_xl()
+                .bg(white())
+                .border_1()
+                .border_color(p.border)
+                .child(rows)
+                .into_any_element()
+        } else {
+            div()
+                .p_4()
+                .rounded_xl()
+                .bg(p.surface2)
+                .text_xs()
+                .text_color(p.text2)
+                .child("Pair URI too long for QR matrix — use Copy Pair Link below.")
+                .into_any_element()
+        };
+
+        let uri_copy = uri.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon("cast").size_5().text_color(if active { p.accent } else { p.text2 }))
+                            .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(p.text).child("Cast & Remote Control"))
+                            .child(
+                                div()
+                                    .px_2p5()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(if active { p.accent } else { p.chip })
+                                    .text_color(if active { p.on_accent } else { p.text2 })
+                                    .child(if active { "Active" } else { "Paused" }),
+                            ),
+                    )
+                    .child(icon_button("dlg-cast-close", "x", cx).on_click(cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_5()
+                    .child(qr_widget)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(crate::remote::device_display_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text2)
+                                    .child(format!("LAN Address: {addr_str}")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_xs().text_color(p.text2).child("Pairing PIN:"))
+                                    .child(
+                                        div()
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(p.surface2)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text)
+                                            .child(if s.remote_require_pin { pin } else { "PIN Disabled".into() }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text2)
+                                    .child("Scan with WeTube Stream Android -> Cast or paste the wetube://pair link."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .pt_1()
+                                    .child(pill("rc-toggle", Some("cast"), if s.remote_enabled { "Pause Remote" } else { "Enable Remote" }, cx).on_click(cx.listener(|_, _, _, cx| {
+                                        let next = !store::settings_snapshot().remote_enabled;
+                                        store::update_settings(|st| st.remote_enabled = next);
+                                        let ok = crate::remote::reload();
+                                        toast(cx, if !next { "WeTube Remote paused" } else if ok { "WeTube Remote active" } else { "Failed to bind remote port" });
+                                        cx.notify();
+                                    })))
+                                    .child(pill("rc-new-pin", Some("rotate-cw"), "New PIN", cx).on_click(cx.listener(|_, _, _, cx| {
+                                        let next = store::regenerate_remote_pin();
+                                        crate::remote::clear_paired_tokens();
+                                        toast(cx, format!("New Remote PIN: {next}"));
+                                        cx.notify();
+                                    })))
+                                    .child(pill("rc-copy-uri", Some("share"), "Copy Pair Link", cx).on_click(move |_, _, cx| {
+                                        copy_to_clipboard(uri_copy.clone(), cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let d = self.dialog.as_ref()?;
-        let wide = matches!(d, Dialog::SignIn | Dialog::WebSignIn);
+        let wide = matches!(d, Dialog::SignIn | Dialog::WebSignIn | Dialog::RemoteCast);
         let extra_wide = matches!(d, Dialog::CommandPalette | Dialog::Shortcuts);
         let hero = matches!(d, Dialog::Update);
         let body: AnyElement = match d {
@@ -4253,6 +4573,7 @@ impl AppView {
             Dialog::WebSignIn => self.render_web_sign_in(cx),
             Dialog::CommandPalette => self.render_command_palette(cx),
             Dialog::Shortcuts => self.render_shortcuts(cx),
+            Dialog::RemoteCast => self.render_remote_cast(cx),
             Dialog::SaveToPlaylist(v) => {
                 let v = v.clone();
                 let pls = store::playlists();
