@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WatchBundle
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +88,10 @@ data class DownloadItem(
     val localPlayPath: String = "",
     val isHlsLocal: Boolean = false,
     val errorMessage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val localCaptionPath: String? = null,
+    val localCaptionLang: String? = null,
+    val localCaptionName: String? = null
 )
 
 class DownloadManager(context: Context) {
@@ -661,12 +665,40 @@ class DownloadManager(context: Context) {
                         }
                     }
 
+                    // Cache preferred closed-captions as WebVTT for offline playback
+                    var captionFile: File? = null
+                    var captionLang: String? = null
+                    var captionName: String? = null
+                    if (bundle.captions.isNotEmpty()) {
+                        runCatching {
+                            val prefLang = WeTubeRepository.getSettings().getOrNull()?.captionsLang
+                            val chosenCap = prefLang?.takeIf { it.isNotBlank() }?.let { pref ->
+                                bundle.captions.firstOrNull { it.lang.equals(pref, ignoreCase = true) }
+                                    ?: bundle.captions.firstOrNull { it.lang.startsWith(pref, ignoreCase = true) }
+                            } ?: bundle.captions.firstOrNull { it.lang.startsWith("en", ignoreCase = true) }
+                                ?: bundle.captions.first()
+                            val cues = WeTubeRepository.getTranscript(chosenCap.url).getOrNull().orEmpty()
+                            if (cues.isNotEmpty()) {
+                                val dstCap = File(dir, "captions.vtt")
+                                dstCap.writeText(YouTubeUrlHelpers.formatCuesToVtt(cues))
+                                if (dstCap.length() > 0) {
+                                    captionFile = dstCap
+                                    captionLang = chosenCap.lang
+                                    captionName = chosenCap.name
+                                }
+                            }
+                        }
+                    }
+
                     updateItem(id) {
                         it.copy(
                             title = bundle.title.ifBlank { it.title },
                             channelName = bundle.channelName.ifBlank { it.channelName },
                             durationSecs = bundle.durationSecs.coerceAtLeast(it.durationSecs),
-                            localThumbPath = thumbFile?.absolutePath
+                            localThumbPath = thumbFile?.absolutePath,
+                            localCaptionPath = captionFile?.absolutePath,
+                            localCaptionLang = captionLang,
+                            localCaptionName = captionName
                         )
                     }
 

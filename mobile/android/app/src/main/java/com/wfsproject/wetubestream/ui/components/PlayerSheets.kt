@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -41,15 +43,21 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
@@ -146,6 +154,11 @@ fun QueueBottomSheet(
     tr: (String) -> String,
     onDismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var queueNotice by remember { mutableStateOf<String?>(null) }
+    var showSavePlaylistDialog by remember { mutableStateOf(false) }
+    var savePlaylistName by remember { mutableStateOf("") }
+    var savingPlaylist by remember { mutableStateOf(false) }
     val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(220.dp, 420.dp)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -170,6 +183,54 @@ fun QueueBottomSheet(
                     TextButton(onClick = { controller.clearQueue() }) {
                         Text(tr("mobile.clear_queue"), color = MaterialTheme.colorScheme.primary)
                     }
+                }
+            }
+            if (controller.queue.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (controller.queue.size > 1) {
+                        AssistChip(
+                            onClick = { controller.shuffleQueue() },
+                            leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(tr("mobile.shuffle_queue"), fontSize = 12.sp) }
+                        )
+                        AssistChip(
+                            onClick = { controller.reverseQueue() },
+                            leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(tr("mobile.reverse_queue"), fontSize = 12.sp) }
+                        )
+                        AssistChip(
+                            onClick = {
+                                val removed = controller.deduplicateQueue()
+                                queueNotice = if (removed > 0) "-$removed" else "0"
+                            },
+                            leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(tr("mobile.dedup_queue"), fontSize = 12.sp) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = {
+                            savePlaylistName = "${tr("mobile.queue")} (${controller.queue.size})"
+                            showSavePlaylistDialog = true
+                        },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(tr("mobile.save_queue_playlist"), fontSize = 12.sp) }
+                    )
+                }
+                queueNotice?.let { note ->
+                    Text(
+                        text = note,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+                    )
                 }
             }
             HorizontalDivider()
@@ -255,6 +316,50 @@ fun QueueBottomSheet(
                 }
             }
         }
+    }
+    if (showSavePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!savingPlaylist) showSavePlaylistDialog = false },
+            title = { Text(tr("mobile.save_queue_playlist")) },
+            text = {
+                OutlinedTextField(
+                    value = savePlaylistName,
+                    onValueChange = { savePlaylistName = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = savePlaylistName.trim().isNotEmpty() && !savingPlaylist,
+                    onClick = {
+                        val cleanName = savePlaylistName.trim()
+                        val snapshot = controller.queue.toList()
+                        savingPlaylist = true
+                        scope.launch {
+                            WeTubeRepository.createPlaylist(cleanName).onSuccess { pl ->
+                                for (v in snapshot) {
+                                    WeTubeRepository.addToPlaylist(pl.id, v)
+                                }
+                                queueNotice = pl.name
+                            }
+                            savingPlaylist = false
+                            showSavePlaylistDialog = false
+                        }
+                    }
+                ) {
+                    Text(tr("watch.save"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !savingPlaylist,
+                    onClick = { showSavePlaylistDialog = false }
+                ) {
+                    Text(tr("common.cancel"))
+                }
+            }
+        )
     }
 }
 

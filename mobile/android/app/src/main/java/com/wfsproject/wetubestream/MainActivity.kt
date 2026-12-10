@@ -136,6 +136,8 @@ class MainActivity : ComponentActivity() {
             var strings by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
             var languages by remember { mutableStateOf<List<LanguageOption>>(emptyList()) }
             var categories by remember { mutableStateOf<List<CategoryDto>>(emptyList()) }
+            val uiPrefs = remember { getSharedPreferences("wetube_bootstrap", MODE_PRIVATE) }
+            var dynamicColor by remember { mutableStateOf(uiPrefs.getBoolean("dynamic_color", false)) }
 
             fun loadCore() {
                 scope.launch {
@@ -255,7 +257,8 @@ class MainActivity : ComponentActivity() {
                 themeMode = settings.theme,
                 accentHex = settings.accent,
                 oledBlack = settings.oledBlack,
-                highContrast = settings.highContrast
+                highContrast = settings.highContrast,
+                dynamicColor = dynamicColor
             ) {
                 if (!ready) {
                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -299,6 +302,11 @@ class MainActivity : ComponentActivity() {
                         downloadManager = downloadManager,
                         remoteController = remoteController,
                         appUpdater = app.appUpdater,
+                        dynamicColor = dynamicColor,
+                        onDynamicColorChange = { enabled ->
+                            dynamicColor = enabled
+                            uiPrefs.edit().putBoolean("dynamic_color", enabled).apply()
+                        },
                         watchOpen = watchOpenState,
                         onWatchOpenChange = { watchOpenState = it },
                         isInPip = inPipState,

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -151,6 +152,7 @@ fun LibraryScreen(
     var renameDraft by remember { mutableStateOf("") }
     var showDeletePlaylistConfirm by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var dedupMessage by remember { mutableStateOf<String?>(null) }
     var initialLoading by remember { mutableStateOf(true) }
 
     fun refreshAll() {
@@ -169,6 +171,7 @@ fun LibraryScreen(
 
     fun openLocalPlaylist(pl: LocalPlaylistSummary) {
         selectedPlaylist = pl
+        dedupMessage = null
         scope.launch {
             WeTubeRepository.getPlaylistVideos(pl.id).onSuccess { playlistVideos = it }
         }
@@ -229,6 +232,30 @@ fun LibraryScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(tr("mobile.shuffle"))
                     }
+                    if (!selPlaylist.isProtected && playlistVideos.size > 1) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    WeTubeRepository.dedupPlaylist(selPlaylist.id).onSuccess { res ->
+                                        WeTubeRepository.getPlaylistVideos(selPlaylist.id).onSuccess { playlistVideos = it }
+                                        WeTubeRepository.getPlaylists().onSuccess { playlists = it }
+                                        dedupMessage = "${tr("mobile.dedup_queue")}: ${res.removed}"
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = tr("mobile.dedup_queue"))
+                        }
+                    }
+                }
+                dedupMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
                 }
             }
             HorizontalDivider()

@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -128,6 +129,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -571,6 +573,12 @@ fun WatchScreen(
         listModifier: Modifier,
         onCloseInline: (() -> Unit)? = null
     ) {
+        var timedCommentsOnly by rememberSaveable(bundle?.video?.id) { mutableStateOf(false) }
+        val displayedComments = if (timedCommentsOnly) {
+            comments.filter { YouTubeUrlHelpers.extractCommentTimestampsSecs(it.text).isNotEmpty() }
+        } else {
+            comments
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -585,33 +593,47 @@ fun WatchScreen(
             Spacer(Modifier.weight(1f))
             val topTok = commentsSortTopToken ?: bundle?.commentsSortTop
             val newTok = commentsSortNewToken ?: bundle?.commentsSortNew
-            if (!topTok.isNullOrBlank()) {
-                FilterChip(
-                    selected = !commentsSortIsNewest,
-                    onClick = {
-                        if (commentsSortIsNewest) {
-                            commentsSortIsNewest = false
-                            loadCommentsToken(topTok)
-                        }
-                    },
-                    label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!topTok.isNullOrBlank()) {
+                    FilterChip(
+                        selected = !commentsSortIsNewest,
+                        onClick = {
+                            if (commentsSortIsNewest) {
+                                commentsSortIsNewest = false
+                                loadCommentsToken(topTok)
+                            }
+                        },
+                        label = { Text(tr("mobile.sort_top"), fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     )
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            if (!newTok.isNullOrBlank()) {
+                }
+                if (!newTok.isNullOrBlank()) {
+                    FilterChip(
+                        selected = commentsSortIsNewest,
+                        onClick = {
+                            if (!commentsSortIsNewest) {
+                                commentsSortIsNewest = true
+                                loadCommentsToken(newTok)
+                            }
+                        },
+                        label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
                 FilterChip(
-                    selected = commentsSortIsNewest,
-                    onClick = {
-                        if (!commentsSortIsNewest) {
-                            commentsSortIsNewest = true
-                            loadCommentsToken(newTok)
-                        }
-                    },
-                    label = { Text(tr("mobile.sort_newest"), fontSize = 11.sp) },
+                    selected = timedCommentsOnly,
+                    onClick = { timedCommentsOnly = !timedCommentsOnly },
+                    label = { Text(tr("mobile.timed_comments"), fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary
@@ -630,13 +652,21 @@ fun WatchScreen(
             Box(listModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
+        } else if (displayedComments.isEmpty() && timedCommentsOnly) {
+            Box(listModifier, contentAlignment = Alignment.Center) {
+                Text(
+                    tr("mobile.timed_comments"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp
+                )
+            }
         } else {
             LazyColumn(
                 modifier = listModifier,
                 contentPadding = PaddingValues(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(comments) { c ->
+                items(displayedComments) { c ->
                     Column {
                         Row(verticalAlignment = Alignment.Top) {
                             ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 30.dp)
@@ -1667,6 +1697,35 @@ fun WatchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { controller.unskipLastSegment() }
                             )
+                            if (controller.lastSkippedUuid != null) {
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clickable { controller.voteLastSkippedSegment(true) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.ThumbUp,
+                                        contentDescription = tr("mobile.vote_helpful"),
+                                        tint = Color(0xCCFFFFFF),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clickable { controller.voteLastSkippedSegment(false) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.ThumbDown,
+                                        contentDescription = tr("mobile.vote_wrong"),
+                                        tint = Color(0xCCFFFFFF),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(2.dp))
                             Box(
                                 modifier = Modifier

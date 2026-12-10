@@ -39,6 +39,7 @@ import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WatchBundle
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.LocalAudioTrack
 import com.wfsproject.wetubestream.downloads.LrcParser
@@ -50,6 +51,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlin.math.abs
@@ -133,6 +135,8 @@ class PlayerController(context: Context) {
     var activeCaptionCues: List<TranscriptCueDto> by mutableStateOf(emptyList())
         private set
     var lastSkippedNotice: String? by mutableStateOf(null)
+        private set
+    var lastSkippedUuid: String? by mutableStateOf(null)
         private set
 
     // Queue / Antrean Putar (Wave 1)
@@ -528,6 +532,7 @@ class PlayerController(context: Context) {
             activeCaptionLang = null
             activeCaptionCues = emptyList()
             lastSkippedNotice = null
+            lastSkippedUuid = null
             skippedUuids.clear()
             audioOnly = resolvedAudioOnly
 
@@ -633,6 +638,18 @@ class PlayerController(context: Context) {
             durationText = item.durationText,
             durationSecs = item.durationSecs
         )
+        val offlineCaptions = item.localCaptionPath
+            ?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?.let { path ->
+                listOf(
+                    CaptionDto(
+                        lang = item.localCaptionLang?.takeIf { it.isNotBlank() } ?: "en",
+                        name = item.localCaptionName?.takeIf { it.isNotBlank() } ?: "Captions",
+                        url = Uri.fromFile(File(path)).toString()
+                    )
+                )
+            }
+            ?: emptyList()
         val offlineBundle = WatchBundle(
             video = videoItem,
             title = item.title,
@@ -640,7 +657,8 @@ class PlayerController(context: Context) {
             durationSecs = item.durationSecs,
             hlsOnly = item.isHlsLocal,
             selectedQuality = item.quality,
-            qualities = listOf(item.quality)
+            qualities = listOf(item.quality),
+            captions = offlineCaptions
         )
         isLocalMusicMode = false
         isOfflineMode = true
@@ -649,12 +667,17 @@ class PlayerController(context: Context) {
         captionJob?.cancel()
         activeCaptionLang = null
         activeCaptionCues = emptyList()
+        lastSkippedNotice = null
+        lastSkippedUuid = null
         clearAbLoop()
         loading = false
         error = null
         retryAttempt = 0
         audioOnly = item.audioOnly
         activeBundle = offlineBundle
+        if (captionsEnabledSetting && offlineCaptions.isNotEmpty()) {
+            selectCaption(offlineCaptions.first())
+        }
         currentQuality = item.quality
         activeVideoHeight = item.quality
         durationMs = item.durationSecs * 1000L
@@ -989,6 +1012,44 @@ class PlayerController(context: Context) {
         }
     }
 
+    fun shuffleQueue() {
+        if (queue.size <= 1) return
+        val curIdx = queueIndex
+        if (curIdx in queue.indices) {
+            val current = queue[curIdx]
+            val rest = queue.filterIndexed { idx, _ -> idx != curIdx }.shuffled()
+            queue = listOf(current) + rest
+            queueIndex = 0
+        } else {
+            queue = queue.shuffled()
+            queueIndex = if (queue.isNotEmpty()) 0 else -1
+        }
+    }
+
+    fun reverseQueue() {
+        if (queue.size <= 1) return
+        val curIdx = queueIndex
+        val reversed = queue.reversed()
+        queue = reversed
+        if (curIdx in reversed.indices) {
+            queueIndex = reversed.lastIndex - curIdx
+        }
+    }
+
+    fun deduplicateQueue(): Int {
+        if (queue.size <= 1) return 0
+        val currentId = queue.getOrNull(queueIndex)?.id
+        val deduped = queue.distinctBy { it.id }
+        val removed = queue.size - deduped.size
+        if (removed > 0) {
+            queue = deduped
+            if (currentId != null) {
+                queueIndex = deduped.indexOfFirst { it.id == currentId }
+            }
+        }
+        return removed
+    }
+
     fun playQueue(videos: List<VideoItem>, startIndex: Int = 0, shuffle: Boolean = false) {
         val distinct = videos.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (distinct.isEmpty()) return
@@ -1254,9 +1315,26 @@ class PlayerController(context: Context) {
         if (cap.url.isBlank()) return
         val expectedVideoId = bundle.video.id
         captionJob = scope.launch {
-            WeTubeRepository.getTranscript(cap.url).onSuccess { cues ->
+            if (cap.url.startsWith("file://")) {
+                val cues = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val path = Uri.parse(cap.url).path.orEmpty()
+                        val file = if (path.isNotBlank()) File(path) else null
+                        if (file != null && file.exists()) {
+                            YouTubeUrlHelpers.parseSimpleVtt(file.readText())
+                        } else {
+                            emptyList()
+                        }
+                    }.getOrDefault(emptyList())
+                }
                 if (activeBundle?.video?.id == expectedVideoId && activeCaptionLang == lang) {
                     activeCaptionCues = cues
+                }
+            } else {
+                WeTubeRepository.getTranscript(cap.url).onSuccess { cues ->
+                    if (activeBundle?.video?.id == expectedVideoId && activeCaptionLang == lang) {
+                        activeCaptionCues = cues
+                    }
                 }
             }
         }
@@ -1336,6 +1414,7 @@ class PlayerController(context: Context) {
         val targetMs = (lastSkippedBackToSecs * 1000.0).toLong().coerceAtLeast(0L)
         seekToMs(targetMs)
         lastSkippedNotice = null
+        lastSkippedUuid = null
     }
 
     private fun fmtAbTime(secs: Double): String {
@@ -1388,6 +1467,17 @@ class PlayerController(context: Context) {
 
     fun dismissSkipNotice() {
         lastSkippedNotice = null
+        lastSkippedUuid = null
+    }
+
+    fun voteLastSkippedSegment(upvote: Boolean, onDone: (Boolean) -> Unit = {}) {
+        val uuid = lastSkippedUuid ?: return
+        lastSkippedNotice = null
+        lastSkippedUuid = null
+        scope.launch {
+            val res = WeTubeRepository.sponsorVote(uuid, upvote)
+            onDone(res.isSuccess)
+        }
     }
 
     fun stopAndClear() {
@@ -1414,6 +1504,7 @@ class PlayerController(context: Context) {
         exoPlayer?.clearMediaItems()
         activeBundle = null
         lastSkippedNotice = null
+        lastSkippedUuid = null
         error = null
         isOfflineMode = false
         isLocalMusicMode = false
@@ -1781,6 +1872,7 @@ class PlayerController(context: Context) {
                     lastSkippedBackToSecs = seg.startSecs
                     exo.seekTo((seg.endSecs * 1000.0).toLong())
                     lastSkippedNotice = seg.categoryName
+                    lastSkippedUuid = seg.uuid
                     scope.launch { runCatching { WeTubeRepository.sponsorViewed(seg.uuid) } }
                     break
                 }

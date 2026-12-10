@@ -1,11 +1,15 @@
 package com.wfsproject.wetubestream.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 
 val AccentPresets: List<Pair<Long, String>> = listOf(
     0xFF0033L to "YouTube Red",
@@ -43,6 +47,7 @@ fun WeTubeTheme(
     accentHex: Long,
     oledBlack: Boolean,
     highContrast: Boolean,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val dark = when (themeMode) {
@@ -57,7 +62,19 @@ fun WeTubeTheme(
         Color.White
     }
 
-    val scheme = if (dark) {
+    val scheme = if (dynamicColor && !highContrast && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val ctx = LocalContext.current
+        val dynamic = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+        if (dark && oledBlack) {
+            dynamic.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceContainerLow = Color.Black
+            )
+        } else {
+            dynamic
+        }
+    } else if (dark) {
         val bg = if (oledBlack) Color.Black else YouTubeColors.DarkBg
         val surf = if (oledBlack) Color.Black else YouTubeColors.DarkSurface
         val surf2 = if (oledBlack) Color(0xFF1A1A1A) else YouTubeColors.DarkChip

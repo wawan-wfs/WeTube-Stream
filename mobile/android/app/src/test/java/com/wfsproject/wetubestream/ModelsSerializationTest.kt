@@ -2,8 +2,11 @@ package com.wfsproject.wetubestream
 
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.AuthStatusDto
+import com.wfsproject.wetubestream.core.DedupResultDto
 import com.wfsproject.wetubestream.core.RelatedMoreDto
 import com.wfsproject.wetubestream.core.ResolvedUrlDto
+import com.wfsproject.wetubestream.core.SponsorStatsDto
+import com.wfsproject.wetubestream.core.SponsorVoteDto
 import com.wfsproject.wetubestream.core.WatchBundle
 import com.wfsproject.wetubestream.core.WatchInsightsDto
 import kotlinx.serialization.json.Json
@@ -69,5 +72,25 @@ class ModelsSerializationTest {
         val relatedMore = json.decodeFromString<RelatedMoreDto>("""{"videos":[]}""")
         assertTrue(relatedMore.videos.isEmpty())
         assertNull(relatedMore.continuation)
+    }
+
+    @Test
+    fun wave14DtosDecodeSafelyWithDefaults() {
+        val stats = json.decodeFromString<SponsorStatsDto>(
+            """{"configured":true,"user_name":"Hero","segments":12,"views":340,"minutes_saved":45.5,"saved_formatted":"45.5m","reputation":9.5,"warnings":0,"vip":true}"""
+        )
+        assertTrue(stats.configured)
+        assertEquals("Hero", stats.userName)
+        assertEquals(12L, stats.segments)
+        assertEquals(340L, stats.views)
+        assertEquals("45.5m", stats.savedFormatted)
+        assertTrue(stats.vip)
+
+        val vote = json.decodeFromString<SponsorVoteDto>("""{"voted":true,"upvote":false}""")
+        assertTrue(vote.voted)
+        assertFalse(vote.upvote)
+
+        val dedup = json.decodeFromString<DedupResultDto>("""{"removed":3}""")
+        assertEquals(3L, dedup.removed)
     }
 }

@@ -1,5 +1,9 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +99,7 @@ import com.wfsproject.wetubestream.core.DbStatsDto
 import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.LocaleOptionDto
 import com.wfsproject.wetubestream.core.LocaleOptionsPayload
+import com.wfsproject.wetubestream.core.SponsorStatsDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
@@ -132,6 +137,8 @@ fun SettingsScreen(
     languages: List<LanguageOption>,
     downloadManager: DownloadManager,
     appUpdater: AppUpdater,
+    dynamicColor: Boolean = false,
+    onDynamicColorChange: (Boolean) -> Unit = {},
     tr: (String) -> String,
     onBack: (() -> Unit)? = null,
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
@@ -162,7 +169,21 @@ fun SettingsScreen(
     var localeSearch by remember { mutableStateOf("") }
     var keywordDraft by remember { mutableStateOf("") }
     var dbStats by remember { mutableStateOf(DbStatsDto()) }
+    var sbStats by remember { mutableStateOf<SponsorStatsDto?>(null) }
+    var sbStatsLoading by remember { mutableStateOf(false) }
+    var sbStatsError by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun refreshSbStats() {
+        sbStatsLoading = true
+        sbStatsError = null
+        scope.launch {
+            WeTubeRepository.getSponsorStats()
+                .onSuccess { sbStats = it }
+                .onFailure { sbStatsError = it.message }
+            sbStatsLoading = false
+        }
+    }
 
     LaunchedEffect(selectedTabletCategory, selectedPhoneCategory) {
         statusMessage = null
@@ -171,6 +192,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         WeTubeRepository.getLocaleOptions().onSuccess { localeOptions = it }
         WeTubeRepository.getDbStats().onSuccess { dbStats = it }
+        refreshSbStats()
     }
 
     if (!isTablet && selectedPhoneCategory != null) {
@@ -455,6 +477,11 @@ fun SettingsScreen(
                         }
                         ToggleSettingRow(tr("theme.high_contrast"), settings.highContrast) { v ->
                             onPatchSettings { put("high_contrast", v) }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            ToggleSettingRow(tr("mobile.dynamic_color"), dynamicColor) { enabled ->
+                                onDynamicColorChange(enabled)
+                            }
                         }
                     }
                     item {
@@ -750,6 +777,66 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        tr("mobile.sb_stats"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        enabled = !sbStatsLoading,
+                                        onClick = { refreshSbStats() }
+                                    ) {
+                                        Text(tr("common.retry"), fontSize = 12.sp)
+                                    }
+                                }
+                                val st = sbStats
+                                when {
+                                    sbStatsLoading && st == null -> {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                    sbStatsError != null -> {
+                                        Text(
+                                            sbStatsError ?: "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    st != null && st.configured -> {
+                                        val name = st.userName.ifBlank { "SponsorBlock" }
+                                        Text(
+                                            "$name • ${st.savedFormatted} • ${st.segments} seg • ${st.views} views • ★ ${"%.1f".format(st.reputation)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    else -> {
+                                        Text(
+                                            "${tr("mobile.vote_helpful")} / ${tr("mobile.vote_wrong")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1033,6 +1120,23 @@ fun SettingsScreen(
                             OutlinedButton(onClick = { appUpdater.openReleasesPage() }) {
                                 Text("GitHub Releases", maxLines = 1)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.getDiagnosticReport()
+                                            .onSuccess { report ->
+                                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cb?.setPrimaryClip(ClipData.newPlainText("WeTube Diagnostic", report))
+                                                statusMessage = tr("mobile.diagnostic_report")
+                                            }
+                                            .onFailure { e ->
+                                                statusMessage = e.message
+                                            }
+                                    }
+                                }
+                            ) {
+                                Text(tr("mobile.diagnostic_report"), maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -1102,6 +1206,7 @@ fun SettingsScreen(
                     "set.theme" to SettingsCategory.General,
                     "theme.oled" to SettingsCategory.General,
                     "theme.high_contrast" to SettingsCategory.General,
+                    "mobile.dynamic_color" to SettingsCategory.General,
                     "set.accent" to SettingsCategory.General,
                     "player.quality" to SettingsCategory.Playback,
                     "mobile.default_speed" to SettingsCategory.Playback,
@@ -1124,6 +1229,7 @@ fun SettingsScreen(
                     "mobile.smart_downloads" to SettingsCategory.Downloads,
                     "sec.sponsorblock" to SettingsCategory.SponsorBlock,
                     "mobile.sb_autoskip" to SettingsCategory.SponsorBlock,
+                    "mobile.sb_stats" to SettingsCategory.SponsorBlock,
                     "mobile.hide_shorts" to SettingsCategory.ContentFilters,
                     "mobile.hide_live" to SettingsCategory.ContentFilters,
                     "mobile.hide_watched_feed" to SettingsCategory.ContentFilters,
@@ -1139,7 +1245,8 @@ fun SettingsScreen(
                     "set.clear_feed_cache" to SettingsCategory.PrivacyData,
                     "set.clear_stream_cache" to SettingsCategory.PrivacyData,
                     "mobile.check_updates" to SettingsCategory.About,
-                    "mobile.auto_check_updates" to SettingsCategory.About
+                    "mobile.auto_check_updates" to SettingsCategory.About,
+                    "mobile.diagnostic_report" to SettingsCategory.About
                 )
                 val matches = searchIndex.filter { (key, cat) ->
                     tr(key).contains(trimmedSearch, ignoreCase = true) ||

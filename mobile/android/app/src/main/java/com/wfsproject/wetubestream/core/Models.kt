@@ -492,3 +492,27 @@ data class RelatedMoreDto(
     val videos: List<VideoItem> = emptyList(),
     val continuation: String? = null
 )
+
+@Serializable
+data class SponsorStatsDto(
+    val configured: Boolean = false,
+    @SerialName("user_name") val userName: String = "",
+    val segments: Long = 0,
+    val views: Long = 0,
+    @SerialName("minutes_saved") val minutesSaved: Double = 0.0,
+    @SerialName("saved_formatted") val savedFormatted: String = "0s",
+    val reputation: Double = 0.0,
+    val warnings: Long = 0,
+    val vip: Boolean = false
+)
+
+@Serializable
+data class SponsorVoteDto(
+    val voted: Boolean = false,
+    val upvote: Boolean = true
+)
+
+@Serializable
+data class DedupResultDto(
+    val removed: Long = 0
+)

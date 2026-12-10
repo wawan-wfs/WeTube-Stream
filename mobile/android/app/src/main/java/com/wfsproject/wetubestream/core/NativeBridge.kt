@@ -115,4 +115,8 @@ object NativeBridge {
     external fun sponsorViewed(uuid: String): String?
     external fun resolveYouTubeUrl(url: String): String?
     external fun getRelatedMore(continuation: String): String?
+    external fun sponsorVote(uuid: String, upvote: Boolean): String?
+    external fun getSponsorStats(): String?
+    external fun getDiagnosticReport(): String?
+    external fun dedupPlaylist(id: Long): String?
 }

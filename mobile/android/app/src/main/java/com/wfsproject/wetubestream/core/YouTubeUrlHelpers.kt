@@ -162,6 +162,106 @@ object YouTubeUrlHelpers {
         }
     }
 
+    private val TIMESTAMP_REGEX = Regex("\\b(?:(\\d{1,2}):)?(\\d{1,2}):(\\d{2})\\b")
+
+    fun extractCommentTimestampsSecs(text: String): List<Long> {
+        if (text.isBlank()) return emptyList()
+        val seen = LinkedHashSet<Long>()
+        for (m in TIMESTAMP_REGEX.findAll(text)) {
+            val hStr = m.groupValues[1]
+            val mins = m.groupValues[2].toLongOrNull() ?: continue
+            val secs = m.groupValues[3].toLongOrNull() ?: continue
+            if (secs >= 60L) continue
+            if (hStr.isNotEmpty() && mins >= 60L) continue
+            val hours = if (hStr.isNotEmpty()) hStr.toLongOrNull() ?: continue else 0L
+            seen.add(hours * 3600L + mins * 60L + secs)
+        }
+        return seen.toList()
+    }
+
+    private fun formatVttTimestamp(secs: Double): String {
+        val msTotal = (secs.coerceAtLeast(0.0) * 1000.0).toLong()
+        val h = msTotal / 3_600_000L
+        val m = (msTotal % 3_600_000L) / 60_000L
+        val s = (msTotal % 60_000L) / 1000L
+        val ms = msTotal % 1000L
+        return String.format(Locale.US, "%02d:%02d:%02d.%03d", h, m, s, ms)
+    }
+
+    fun formatCuesToVtt(cues: List<TranscriptCueDto>): String {
+        val sb = StringBuilder("WEBVTT\n\n")
+        for (cue in cues) {
+            val cleanText = cue.text.trim().replace("-->", "->")
+            if (cleanText.isEmpty()) continue
+            val start = cue.start.coerceAtLeast(0.0)
+            val end = maxOf(cue.end, start)
+            sb.append(formatVttTimestamp(start))
+                .append(" --> ")
+                .append(formatVttTimestamp(end))
+                .append('\n')
+                .append(cleanText)
+                .append("\n\n")
+        }
+        return sb.toString()
+    }
+
+    private fun parseVttTimestamp(token: String?): Double? {
+        val clean = token?.trim()?.replace(',', '.') ?: return null
+        if (clean.isEmpty()) return null
+        val dotIdx = clean.indexOf('.')
+        val timePart = if (dotIdx >= 0) clean.substring(0, dotIdx) else clean
+        val fracPart = if (dotIdx >= 0) clean.substring(dotIdx + 1) else ""
+        val ms = if (fracPart.isEmpty()) 0L else fracPart.padEnd(3, '0').take(3).toLongOrNull() ?: return null
+        val parts = timePart.split(':')
+        val baseSecs = when (parts.size) {
+            2 -> {
+                val m = parts[0].toLongOrNull() ?: return null
+                val s = parts[1].toLongOrNull() ?: return null
+                m * 60L + s
+            }
+            3 -> {
+                val h = parts[0].toLongOrNull() ?: return null
+                val m = parts[1].toLongOrNull() ?: return null
+                val s = parts[2].toLongOrNull() ?: return null
+                h * 3600L + m * 60L + s
+            }
+            else -> return null
+        }
+        return baseSecs + ms / 1000.0
+    }
+
+    fun parseSimpleVtt(vtt: String): List<TranscriptCueDto> {
+        if (vtt.isBlank()) return emptyList()
+        val out = ArrayList<TranscriptCueDto>()
+        val lines = vtt.lines()
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx].trim()
+            if (line.contains("-->")) {
+                val arrowParts = line.split("-->", limit = 2)
+                val startTok = arrowParts[0].trim().split(Regex("\\s+")).firstOrNull()
+                val endTok = arrowParts.getOrNull(1)?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+                val start = parseVttTimestamp(startTok)
+                val end = parseVttTimestamp(endTok)
+                idx++
+                val body = ArrayList<String>()
+                while (idx < lines.size) {
+                    val bLine = lines[idx]
+                    if (bLine.isBlank() || bLine.contains("-->")) break
+                    body.add(bLine.trim())
+                    idx++
+                }
+                val text = body.joinToString("\n").trim()
+                if (start != null && end != null && text.isNotEmpty()) {
+                    out.add(TranscriptCueDto(start = start, end = maxOf(end, start), text = text))
+                }
+            } else {
+                idx++
+            }
+        }
+        return out
+    }
+
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrBlank()) return emptyMap()
         val out = LinkedHashMap<String, String>()

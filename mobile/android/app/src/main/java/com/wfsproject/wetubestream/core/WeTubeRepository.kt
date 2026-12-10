@@ -467,4 +467,24 @@ object WeTubeRepository {
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.getRelatedMore(continuation))
         }
+
+    suspend fun sponsorVote(uuid: String, upvote: Boolean): Result<SponsorVoteDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.sponsorVote(uuid, upvote))
+        }
+
+    suspend fun getSponsorStats(): Result<SponsorStatsDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getSponsorStats())
+        }
+
+    suspend fun getDiagnosticReport(): Result<String> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getDiagnosticReport())
+        }
+
+    suspend fun dedupPlaylist(id: Long): Result<DedupResultDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.dedupPlaylist(id))
+        }
 }
