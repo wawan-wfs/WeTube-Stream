@@ -1853,26 +1853,49 @@ pub fn optimize_db() -> Result<String, String> {
 }
 
 pub fn playlist_recompact_or_dedup(id: i64) -> usize {
-    let items = playlist_items(id);
-    if items.len() < 2 {
+    let conn = db().lock();
+    if conn.execute_batch("BEGIN IMMEDIATE").is_err() {
         return 0;
     }
-    let mut seen = std::collections::HashSet::with_capacity(items.len());
-    let mut keep = Vec::with_capacity(items.len());
+    let mut rows: Vec<(i64, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT rowid, video_id FROM playlist_items WHERE playlist_id=?1 ORDER BY position ASC, added_at ASC, rowid ASC",
+    ) && let Ok(iter) = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+    {
+        rows = iter.flatten().collect();
+    }
+    if rows.is_empty() {
+        let _ = conn.execute_batch("ROLLBACK");
+        return 0;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    let mut keep_rowids = Vec::with_capacity(rows.len());
     let mut removed = 0usize;
-    for v in items {
-        if seen.insert(v.id.clone()) {
-            keep.push(v);
-        } else {
+    for (rowid, vid) in rows {
+        if seen.insert(vid) {
+            keep_rowids.push(rowid);
+        } else if conn
+            .execute("DELETE FROM playlist_items WHERE rowid=?1", [rowid])
+            .is_ok()
+        {
             removed += 1;
         }
     }
-    let conn = db().lock();
-    for (idx, v) in keep.iter().enumerate() {
-        let _ = conn.execute(
-            "UPDATE playlist_items SET position=?3 WHERE playlist_id=?1 AND video_id=?2",
-            params![id, v.id, idx as i64],
-        );
+    for (idx, rowid) in keep_rowids.iter().enumerate() {
+        if conn
+            .execute(
+                "UPDATE playlist_items SET position=?2 WHERE rowid=?1",
+                params![rowid, idx as i64],
+            )
+            .is_err()
+        {
+            let _ = conn.execute_batch("ROLLBACK");
+            return 0;
+        }
+    }
+    if conn.execute_batch("COMMIT").is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+        return 0;
     }
     removed
 }
@@ -2421,5 +2444,47 @@ mod settings_tests {
         super::history_remove("cwDismiss01");
         super::update_settings(|st| st.history_enabled = prev_hist_enabled);
         super::set_incognito(prev_incog);
+    }
+
+    #[test]
+    fn playlist_recompact_or_dedup_closes_position_gaps_atomically() {
+        let _guard = super::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pid = playlist_create("Recompact Test");
+        let v1 = VideoItem {
+            id: "rcTest01".into(),
+            title: "One".into(),
+            ..Default::default()
+        };
+        let v2 = VideoItem {
+            id: "rcTest02".into(),
+            title: "Two".into(),
+            ..Default::default()
+        };
+        playlist_add(pid, &v1);
+        playlist_add(pid, &v2);
+        {
+            let conn = db().lock();
+            conn.execute(
+                "UPDATE playlist_items SET position=99 WHERE playlist_id=?1 AND video_id='rcTest02'",
+                [pid],
+            )
+            .unwrap();
+        }
+        let removed = playlist_recompact_or_dedup(pid);
+        assert_eq!(removed, 0);
+        {
+            let conn = db().lock();
+            let pos: i64 = conn
+                .query_row(
+                    "SELECT position FROM playlist_items WHERE playlist_id=?1 AND video_id='rcTest02'",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pos, 1);
+        }
+        playlist_delete(pid);
     }
 }

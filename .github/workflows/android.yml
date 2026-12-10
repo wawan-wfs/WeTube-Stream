@@ -102,16 +102,6 @@ jobs:
             sleep 15
           done
 
-      - name: Upload Android test/lint diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: android-diagnostics
-          path: |
-            mobile/android/app/build/reports/lint-results-debug.html
-            mobile/android/app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
-
       - name: Configure Android release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

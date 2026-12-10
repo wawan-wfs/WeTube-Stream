@@ -1467,8 +1467,10 @@ pub fn chapters_from_description(desc: &str) -> Vec<Chapter> {
         for (i, w) in line.split_whitespace().enumerate() {
             let w2 =
                 w.trim_matches(|c: char| c == '(' || c == ')' || c == '[' || c == ']' || c == '-');
-            if w2.contains(':') && parse_duration(w2).is_some() {
-                ts_end = Some((i, parse_duration(w2).unwrap()));
+            if w2.contains(':')
+                && let Some(secs) = parse_duration(w2)
+            {
+                ts_end = Some((i, secs));
                 break;
             }
             if i > 1 {

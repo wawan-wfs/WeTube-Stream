@@ -9,9 +9,30 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIRST_CHUNK: u64 = 1 << 20; // small first chunk: fast start and seeks
 const CHUNK: u64 = 8 << 20;
+const MAX_ACTIVE_CONNS: usize = 64;
+
+static ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
+
+struct ConnGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn_slot(counter: &AtomicUsize, cap: usize) -> Option<ConnGuard<'_>> {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            (cur < cap).then_some(cur + 1)
+        })
+        .ok()
+        .map(|_| ConnGuard(counter))
+}
 
 struct Entry {
     url: String,
@@ -33,10 +54,24 @@ fn proxy() -> Option<&'static Proxy> {
         std::thread::Builder::new()
             .name("stream-proxy".into())
             .spawn(move || {
-                for conn in listener.incoming().flatten() {
-                    std::thread::spawn(move || {
-                        let _ = serve(conn);
-                    });
+                for mut conn in listener.incoming().flatten() {
+                    let Some(guard) = try_acquire_conn_slot(&ACTIVE_CONNS, MAX_ACTIVE_CONNS)
+                    else {
+                        let _ = conn.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        continue;
+                    };
+                    if std::thread::Builder::new()
+                        .name("proxy-conn".into())
+                        .spawn(move || {
+                            let _guard = guard;
+                            let _ = serve(conn);
+                        })
+                        .is_err()
+                    {
+                        continue;
+                    }
                 }
             })
             .ok()?;
@@ -1014,5 +1049,19 @@ https://manifest.googlevideo.com/720.m3u8
         let mut cursor = BufReader::new(std::io::Cursor::new(raw));
         let err = read_line_limited(&mut cursor, 64).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn connection_slot_enforces_cap_and_releases_on_drop() {
+        let count = AtomicUsize::new(0);
+        let g1 = try_acquire_conn_slot(&count, 2).expect("slot 1");
+        let g2 = try_acquire_conn_slot(&count, 2).expect("slot 2");
+        assert!(try_acquire_conn_slot(&count, 2).is_none());
+        assert_eq!(count.load(Ordering::Acquire), 2);
+        drop(g1);
+        let g3 = try_acquire_conn_slot(&count, 2).expect("slot freed after drop");
+        assert!(try_acquire_conn_slot(&count, 2).is_none());
+        drop((g2, g3));
+        assert_eq!(count.load(Ordering::Acquire), 0);
     }
 }
