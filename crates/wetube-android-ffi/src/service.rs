@@ -312,6 +312,11 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.sb_stats",
     "mobile.vote_helpful",
     "mobile.vote_wrong",
+    "mobile.back",
+    "mobile.fullscreen",
+    "mobile.pip",
+    "mobile.unskip",
+    "mobile.sort_oldest",
 ];
 
 #[derive(Serialize)]
