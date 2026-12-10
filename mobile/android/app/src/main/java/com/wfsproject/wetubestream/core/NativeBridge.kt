@@ -82,4 +82,30 @@ object NativeBridge {
     external fun getChannelSpeed(channelId: String): String?
     external fun setChannelSpeed(channelId: String, speed: Double): String?
     external fun getOnlinePlaylistMore(continuation: String): String?
+    external fun getContinueWatching(limit: Int): String?
+    external fun dismissContinueWatching(videoId: String): String?
+    external fun getAuthStatus(): String?
+    external fun authStartLogin(): String?
+    external fun authPollLogin(
+        deviceCode: String,
+        userCode: String,
+        verificationUrl: String,
+        interval: Long,
+        expiresIn: Long
+    ): String?
+
+    external fun authSignOut(): String?
+    external fun authSyncNow(): String?
+    external fun authMyPlaylists(): String?
+    external fun authSendLiveChat(channelId: String, videoId: String, message: String): String?
+    external fun webConnectCookies(cookieHeader: String): String?
+    external fun webImportCookiesTxt(text: String): String?
+    external fun webDisconnect(): String?
+    external fun webReportWatch(
+        event: String,
+        videoId: String,
+        positionSecs: Double,
+        durationSecs: Double,
+        playing: Boolean
+    ): String?
 }

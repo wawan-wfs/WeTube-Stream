@@ -420,3 +420,52 @@ data class SavedPayload(
 data class RemovedCountDto(
     val removed: Long = 0
 )
+
+@Serializable
+data class AccountDto(
+    val name: String = "",
+    val handle: String? = null,
+    val avatar: String? = null
+)
+
+@Serializable
+data class AuthStatusDto(
+    @SerialName("signed_in") val signedIn: Boolean = false,
+    val account: AccountDto? = null,
+    @SerialName("web_connected") val webConnected: Boolean = false,
+    @SerialName("web_account_name") val webAccountName: String? = null
+)
+
+@Serializable
+data class DeviceCodeDto(
+    @SerialName("device_code") val deviceCode: String = "",
+    @SerialName("user_code") val userCode: String = "",
+    @SerialName("verification_url") val verificationUrl: String = "https://www.google.com/device",
+    val interval: Long = 5,
+    @SerialName("expires_in") val expiresIn: Long = 1800
+)
+
+@Serializable
+data class AuthPollDto(
+    val status: String = "pending",
+    val account: AccountDto? = null
+)
+
+@Serializable
+data class AuthSyncResultDto(
+    @SerialName("subs_added") val subsAdded: Long = 0,
+    @SerialName("history_added") val historyAdded: Long = 0,
+    @SerialName("searches_added") val searchesAdded: Long = 0
+)
+
+@Serializable
+data class WebConnectResultDto(
+    @SerialName("account_name") val accountName: String = ""
+)
+
+@Serializable
+data class ContinueWatchingItemDto(
+    val video: VideoItem = VideoItem(),
+    val progress: Double = 0.0,
+    val duration: Double = 0.0
+)

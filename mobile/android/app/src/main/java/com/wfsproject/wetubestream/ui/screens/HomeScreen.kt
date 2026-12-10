@@ -1,6 +1,7 @@
 package com.wfsproject.wetubestream.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +26,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,20 +40,32 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.CategoryDto
+import com.wfsproject.wetubestream.core.ContinueWatchingItemDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -81,56 +99,96 @@ fun HomeScreen(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     hideViewCounts: Boolean = false,
-    hideShorts: Boolean = false
+    hideShorts: Boolean = false,
+    showContinueWatching: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+    val pullRefreshState = rememberPullToRefreshState()
     val videos = cachedVideosByTab[selectedTab].orEmpty()
     val continuation = cachedContByTab[selectedTab]
     var loading by remember(selectedTab) { mutableStateOf(videos.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var continueWatching by remember { mutableStateOf<List<ContinueWatchingItemDto>>(emptyList()) }
+    var lastScrolledTab by remember { mutableIntStateOf(selectedTab) }
+
+    val latestContinuation by rememberUpdatedState(continuation)
+    val latestLoadingMore by rememberUpdatedState(loadingMore)
+    val latestVideos by rememberUpdatedState(videos)
+
+    fun refreshContinueWatching() {
+        if (!showContinueWatching) {
+            continueWatching = emptyList()
+            return
+        }
+        scope.launch {
+            WeTubeRepository.getContinueWatching(8).onSuccess { continueWatching = it }
+        }
+    }
 
     fun load(tab: Int, forceRefresh: Boolean) {
+        if (forceRefresh && refreshing) return
         scope.launch {
-            if (forceRefresh) refreshing = true else if (cachedVideosByTab[tab].isNullOrEmpty()) loading = true
-            error = null
-            WeTubeRepository.getHomeFeed(tab).fold(
-                onSuccess = {
-                    onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
-                    loading = false
-                    refreshing = false
-                    if (!forceRefresh) {
-                        runCatching { listState.scrollToItem(0) }
-                        runCatching { gridState.scrollToItem(0) }
+            try {
+                if (forceRefresh) refreshing = true else if (cachedVideosByTab[tab].isNullOrEmpty()) loading = true
+                error = null
+                WeTubeRepository.getHomeFeed(tab).fold(
+                    onSuccess = {
+                        onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
+                    },
+                    onFailure = {
+                        error = it.message ?: "Failed to load"
                     }
-                },
-                onFailure = {
-                    error = it.message ?: "Failed to load"
-                    loading = false
-                    refreshing = false
-                }
-            )
+                )
+                if (tab == 0) refreshContinueWatching()
+            } finally {
+                loading = false
+                refreshing = false
+            }
         }
     }
 
     fun loadMore() {
-        val tok = continuation ?: return
-        if (loadingMore) return
+        val tok = latestContinuation ?: return
+        if (latestLoadingMore) return
+        val reqTab = selectedTab
         scope.launch {
             loadingMore = true
-            WeTubeRepository.getHomeFeed(selectedTab, tok).onSuccess { next ->
-                val existing = videos.map { it.id }.toHashSet()
-                val merged = videos + next.videos.filter { it.id !in existing }
-                onUpdateCache(selectedTab, merged, next.continuation)
+            try {
+                WeTubeRepository.getHomeFeed(reqTab, tok).onSuccess { next ->
+                    if (reqTab == selectedTab) {
+                        val cur = cachedVideosByTab[reqTab] ?: latestVideos
+                        val existing = cur.map { it.id }.toHashSet()
+                        val added = next.videos.filter { it.id !in existing }
+                        val merged = cur + added
+                        val nextTok = if (added.isEmpty() && next.continuation == tok) null else next.continuation
+                        onUpdateCache(reqTab, merged, nextTok)
+                    }
+                }
+            } finally {
+                loadingMore = false
             }
-            loadingMore = false
         }
     }
 
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(refreshing) {
+        if (!refreshing) {
+            runCatching { pullRefreshState.animateToHidden() }
+        }
+    }
+
+    LaunchedEffect(selectedTab, showContinueWatching) {
+        if (selectedTab != lastScrolledTab) {
+            lastScrolledTab = selectedTab
+            runCatching { listState.scrollToItem(0) }
+            runCatching { gridState.scrollToItem(0) }
+        }
+        if (selectedTab == 0) {
+            refreshContinueWatching()
+        }
         if (cachedVideosByTab[selectedTab].isNullOrEmpty()) {
             load(selectedTab, forceRefresh = false)
         } else {
@@ -152,7 +210,11 @@ fun HomeScreen(
             ) {
                 items(categories, key = { it.index }) { cat ->
                     YouTubeCategoryChip(
-                        label = if (cat.index == 0) tr("home.all") else cat.title,
+                        label = when (cat.index) {
+                            0 -> tr("home.all")
+                            -1 -> tr("home.recent")
+                            else -> cat.title
+                        },
                         selected = selectedTab == cat.index,
                         onClick = { onSelectTab(cat.index) }
                     )
@@ -179,15 +241,17 @@ fun HomeScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-        LaunchedEffect(listState, gridState, selectedTab, continuation, loadingMore) {
+        LaunchedEffect(listState, gridState, selectedTab) {
             snapshotFlow {
                 val listTotal = listState.layoutInfo.totalItemsCount
                 val listLast = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                 val gridTotal = gridState.layoutInfo.totalItemsCount
                 val gridLast = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                (listTotal > 0 && listLast >= listTotal - 3) || (gridTotal > 0 && gridLast >= gridTotal - 4)
-            }.distinctUntilChanged().collect { nearEnd ->
-                if (nearEnd && continuation != null && !loadingMore) {
+                val nearList = listTotal > 0 && (listLast >= listTotal - 4 || !listState.canScrollForward)
+                val nearGrid = gridTotal > 0 && (gridLast >= gridTotal - 4 || !gridState.canScrollForward)
+                (nearList || nearGrid) && latestContinuation != null && !latestLoadingMore
+            }.distinctUntilChanged().collect { shouldLoad ->
+                if (shouldLoad) {
                     loadMore()
                 }
             }
@@ -229,22 +293,24 @@ fun HomeScreen(
                     }
                 }
             }
-            else -> PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = { load(selectedTab, forceRefresh = true) },
-                modifier = Modifier.fillMaxSize()
-            ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val cols = when {
-                        maxWidth >= 1200.dp -> 4
-                        maxWidth >= 840.dp -> 3
-                        maxWidth >= 600.dp -> 2
-                        else -> 1
-                    }
-                    val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
-                    val shortVideos = remember(videos, hideShorts) {
-                        if (hideShorts) emptyList() else videos.filter { it.isShort }
-                    }
+            else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val cols = when {
+                    maxWidth >= 1200.dp -> 4
+                    maxWidth >= 840.dp -> 3
+                    maxWidth >= 600.dp -> 2
+                    else -> 1
+                }
+                val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
+                val shortVideos = remember(videos, hideShorts) {
+                    if (hideShorts) emptyList() else videos.filter { it.isShort }
+                }
+                val cwVisible = selectedTab == 0 && showContinueWatching && continueWatching.isNotEmpty()
+                PullToRefreshBox(
+                    state = pullRefreshState,
+                    isRefreshing = refreshing,
+                    onRefresh = { load(selectedTab, forceRefresh = true) },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     if (regularVideos.isEmpty() && shortVideos.isEmpty()) {
                         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -263,6 +329,19 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
                         ) {
+                            if (cwVisible) {
+                                item(key = "home_continue_watching") {
+                                    ContinueWatchingShelf(
+                                        items = continueWatching,
+                                        title = tr("home.continue_watching"),
+                                        onPlay = onPlayVideo,
+                                        onDismiss = { vid ->
+                                            continueWatching = continueWatching.filterNot { it.video.id == vid }
+                                            scope.launch { WeTubeRepository.dismissContinueWatching(vid) }
+                                        }
+                                    )
+                                }
+                            }
                             itemsIndexed(topVideos, key = { idx, v -> "top_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
@@ -339,6 +418,19 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            if (cwVisible) {
+                                item(key = "home_continue_watching", span = { GridItemSpan(cols) }) {
+                                    ContinueWatchingShelf(
+                                        items = continueWatching,
+                                        title = tr("home.continue_watching"),
+                                        onPlay = onPlayVideo,
+                                        onDismiss = { vid ->
+                                            continueWatching = continueWatching.filterNot { it.video.id == vid }
+                                            scope.launch { WeTubeRepository.dismissContinueWatching(vid) }
+                                        }
+                                    )
+                                }
+                            }
                             gridItemsIndexed(topVideos, key = { idx, v -> "gtop_${v.id}_$idx" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
@@ -448,4 +540,142 @@ private fun HomeFeedCard(
         onCastToDesktop = onCastToDesktop,
         onQueueOnDesktop = onQueueOnDesktop
     )
+}
+
+@Composable
+private fun ContinueWatchingShelf(
+    items: List<ContinueWatchingItemDto>,
+    title: String,
+    onPlay: (VideoItem) -> Unit,
+    onDismiss: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(items, key = { "cw_${it.video.id}" }) { entry ->
+                val v = entry.video
+                val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat().coerceIn(0.03f, 1f) else 0f
+                Column(
+                    modifier = Modifier
+                        .width(214.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPlay(v) }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        AsyncImage(
+                            model = v.thumbnail,
+                            contentDescription = v.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(36.dp)
+                                .clickable { onDismiss(v.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = Color(0xAA000000),
+                                shape = CircleShape,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                        v.durationText?.takeIf { it.isNotBlank() }?.let { dur ->
+                            Surface(
+                                color = Color(0xDE0F0F0F),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                            ) {
+                                Text(
+                                    dur,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (frac > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color(0x55FFFFFF))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(frac)
+                                        .height(3.dp)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = v.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                    if (v.channelName.isNotBlank()) {
+                        Text(
+                            text = v.channelName,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

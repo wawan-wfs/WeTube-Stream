@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.AuthStatusDto
 import com.wfsproject.wetubestream.core.HistoryEntry
 import com.wfsproject.wetubestream.core.LocalPlaylistSummary
 import com.wfsproject.wetubestream.core.PlaylistItem
@@ -83,6 +85,7 @@ import com.wfsproject.wetubestream.core.WatchInsightsDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.launch
@@ -116,7 +119,10 @@ fun LibraryScreen(
     onBlockChannel: (channelId: String, channelName: String) -> Unit = { _, _ -> },
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
-    hideViewCounts: Boolean = false
+    hideViewCounts: Boolean = false,
+    authStatus: AuthStatusDto = AuthStatusDto(),
+    accountPlaylists: List<PlaylistItem> = emptyList(),
+    onOpenAccount: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var history by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
@@ -520,29 +526,59 @@ fun LibraryScreen(
         contentPadding = PaddingValues(bottom = 96.dp)
     ) {
         item {
+            val acc = authStatus.account
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("W", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                if (authStatus.signedIn && acc != null) {
+                    ChannelAvatar(name = acc.name, avatarUrl = acc.avatar, size = 56.dp)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("W", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("WeTube Stream", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text(tr("mobile.local_profile"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = if (authStatus.signedIn && acc != null) acc.name.ifBlank { "WeTube Stream" } else "WeTube Stream",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (authStatus.signedIn) {
+                            acc?.handle ?: tr("mobile.account")
+                        } else {
+                            tr("mobile.local_profile")
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp)
             ) {
+                item {
+                    AssistChip(
+                        onClick = onOpenAccount,
+                        leadingIcon = { Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = {
+                            Text(tr(if (authStatus.signedIn) "mobile.account" else "topbar.sign_in"))
+                        }
+                    )
+                }
                 item {
                     AssistChip(
                         onClick = onToggleIncognito,
@@ -750,6 +786,63 @@ fun LibraryScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(pl.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${pl.count} ${tr("mobile.videos")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            if (accountPlaylists.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    tr("mobile.account_playlists"),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    itemsIndexed(accountPlaylists, key = { idx, ap -> "ap_${ap.id}_$idx" }) { _, ap ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .width(164.dp)
+                                .clickable { onOpenPlaylist(ap.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AsyncImage(
+                                    model = ap.thumbnail,
+                                    contentDescription = ap.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.background)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        ap.title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    ap.videoCountText?.let {
+                                        Text(
+                                            it,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

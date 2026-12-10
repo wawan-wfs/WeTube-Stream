@@ -2,6 +2,7 @@ package com.wfsproject.wetubestream.ui.screens
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.view.View
@@ -180,7 +181,9 @@ import com.wfsproject.wetubestream.ui.DevicePosture
 import com.wfsproject.wetubestream.ui.rememberFoldState
 import com.wfsproject.wetubestream.ui.components.AudioFxSheet
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
+import com.wfsproject.wetubestream.ui.components.ChaptersBottomSheet
 import com.wfsproject.wetubestream.ui.components.LiveChatSheet
+import com.wfsproject.wetubestream.ui.components.PlaybackSpeedSheet
 import com.wfsproject.wetubestream.ui.components.QueueBottomSheet
 import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
 import com.wfsproject.wetubestream.ui.components.StatsForNerdsOverlay
@@ -241,7 +244,8 @@ fun WatchScreen(
     onOpenCast: (() -> Unit)? = null,
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
-    onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {}
+    onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {},
+    signedIn: Boolean = false
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -280,6 +284,7 @@ fun WatchScreen(
     var showAudioFxSheet by remember { mutableStateOf(false) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
     var showLiveChatSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
     var showStatsOverlay by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
     var noteDraft by remember { mutableStateOf("") }
@@ -332,6 +337,34 @@ fun WatchScreen(
 
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) showFullscreenDrawer = false
+    }
+
+    LaunchedEffect(controller.resumedFromSecs) {
+        if (controller.resumedFromSecs != null) {
+            delay(6000)
+            controller.clearResumedHint()
+        }
+    }
+
+    val exportNotesMarkdown: () -> Unit = {
+        val currentBundle = bundle
+        if (currentBundle != null && notes.isNotEmpty()) {
+            val title = currentBundle.title.ifBlank { currentBundle.video.title }
+            val md = buildString {
+                appendLine("# $title")
+                appendLine()
+                notes.forEach { n ->
+                    val sec = n.timestampSecs.toLong().coerceAtLeast(0L)
+                    appendLine("- [${fmtSecs(sec)}](https://youtu.be/${currentBundle.video.id}?t=$sec) — ${n.note}")
+                }
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/markdown"
+                putExtra(Intent.EXTRA_SUBJECT, "$title (${tr("watch.notes")})")
+                putExtra(Intent.EXTRA_TEXT, md)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, tr("mobile.export_notes")))
+        }
     }
 
     LaunchedEffect(unlockHintVisible) {
@@ -886,7 +919,7 @@ fun WatchScreen(
                             if (screenLocked) return@pointerInput
                             var accumY = 0f
                             var startX = 0f
-                            var dragMode = 0 // 0=portrait-swipe, 1=brightness, 2=volume
+                            var dragMode = 0 // 0=portrait-swipe, 1=brightness, 2=volume, 3=fullscreen-center-exit
                             var volAccum = 0f
                             detectVerticalDragGestures(
                                 onDragStart = { startOffset ->
@@ -894,13 +927,17 @@ fun WatchScreen(
                                     startX = startOffset.x
                                     volAccum = 0f
                                     dragMode = if (isFullscreen) {
-                                        if (startX < size.width * 0.5f) 1 else 2
+                                        when {
+                                            startX < size.width * 0.3f -> 1
+                                            startX > size.width * 0.7f -> 2
+                                            else -> 3
+                                        }
                                     } else {
                                         0
                                     }
                                 },
                                 onVerticalDrag = { _, dragAmount ->
-                                    if (!isFullscreen) {
+                                    if (!isFullscreen || dragMode == 3) {
                                         accumY += dragAmount
                                         return@detectVerticalDragGestures
                                     }
@@ -937,6 +974,8 @@ fun WatchScreen(
                                         } else if (accumY < -swipeThresholdPx) {
                                             onSetFullscreen(true)
                                         }
+                                    } else if (dragMode == 3 && accumY > swipeThresholdPx) {
+                                        onSetFullscreen(false)
                                     }
                                     accumY = 0f
                                 },
@@ -1378,7 +1417,34 @@ fun WatchScreen(
                                         modifier = Modifier.padding(start = 2.dp)
                                     )
                                 }
-                                Spacer(Modifier.weight(1f))
+                                val currentSecs = shownPosMs / 1000L
+                                val activeChapter = if (!settings.hideChapters && !bundle?.chapters.isNullOrEmpty()) {
+                                    bundle!!.chapters.lastOrNull { it.startSecs.toLong() <= currentSecs }
+                                        ?: bundle.chapters.first()
+                                } else null
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    activeChapter?.let { ch ->
+                                        Surface(
+                                            color = Color(0x77000000),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.clickable { showChaptersSheet = true }
+                                        ) {
+                                            Text(
+                                                text = "• ${ch.title} ›",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 if (isFullscreen) {
                                     IconButton(
                                         onClick = {
@@ -1470,6 +1536,49 @@ fun WatchScreen(
                                     contentDescription = tr("common.cancel"),
                                     tint = Color(0xAAFFFFFF),
                                     modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                controller.resumedFromSecs?.let { resumed ->
+                    Surface(
+                        color = Color(0xDD141418),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 48.dp, start = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${tr("mobile.resumed_at")} ${fmtSecs(resumed)}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("mobile.start_over"),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { controller.restartFromBeginning() }
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable { controller.clearResumedHint() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = tr("common.cancel"),
+                                    tint = Color(0xAAFFFFFF),
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -1893,7 +2002,24 @@ fun WatchScreen(
                         if (notes.isNotEmpty()) {
                             item {
                                 Spacer(Modifier.height(8.dp))
-                                Text("${tr("watch.notes")} (${notes.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${tr("watch.notes")} (${notes.size})",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            Icons.Default.Share,
+                                            contentDescription = tr("mobile.export_notes"),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                             items(notes, key = { "tn_${it.id}" }) { n ->
                                 Surface(
@@ -2495,12 +2621,26 @@ fun WatchScreen(
                 if (notes.isNotEmpty()) {
                     item {
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            "${tr("watch.notes")} (${notes.size})",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${tr("watch.notes")} (${notes.size})",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = tr("mobile.export_notes"),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                     items(notes, key = { it.id }) { n ->
                         Surface(
@@ -2825,22 +2965,20 @@ fun WatchScreen(
     }
 
     if (showSpeedDialog) {
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            title = { Text(tr("player.speed")) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { sp ->
-                        TextButton(onClick = {
-                            showSpeedDialog = false
-                            controller.setPlaybackSpeed(sp)
-                        }) {
-                            Text(if (sp == controller.speed) "✓ ${sp}x" else "${sp}x")
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSpeedDialog = false }) { Text(tr("common.ok")) } }
+        PlaybackSpeedSheet(
+            controller = controller,
+            tr = tr,
+            onDismiss = { showSpeedDialog = false }
+        )
+    }
+
+    if (showChaptersSheet && bundle != null && bundle.chapters.isNotEmpty()) {
+        ChaptersBottomSheet(
+            chapters = bundle.chapters,
+            currentPosSecs = controller.positionMs / 1000L,
+            tr = tr,
+            onSeekTo = { secs -> controller.seekToMs(secs * 1000L) },
+            onDismiss = { showChaptersSheet = false }
         )
     }
 
@@ -2937,6 +3075,9 @@ fun WatchScreen(
         LiveChatSheet(
             liveChatToken = bundle!!.liveChatToken!!,
             tr = tr,
+            channelId = bundle.channelId,
+            videoId = bundle.video.id,
+            signedIn = signedIn,
             onDismiss = { showLiveChatSheet = false }
         )
     }

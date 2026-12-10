@@ -121,9 +121,11 @@ import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.AndroidUpdateStatus
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.AppUpdater
+import com.wfsproject.wetubestream.core.AuthStatusDto
 import com.wfsproject.wetubestream.core.CategoryDto
 import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.LocalPlaylistSummary
+import com.wfsproject.wetubestream.core.PlaylistItem
 import com.wfsproject.wetubestream.core.SubscriptionItem
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
@@ -131,10 +133,14 @@ import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.remote.RemoteController
+import com.wfsproject.wetubestream.ui.components.AccountQuickSheet
 import com.wfsproject.wetubestream.ui.components.CastConnectSheet
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.DesktopRemoteControlSheet
 import com.wfsproject.wetubestream.ui.components.DownloadQualitySheet
+import com.wfsproject.wetubestream.ui.components.GoogleDeviceLoginDialog
 import com.wfsproject.wetubestream.ui.components.SaveToPlaylistSheet
+import com.wfsproject.wetubestream.ui.components.WebWatchHistoryLoginSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeBrandLogo
 import com.wfsproject.wetubestream.ui.components.shareVideoLink
 import com.wfsproject.wetubestream.ui.screens.ChannelScreen
@@ -200,6 +206,12 @@ fun WeTubeApp(
     var langMenuOpen by remember { mutableStateOf(false) }
     var showCastConnectSheet by remember { mutableStateOf(false) }
     var showRemoteControlSheet by remember { mutableStateOf(false) }
+    var authStatus by remember { mutableStateOf(AuthStatusDto()) }
+    var showAccountQuickSheet by remember { mutableStateOf(false) }
+    var showGoogleLoginDialog by remember { mutableStateOf(false) }
+    var showWebHistorySheet by remember { mutableStateOf(false) }
+    var authSyncing by remember { mutableStateOf(false) }
+    var accountPlaylists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
 
     LaunchedEffect(settings) {
         playerController.syncSettings(settings)
@@ -313,6 +325,59 @@ fun WeTubeApp(
     var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
     var playlists by remember { mutableStateOf<List<LocalPlaylistSummary>>(emptyList()) }
 
+    val refreshAuthAndFeed: () -> Unit = {
+        homeVideosByTab.clear()
+        homeContByTab.clear()
+        subsLoadedOnce = false
+    }
+
+    val triggerAccountSync: () -> Unit = {
+        if (!authSyncing) {
+            scope.launch {
+                authSyncing = true
+                WeTubeRepository.authSyncNow().onSuccess {
+                    refreshAuthAndFeed()
+                    WeTubeRepository.authMyPlaylists().onSuccess { accountPlaylists = it }
+                }
+                WeTubeRepository.getAuthStatus().onSuccess { authStatus = it }
+                authSyncing = false
+            }
+        }
+    }
+
+    val triggerSignOutGoogle: () -> Unit = {
+        scope.launch {
+            WeTubeRepository.authSignOut().onSuccess {
+                WeTubeRepository.getAuthStatus().onSuccess { authStatus = it }
+                accountPlaylists = emptyList()
+                refreshAuthAndFeed()
+            }
+        }
+    }
+
+    val triggerDisconnectWeb: () -> Unit = {
+        scope.launch {
+            WeTubeRepository.webDisconnect().onSuccess {
+                WeTubeRepository.getAuthStatus().onSuccess { authStatus = it }
+                refreshAuthAndFeed()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        WeTubeRepository.getAuthStatus().onSuccess { st ->
+            authStatus = st
+            if (st.signedIn) {
+                WeTubeRepository.authMyPlaylists().onSuccess { accountPlaylists = it }
+                scope.launch {
+                    WeTubeRepository.authSyncNow().onSuccess {
+                        subsLoadedOnce = false
+                    }
+                }
+            }
+        }
+    }
+
     val openVideo: (VideoItem) -> Unit = { v ->
         if (playerController.activeBundle?.video?.id == v.id && !playerController.isOfflineMode && playerController.error == null) {
             if (!playerController.isPlaying) {
@@ -412,6 +477,7 @@ fun WeTubeApp(
             isInPip = isInPip,
             isFullscreen = isFullscreen,
             tr = tr,
+            signedIn = authStatus.signedIn,
             onBack = { onWatchOpenChange(false) },
             onEnterPip = onEnterPip,
             onSetFullscreen = onSetFullscreen,
@@ -526,7 +592,14 @@ fun WeTubeApp(
             onSwitchLanguage = onSwitchLanguage,
             onOpenCast = {
                 if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
-            }
+            },
+            authStatus = authStatus,
+            authSyncing = authSyncing,
+            onOpenSignIn = { showGoogleLoginDialog = true },
+            onSyncAccount = triggerAccountSync,
+            onSignOut = triggerSignOutGoogle,
+            onConnectWebHistory = { showWebHistorySheet = true },
+            onDisconnectWeb = triggerDisconnectWeb
         )
     } else {
         Scaffold(
@@ -650,6 +723,21 @@ fun WeTubeApp(
                                             }
                                         )
                                     }
+                                }
+                            }
+                            IconButton(
+                                onClick = { showAccountQuickSheet = true },
+                                modifier = topIconMod.testTag("top_account_btn")
+                            ) {
+                                val acc = authStatus.account
+                                if (authStatus.signedIn && acc != null) {
+                                    ChannelAvatar(name = acc.name, avatarUrl = acc.avatar, size = 26.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Default.AccountCircle,
+                                        contentDescription = tr("mobile.account"),
+                                        tint = if (authStatus.webConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                    )
                                 }
                             }
                             IconButton(
@@ -796,7 +884,8 @@ fun WeTubeApp(
                             { v -> remoteController.queueAdd(v) }
                         } else null,
                         hideViewCounts = settings.hideViewCounts,
-                        hideShorts = settings.hideShorts
+                        hideShorts = settings.hideShorts,
+                        showContinueWatching = !settings.incognito
                     )
                     1 -> ShortsScreen(
                         controller = playerController,
@@ -881,7 +970,10 @@ fun WeTubeApp(
                         onQueueOnDesktop = if (remoteController.isConnected) {
                             { v -> remoteController.queueAdd(v) }
                         } else null,
-                        hideViewCounts = settings.hideViewCounts
+                        hideViewCounts = settings.hideViewCounts,
+                        authStatus = authStatus,
+                        accountPlaylists = accountPlaylists,
+                        onOpenAccount = { showAccountQuickSheet = true }
                     )
                 }
                 }
@@ -982,6 +1074,55 @@ fun WeTubeApp(
             tr = tr,
             onCastPhoneVideo = castFromPhone,
             onDismiss = { showRemoteControlSheet = false }
+        )
+    }
+
+    if (showAccountQuickSheet) {
+        AccountQuickSheet(
+            authStatus = authStatus,
+            syncing = authSyncing,
+            tr = tr,
+            onDismiss = { showAccountQuickSheet = false },
+            onSignInGoogle = { showGoogleLoginDialog = true },
+            onSyncNow = triggerAccountSync,
+            onSignOutGoogle = {
+                showAccountQuickSheet = false
+                triggerSignOutGoogle()
+            },
+            onConnectWeb = { showWebHistorySheet = true },
+            onDisconnectWeb = triggerDisconnectWeb
+        )
+    }
+
+    if (showGoogleLoginDialog) {
+        GoogleDeviceLoginDialog(
+            tr = tr,
+            onDismiss = { showGoogleLoginDialog = false },
+            onSignedIn = { st ->
+                showGoogleLoginDialog = false
+                authStatus = st
+                refreshAuthAndFeed()
+                scope.launch {
+                    WeTubeRepository.authMyPlaylists().onSuccess { accountPlaylists = it }
+                }
+                val name = st.account?.name?.ifBlank { null }
+                if (name != null) notifyUser("${tr("mobile.connected_as")} $name")
+            }
+        )
+    }
+
+    if (showWebHistorySheet) {
+        WebWatchHistoryLoginSheet(
+            tr = tr,
+            onDismiss = { showWebHistorySheet = false },
+            onConnected = { name ->
+                showWebHistorySheet = false
+                scope.launch {
+                    WeTubeRepository.getAuthStatus().onSuccess { authStatus = it }
+                }
+                refreshAuthAndFeed()
+                notifyUser("${tr("mobile.connected_as")} $name")
+            }
         )
     }
 

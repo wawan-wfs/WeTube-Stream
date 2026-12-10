@@ -188,6 +188,10 @@ class PlayerController(context: Context) {
         private set
     var abLoopLabel: String? by mutableStateOf(null)
         private set
+    var resumedFromSecs: Long? by mutableStateOf(null)
+        private set
+    var hasChannelSpeedOverride: Boolean by mutableStateOf(false)
+        private set
     val abLoopSummary: String?
         get() {
             val a = abLoopStartSecs ?: return null
@@ -472,10 +476,18 @@ class PlayerController(context: Context) {
             videoAudioOnlyPref = audioOnlyMode
         }
         ensureServiceConnected()
+        val prevBundle = activeBundle
+        if (prevBundle != null && !isOfflineMode && !isLocalMusicMode) {
+            val prevPos = positionMs / 1000.0
+            val prevDur = (durationMs / 1000.0).coerceAtLeast(prevBundle.durationSecs.toDouble())
+            scope.launch { WeTubeRepository.webReportWatch("stop", prevBundle.video.id, prevPos, prevDur, false) }
+        }
         isLocalMusicMode = false
         isOfflineMode = false
         lastOfflineItem = null
         prefetchedNextId = null
+        resumedFromSecs = null
+        hasChannelSpeedOverride = false
         clearAbLoop()
         lastRequestedVideoId = videoId
         val gen = ++loadGeneration
@@ -520,18 +532,19 @@ class PlayerController(context: Context) {
                         currentQuality = bundle.selectedQuality
                         durationMs = bundle.durationSecs * 1000L
                         loading = false
-                        // Apply default speed or per-channel speed + auto captions
+                        // Apply per-channel speed override (if saved) or global default speed
                         val channelId = bundle.channelId
-                        if (rememberSpeedPerChannelSetting && channelId.isNotBlank()) {
-                            val chSpd = WeTubeRepository.getChannelSpeed(channelId).getOrNull()
-                            val targetSpd = (chSpd?.toFloat() ?: defaultSpeedSetting).coerceIn(0.25f, 3.0f)
-                            if (gen == loadGeneration && activeBundle?.video?.id == bundle.video.id) {
-                                speed = targetSpd
-                                savedSpeedBeforeBoost = targetSpd
-                            }
-                        } else {
-                            speed = defaultSpeedSetting.coerceIn(0.25f, 3.0f)
-                            savedSpeedBeforeBoost = speed
+                        val chSpd = if (channelId.isNotBlank()) {
+                            WeTubeRepository.getChannelSpeed(channelId).getOrNull()
+                        } else null
+                        if (gen == loadGeneration && activeBundle?.video?.id == bundle.video.id) {
+                            hasChannelSpeedOverride = chSpd != null
+                            val targetSpd = when {
+                                chSpd != null -> chSpd.toFloat()
+                                else -> defaultSpeedSetting
+                            }.coerceIn(0.25f, 4.0f)
+                            speed = targetSpd
+                            savedSpeedBeforeBoost = targetSpd
                         }
                         if (captionsEnabledSetting && bundle.captions.isNotEmpty() && activeCaptionLang == null) {
                             val match = bundle.captions.firstOrNull { it.lang.equals(captionsLangSetting, ignoreCase = true) }
@@ -544,6 +557,16 @@ class PlayerController(context: Context) {
                         ensureListenerAttached()
                         val exo = exoPlayer
                         val resumeAt = startSecsOverride ?: bundle.resumeSecs
+                        resumedFromSecs = if (resumeAt >= 10.0) resumeAt.toLong() else null
+                        scope.launch {
+                            WeTubeRepository.webReportWatch(
+                                "start",
+                                bundle.video.id,
+                                resumeAt,
+                                bundle.durationSecs.toDouble(),
+                                true
+                            )
+                        }
                         if (exo != null) {
                             playerReady = true
                             attachMedia(exo, bundle, resumeAt)
@@ -815,18 +838,39 @@ class PlayerController(context: Context) {
     }
 
     fun setPlaybackSpeed(newSpeed: Float) {
-        val clamped = newSpeed.coerceIn(0.25f, 3.0f)
+        val clamped = newSpeed.coerceIn(0.25f, 4.0f)
         speed = clamped
         if (!isBoost2x) {
             savedSpeedBeforeBoost = clamped
             exoPlayer?.playbackParameters = PlaybackParameters(clamped)
-            if (rememberSpeedPerChannelSetting) {
+            if (rememberSpeedPerChannelSetting || hasChannelSpeedOverride) {
                 val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() }
                 if (cid != null) {
                     scope.launch { WeTubeRepository.setChannelSpeed(cid, clamped.toDouble()) }
                 }
             }
         }
+    }
+
+    fun setChannelSpeedOverride(enabled: Boolean) {
+        val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: return
+        hasChannelSpeedOverride = enabled
+        scope.launch {
+            if (enabled) {
+                WeTubeRepository.setChannelSpeed(cid, speed.toDouble())
+            } else {
+                WeTubeRepository.setChannelSpeed(cid, 0.0)
+            }
+        }
+    }
+
+    fun clearResumedHint() {
+        resumedFromSecs = null
+    }
+
+    fun restartFromBeginning() {
+        resumedFromSecs = null
+        seekToMs(0L)
     }
 
     fun startBoost2x() {
@@ -1007,7 +1051,7 @@ class PlayerController(context: Context) {
         stableVolume = settings.stableVolume
         ambientMode = settings.ambientMode
         jumpAheadEnabled = settings.jumpAhead
-        defaultSpeedSetting = settings.defaultSpeed.toFloat().coerceIn(0.25f, 3.0f)
+        defaultSpeedSetting = settings.defaultSpeed.toFloat().coerceIn(0.25f, 4.0f)
         rememberSpeedPerChannelSetting = settings.rememberSpeedPerChannel
         seekStepMs = (settings.seekStep.coerceIn(3.0, 60.0) * 1000.0).toLong()
         captionsEnabledSetting = settings.captionsEnabled
@@ -1263,12 +1307,17 @@ class PlayerController(context: Context) {
         pendingBundle = null
         pendingOfflineItem = null
         pendingLocalTrack = null
+        resumedFromSecs = null
+        hasChannelSpeedOverride = false
         clearAbLoop()
         val b = activeBundle
         val pos = positionMs / 1000.0
         val dur = (durationMs / 1000.0).coerceAtLeast(b?.durationSecs?.toDouble() ?: 0.0)
         if (b != null && !isOfflineMode) {
-            scope.launch { WeTubeRepository.recordProgress(b.video, pos, dur) }
+            scope.launch {
+                WeTubeRepository.recordProgress(b.video, pos, dur)
+                WeTubeRepository.webReportWatch("stop", b.video.id, pos, dur, false)
+            }
         }
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()

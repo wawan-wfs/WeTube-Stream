@@ -30,19 +30,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -80,12 +84,14 @@ import androidx.compose.ui.unit.sp
 import com.wfsproject.wetubestream.core.AndroidUpdateStatus
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.AppUpdater
+import com.wfsproject.wetubestream.core.AuthStatusDto
 import com.wfsproject.wetubestream.core.DbStatsDto
 import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.LocaleOptionDto
 import com.wfsproject.wetubestream.core.LocaleOptionsPayload
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.WeTubeLogoMark
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.AccentPresets
@@ -125,7 +131,14 @@ fun SettingsScreen(
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
     onSettingsUpdated: (AppSettings) -> Unit = {},
     onSwitchLanguage: (String) -> Unit,
-    onOpenCast: (() -> Unit)? = null
+    onOpenCast: (() -> Unit)? = null,
+    authStatus: AuthStatusDto = AuthStatusDto(),
+    authSyncing: Boolean = false,
+    onOpenSignIn: () -> Unit = {},
+    onSyncAccount: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onConnectWebHistory: () -> Unit = {},
+    onDisconnectWeb: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -232,6 +245,122 @@ fun SettingsScreen(
         ) {
             when (cat) {
                 SettingsCategory.General -> {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val acc = authStatus.account
+                                    if (authStatus.signedIn && acc != null) {
+                                        ChannelAvatar(name = acc.name, avatarUrl = acc.avatar, size = 40.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.Default.AccountCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (authStatus.signedIn && acc != null) acc.name.ifBlank { tr("mobile.account") } else tr("mobile.account"),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (authStatus.signedIn) {
+                                                acc?.handle ?: tr("mobile.account_desc")
+                                            } else {
+                                                tr("mobile.account_desc")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!authStatus.signedIn) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Button(onClick = onOpenSignIn) {
+                                            Text(tr("topbar.sign_in"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                                if (authStatus.signedIn) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = onSyncAccount,
+                                            enabled = !authSyncing,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            if (authSyncing) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(tr("mobile.sync_now"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onSignOut,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(tr("mobile.sign_out"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(tr("mobile.web_history"), fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (authStatus.webConnected && !authStatus.webAccountName.isNullOrBlank()) {
+                                                "${tr("mobile.connected_as")} ${authStatus.webAccountName}"
+                                            } else {
+                                                tr("mobile.web_history_desc")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    if (authStatus.webConnected) {
+                                        OutlinedButton(onClick = onDisconnectWeb) {
+                                            Text(tr("mobile.disconnect"))
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = onConnectWebHistory) {
+                                            Text(tr("mobile.connect"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,

@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,6 +113,7 @@ fun SubscriptionsScreen(
     var loading by remember { mutableStateOf(!loadedOnce) }
     var refreshing by remember { mutableStateOf(false) }
     var feedError by remember { mutableStateOf<String?>(null) }
+    val pullRefreshState = rememberPullToRefreshState()
 
     fun loadProfilesAndHistory() {
         scope.launch {
@@ -129,18 +131,27 @@ fun SubscriptionsScreen(
 
     fun load(refresh: Boolean) {
         scope.launch {
-            if (refresh) refreshing = true else if (!loadedOnce) loading = true
-            feedError = null
-            var latestSubs = subs
-            var latestFeed = feed
-            WeTubeRepository.getSubscriptions().onSuccess { latestSubs = it }
-            WeTubeRepository.getSubscriptionsFeed(refresh).fold(
-                onSuccess = { latestFeed = it.distinctBy { v -> v.id } },
-                onFailure = { feedError = it.message ?: "Failed to load" }
-            )
-            onUpdateSubsCache(latestSubs.distinctBy { it.channelId }, latestFeed)
-            loading = false
-            refreshing = false
+            try {
+                if (refresh) refreshing = true else if (!loadedOnce) loading = true
+                feedError = null
+                var latestSubs = subs
+                var latestFeed = feed
+                WeTubeRepository.getSubscriptions().onSuccess { latestSubs = it }
+                WeTubeRepository.getSubscriptionsFeed(refresh).fold(
+                    onSuccess = { latestFeed = it.distinctBy { v -> v.id } },
+                    onFailure = { feedError = it.message ?: "Failed to load" }
+                )
+                onUpdateSubsCache(latestSubs.distinctBy { it.channelId }, latestFeed)
+            } finally {
+                loading = false
+                refreshing = false
+            }
+        }
+    }
+
+    LaunchedEffect(refreshing) {
+        if (!refreshing) {
+            runCatching { pullRefreshState.animateToHidden() }
         }
     }
 
@@ -421,18 +432,19 @@ fun SubscriptionsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            else -> PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = { load(true) },
-                modifier = Modifier.fillMaxSize()
-            ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val cols = when {
-                        maxWidth >= 1200.dp -> 4
-                        maxWidth >= 840.dp -> 3
-                        maxWidth >= 600.dp -> 2
-                        else -> 1
-                    }
+            else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val cols = when {
+                    maxWidth >= 1200.dp -> 4
+                    maxWidth >= 840.dp -> 3
+                    maxWidth >= 600.dp -> 2
+                    else -> 1
+                }
+                PullToRefreshBox(
+                    state = pullRefreshState,
+                    isRefreshing = refreshing,
+                    onRefresh = { load(true) },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     if (cols == 1) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),

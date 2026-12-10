@@ -358,4 +358,83 @@ object WeTubeRepository {
         withContext(Dispatchers.IO) {
             unwrapNullable(NativeBridge.setChannelSpeed(channelId, speed))
         }
+
+    suspend fun getContinueWatching(limit: Int = 10): Result<List<ContinueWatchingItemDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getContinueWatching(limit))
+        }
+
+    suspend fun dismissContinueWatching(videoId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.dismissContinueWatching(videoId))
+        }
+
+    suspend fun getAuthStatus(): Result<AuthStatusDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getAuthStatus())
+        }
+
+    suspend fun authStartLogin(): Result<DeviceCodeDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.authStartLogin())
+        }
+
+    suspend fun authPollLogin(dc: DeviceCodeDto): Result<AuthPollDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(
+                NativeBridge.authPollLogin(
+                    dc.deviceCode,
+                    dc.userCode,
+                    dc.verificationUrl,
+                    dc.interval,
+                    dc.expiresIn
+                )
+            )
+        }
+
+    suspend fun authSignOut(): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.authSignOut())
+        }
+
+    suspend fun authSyncNow(): Result<AuthSyncResultDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.authSyncNow())
+        }
+
+    suspend fun authMyPlaylists(): Result<List<PlaylistItem>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.authMyPlaylists())
+        }
+
+    suspend fun authSendLiveChat(channelId: String, videoId: String, message: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.authSendLiveChat(channelId, videoId, message))
+        }
+
+    suspend fun webConnectCookies(cookieHeader: String): Result<WebConnectResultDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.webConnectCookies(cookieHeader))
+        }
+
+    suspend fun webImportCookiesTxt(text: String): Result<WebConnectResultDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.webImportCookiesTxt(text))
+        }
+
+    suspend fun webDisconnect(): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.webDisconnect())
+        }
+
+    suspend fun webReportWatch(
+        event: String,
+        videoId: String,
+        positionSecs: Double = 0.0,
+        durationSecs: Double = 0.0,
+        playing: Boolean = true
+    ): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.webReportWatch(event, videoId, positionSecs, durationSecs, playing))
+        }
 }
