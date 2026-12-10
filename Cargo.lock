@@ -470,6 +470,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio2mp3-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90a29bb6aae828cd82b705981f5340fba5d13f2175ded67d60b81420d4afb31a"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7285,6 +7291,7 @@ name = "wetube-android-ffi"
 version = "0.9.0-alpha"
 dependencies = [
  "anyhow",
+ "audio2mp3-core",
  "jni",
  "serde",
  "serde_json",

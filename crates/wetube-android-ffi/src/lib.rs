@@ -1,4 +1,5 @@
 //! JNI entrypoint bindings exposing `wetube-core` to `com.wfsproject.wetubestream.core.NativeBridge`.
+pub mod mp3;
 pub mod service;
 
 use jni::JNIEnv;
@@ -1053,4 +1054,50 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dedupP
     id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::dedup_playlist(id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_encodePcmFileToMp3(
+    mut env: JNIEnv,
+    _cls: JClass,
+    pcm_path: JString,
+    mp3_path: JString,
+    sample_rate: jint,
+    channels: jint,
+    bitrate_kbps: jint,
+    title: JString,
+    artist: JString,
+    album: JString,
+) -> jstring {
+    guarded(&mut env, |env| {
+        let res = (|| -> anyhow::Result<u64> {
+            let pcm = get_str(env, pcm_path).map_err(anyhow::Error::msg)?;
+            let out = get_str(env, mp3_path).map_err(anyhow::Error::msg)?;
+            let ttl = get_str(env, title).map_err(anyhow::Error::msg)?;
+            let art = get_str(env, artist).map_err(anyhow::Error::msg)?;
+            let alb = get_str(env, album).map_err(anyhow::Error::msg)?;
+            let sr = u32::try_from(sample_rate)
+                .map_err(|_| anyhow::anyhow!("Invalid sample rate: {sample_rate}"))?;
+            let ch = u8::try_from(channels)
+                .map_err(|_| anyhow::anyhow!("Invalid channel count: {channels}"))?;
+            let br = u16::try_from(bitrate_kbps.clamp(0, 320))
+                .map_err(|_| anyhow::anyhow!("Invalid bitrate: {bitrate_kbps}"))?;
+            mp3::encode_pcm_file_to_mp3(
+                &pcm,
+                &out,
+                &mp3::Mp3EncodeParams {
+                    sample_rate: sr,
+                    channels: ch,
+                    bitrate_kbps: br,
+                    title: &ttl,
+                    artist: &art,
+                    album: &alb,
+                },
+            )
+        })();
+        match res {
+            Ok(bytes) => service::ok_json(bytes),
+            Err(e) => service::err_json(e.to_string()),
+        }
+    })
 }
