@@ -174,7 +174,7 @@ impl HistoryPage {
         list
     }
 
-    /// Removes an entry from the YouTube history (and this device's), restoring it if that fails.
+    /// Removes an entry from the YouTube history (and this device's only after remote succeeds).
     fn remove_account_entry(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(Load::Ready(list)) = &mut self.yt else {
             return;
@@ -183,14 +183,17 @@ impl HistoryPage {
             return;
         };
         let removed = list.remove(pos);
-        store::history_remove(&id);
-        cx.default_global::<Watched>().0.remove(&id);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let id2 = id.clone();
             let res = blocking(move || crate::api::auth::remove_from_history(&id2)).await;
             let _ = this.update(cx, |t, cx| match res {
-                Ok(()) => toast(cx, "Removed from watch history"),
+                Ok(()) => {
+                    store::history_remove(&id);
+                    cx.default_global::<Watched>().0.remove(&id);
+                    toast(cx, "Removed from watch history");
+                    cx.notify();
+                }
                 Err(e) => {
                     if let Some(Load::Ready(list)) = &mut t.yt {
                         list.insert(pos.min(list.len()), removed);

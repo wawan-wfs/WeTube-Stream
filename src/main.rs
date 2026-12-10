@@ -228,8 +228,19 @@ fn main() {
                                 }
                                 os_desktop::DesktopEvent::Quit => {
                                     os_desktop::mark_quitting();
-                                    player::controller::player(cx)
-                                        .update(cx, |p, _| p.save_progress(true));
+                                    if let Some(w) = ui::app::main_window(cx) {
+                                        let _ = w.update(cx, |_, window, _| {
+                                            save_window_bounds(window);
+                                        });
+                                    }
+                                    player::controller::player(cx).update(cx, |p, _| {
+                                        p.save_progress(true);
+                                        if let Some(v) = &p.video
+                                            && !v.id.starts_with("local:")
+                                        {
+                                            crate::api::web::flush_stop(&v.id, p.time);
+                                        }
+                                    });
                                     remote::stop();
                                     os_desktop::shutdown();
                                     cx.quit();
@@ -461,7 +472,14 @@ fn main() {
                 let pip = ui::pip::handle(cx);
                 if cx.windows().iter().all(|w| Some(*w) == pip) {
                     os_desktop::mark_quitting();
-                    player::controller::player(cx).update(cx, |p, _| p.save_progress(true));
+                    player::controller::player(cx).update(cx, |p, _| {
+                        p.save_progress(true);
+                        if let Some(v) = &p.video
+                            && !v.id.starts_with("local:")
+                        {
+                            crate::api::web::flush_stop(&v.id, p.time);
+                        }
+                    });
                     remote::stop();
                     os_desktop::shutdown();
                     cx.quit();

@@ -212,7 +212,7 @@ fn feed_rows(
     let mut rows = Vec::new();
     if !cw.is_empty() {
         rows.push(FeedRow::ContinueWatching {
-            items: cw.into_iter().take(columns.max(1)).collect(),
+            items: cw,
             gap: section_gap,
         });
     }
@@ -286,12 +286,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    store::history_clear_progress(&vid);
-                                    if let Some(entry) =
-                                        cx.default_global::<Watched>().0.get_mut(&vid)
-                                    {
-                                        entry.0 = 0.0;
-                                    }
+                                    store::continue_watching_dismiss(&vid);
                                     crate::ui::app::refresh_all_pages(cx);
                                 }),
                         )
@@ -326,7 +321,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                                 }),
                         ),
                 )
-                .child(grid(cards, card_width).flex_nowrap())
+                .child(grid(cards, card_width))
                 .into_any_element()
         }
         FeedRow::Cards { indices, gap } => grid(
@@ -523,7 +518,10 @@ impl HomePage {
                     }
                     Ok((freshen(out), None))
                 } else {
-                    let p = innertube::explore(EXPLORE[chip - 1].1)?;
+                    let (_, chan_id) = EXPLORE
+                        .get(chip.saturating_sub(1))
+                        .ok_or_else(|| anyhow::anyhow!("Invalid category index"))?;
+                    let p = innertube::explore(chan_id)?;
                     Ok((p.items, p.continuation))
                 }
             })

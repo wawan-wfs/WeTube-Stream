@@ -360,6 +360,8 @@ pub struct Player {
     stall_task: Option<Task<()>>,
     pub local_file: Option<String>,
     pub local_lyrics: Vec<(f64, String)>,
+    pub controls_locked: bool,
+    pub resumed_from_secs: Option<f64>,
     session_watch_secs: f64,
     last_break_tick: Option<std::time::Instant>,
     break_reminded_count: u32,
@@ -496,6 +498,8 @@ impl Player {
             stall_task: None,
             local_file: None,
             local_lyrics: Vec::new(),
+            controls_locked: false,
+            resumed_from_secs: None,
             session_watch_secs: 0.0,
             last_break_tick: None,
             break_reminded_count: 0,
@@ -888,6 +892,14 @@ impl Player {
             self.prefetched_next_id = Some(next_id.clone());
             crate::api::streams::prefetch(&next_id);
         }
+        // Auto-hide resume banner once playback moves well past the resumed timestamp
+        if let Some(r) = self.resumed_from_secs
+            && !self.paused
+            && (t - r).abs() >= 12.0
+        {
+            self.resumed_from_secs = None;
+            cx.notify();
+        }
         // progress save
         if (t - self.last_progress_save).abs() >= 5.0 {
             self.save_progress(false);
@@ -1094,13 +1106,12 @@ impl Player {
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
         }
+        self.controls_locked = false;
+        self.resumed_from_secs = None;
         let _ = mpv.command(&["stop"]);
         store::history_add(&video);
         store::write_obs_now_playing(Some(&video), true, 0.0, self.duration);
         crate::os_desktop::set_tray_tooltip(&format!("{} — WeTube Stream", video.title));
-        // with the browser sign-in, the video goes into the account's YouTube history
-        // and the position reported as it plays is where other devices resume
-        crate::api::web::report_start(&video.id, self.duration);
         let s = store::settings_snapshot();
         let id = video.id.clone();
         let resume = if start.is_some() {
@@ -1112,6 +1123,15 @@ impl Player {
         } else {
             None
         };
+        if start.is_none()
+            && let Some(pos) = resume
+            && pos >= 10.0
+        {
+            self.resumed_from_secs = Some(pos);
+        }
+        // with the browser sign-in, the video goes into the account's YouTube history
+        // and the position reported as it plays is where other devices resume
+        crate::api::web::report_start_at(&video.id, self.duration, resume.unwrap_or(0.0));
         cx.notify();
         if s.annotations {
             self.load_annotations(cx);
@@ -1415,8 +1435,31 @@ impl Player {
         cx.notify();
     }
 
+    pub fn clear_resumed_hint(&mut self, cx: &mut Context<Self>) {
+        if self.resumed_from_secs.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn restart_from_beginning(&mut self, cx: &mut Context<Self>) {
+        self.resumed_from_secs = None;
+        self.seek_to(0.0);
+        if let Some(v) = &self.video
+            && !v.id.starts_with("local:")
+        {
+            store::history_progress(&v.id, 0.0, self.duration);
+            crate::api::web::report_progress(&v.id, 0.0, !self.paused);
+        }
+        cx.notify();
+    }
+
     pub fn play_local_file(&mut self, video: VideoItem, path: String, cx: &mut Context<Self>) {
         self.save_progress(true);
+        if let Some(prev) = &self.video
+            && !prev.id.starts_with("local:")
+        {
+            crate::api::web::report_stop(&prev.id, self.time);
+        }
         let Some(mpv) = self.ensure_mpv(cx) else {
             self.video = Some(video);
             self.error = Some("libmpv is required to play local files inside WeTube Stream".into());
@@ -1428,8 +1471,12 @@ impl Player {
         self.stall_since = None;
         self.stall_task = None;
         self.end_boost();
+        self.controls_locked = false;
+        self.resumed_from_secs = None;
         self.ab_loop = None;
-        self.frame = None;
+        if let Some(old) = self.frame.take() {
+            cx.drop_image(old, None);
+        }
         self.eof = false;
         self.video_rotate = 0;
         self.video_zoom = 0.0;
@@ -1441,9 +1488,16 @@ impl Player {
         self.prefetched_next_id = None;
         self.local_file = Some(path.clone());
         let lrc_path = std::path::Path::new(&path).with_extension("lrc");
+        let vtt_path = std::path::Path::new(&path).with_extension("vtt");
         self.local_lyrics = std::fs::read_to_string(&lrc_path)
             .ok()
             .map(|raw| parse_lrc(&raw))
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::fs::read_to_string(&vtt_path)
+                    .ok()
+                    .map(|raw| parse_vtt_lyrics(&raw))
+            })
             .unwrap_or_default();
         self.video = Some(video.clone());
         self.streams = None;
@@ -2348,6 +2402,8 @@ impl Player {
         self.stall_since = None;
         self.stall_task = None;
         self.end_boost();
+        self.controls_locked = false;
+        self.resumed_from_secs = None;
         self.ab_loop = None;
         self.video_rotate = 0;
         self.video_zoom = 0.0;
@@ -2451,6 +2507,55 @@ pub fn parse_lrc(text: &str) -> Vec<(f64, String)> {
             }
         }
     }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// Parses `.vtt` cue timestamps + text into ascending `(seconds, line)` pairs for offline lyrics fallback.
+pub fn parse_vtt_lyrics(text: &str) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    let mut cur_start: Option<f64> = None;
+    let mut cur_lines: Vec<String> = Vec::new();
+    let flush = |start: &mut Option<f64>, buf: &mut Vec<String>, dst: &mut Vec<(f64, String)>| {
+        if let Some(t) = start.take() {
+            let joined = buf.join(" ").trim().to_string();
+            if !joined.is_empty() {
+                dst.push((t, joined));
+            }
+        }
+        buf.clear();
+    };
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            flush(&mut cur_start, &mut cur_lines, &mut out);
+            continue;
+        }
+        if line.eq_ignore_ascii_case("WEBVTT") || line.starts_with("NOTE") {
+            continue;
+        }
+        if let Some((lhs, _)) = line.split_once("-->") {
+            flush(&mut cur_start, &mut cur_lines, &mut out);
+            let ts_str = lhs.trim().replace(',', ".");
+            cur_start = parse_lrc_tag_secs(&ts_str).or_else(|| {
+                let mut parts = ts_str.split(':');
+                let (Some(h), Some(m), Some(s)) = (parts.next(), parts.next(), parts.next()) else {
+                    return None;
+                };
+                let (Ok(hh), Ok(mm), Ok(ss)) =
+                    (h.parse::<f64>(), m.parse::<f64>(), s.parse::<f64>())
+                else {
+                    return None;
+                };
+                Some(hh * 3600.0 + mm * 60.0 + ss)
+            });
+            continue;
+        }
+        if cur_start.is_some() {
+            cur_lines.push(line.to_string());
+        }
+    }
+    flush(&mut cur_start, &mut cur_lines, &mut out);
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out
 }
@@ -2748,5 +2853,16 @@ mod studio_tests {
         assert_eq!(super::active_lrc_index(&parsed, 5.0), Some(0));
         assert_eq!(super::active_lrc_index(&parsed, 15.0), Some(1));
         assert_eq!(super::active_lrc_index(&parsed, 70.0), Some(3));
+    }
+
+    #[test]
+    fn parse_vtt_lyrics_extracts_cues() {
+        let raw = "WEBVTT\n\n00:05.500 --> 00:08.000\nFirst VTT line\n\n01:02:03.250 --> 01:02:06.000\nHour line\nstill second line\n";
+        let cues = super::parse_vtt_lyrics(raw);
+        assert_eq!(cues.len(), 2);
+        assert!((cues[0].0 - 5.5).abs() < 1e-6);
+        assert_eq!(cues[0].1, "First VTT line");
+        assert!((cues[1].0 - 3723.25).abs() < 1e-6);
+        assert_eq!(cues[1].1, "Hour line still second line");
     }
 }

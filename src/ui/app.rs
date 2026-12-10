@@ -276,9 +276,10 @@ pub fn go_back_keep_playing(window: &mut Window, cx: &mut App) {
 }
 
 pub fn toggle_fullscreen(window: &mut Window, cx: &mut App) {
+    let next = !window.is_fullscreen();
     window.toggle_fullscreen();
     let ui = cx.global_mut::<UiState>();
-    ui.fullscreen = !ui.fullscreen;
+    ui.fullscreen = next;
     cx.refresh_windows();
 }
 
@@ -585,6 +586,12 @@ pub fn import_web_cookies(cx: &mut App) {
                 ),
                 Err(e) => toast(cx, crate::ui::friendly_error(&format!("{e:#}"))),
             }
+            if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                app.update(cx, |a, cx| {
+                    a.reload_page = true;
+                    cx.notify();
+                });
+            }
             cx.refresh_windows();
         });
     })
@@ -594,7 +601,59 @@ pub fn import_web_cookies(cx: &mut App) {
 pub fn disconnect_web(cx: &mut App) {
     crate::api::web::disconnect();
     toast(cx, "Browser sign-in disconnected");
+    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+        app.update(cx, |a, cx| {
+            a.reload_page = true;
+            cx.notify();
+        });
+    }
     cx.refresh_windows();
+}
+
+pub fn sync_full_account(cx: &mut App) {
+    if !crate::api::auth::signed_in() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let s = store::settings_snapshot();
+        let res = blocking(move || {
+            let subs = crate::api::auth::sync_subscriptions()?;
+            let searches = if s.search_history_enabled {
+                crate::api::auth::sync_search_history().unwrap_or(0)
+            } else {
+                0
+            };
+            let hist = if s.history_enabled {
+                crate::api::auth::sync_history(3).unwrap_or(0)
+            } else {
+                0
+            };
+            Ok::<_, anyhow::Error>((subs, hist, searches))
+        })
+        .await;
+        cx.update(|cx| {
+            match res {
+                Ok((subs, hist, searches)) => {
+                    toast(
+                        cx,
+                        format!(
+                            "{}: +{subs} subs, +{hist} history, +{searches} searches",
+                            crate::i18n::t("mobile.sync_now")
+                        ),
+                    );
+                    if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
+                        app.update(cx, |a, cx| {
+                            a.reload_page = true;
+                            cx.notify();
+                        });
+                    }
+                }
+                Err(e) => toast(cx, crate::ui::friendly_error(&e.to_string())),
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 pub fn open_sign_in(_window: &mut Window, cx: &mut App) {
@@ -1232,6 +1291,7 @@ impl AppView {
                         if matches!(t.dialog, Some(Dialog::WebSignIn)) {
                             t.dialog = None;
                         }
+                        t.reload_page = true;
                         toast(cx, format!("Connected as {name}. What you watch now shows in your YouTube history."));
                         cx.refresh_windows();
                     }
@@ -1568,19 +1628,8 @@ impl AppView {
                     MenuItem::new("settings", crate::i18n::t("nav.settings"), |window, cx| {
                         navigate(Route::Settings, window, cx)
                     }),
-                    MenuItem::new("refresh-cw", "Sync subscriptions", |_, cx| {
-                        cx.spawn(async move |cx| {
-                            let res = blocking(crate::api::auth::sync_subscriptions).await;
-                            cx.update(|cx| {
-                                match res {
-                                    Ok(0) => toast(cx, "Subscriptions are up to date"),
-                                    Ok(n) => toast(cx, format!("Added {n} subscriptions")),
-                                    Err(e) => toast(cx, crate::ui::friendly_error(&e.to_string())),
-                                }
-                                cx.refresh_windows();
-                            });
-                        })
-                        .detach();
+                    MenuItem::new("refresh-cw", crate::i18n::t("mobile.sync_now"), |_, cx| {
+                        sync_full_account(cx);
                     }),
                     MenuItem::new("users", "Switch account", |_, cx| {
                         sign_out(cx);
@@ -1589,7 +1638,9 @@ impl AppView {
                             app.update(cx, |a, cx| a.start_sign_in(cx));
                         }
                     }),
-                    MenuItem::new("log-out", "Sign out", |_, cx| sign_out(cx)),
+                    MenuItem::new("log-out", crate::i18n::t("mobile.sign_out"), |_, cx| {
+                        sign_out(cx)
+                    }),
                 ];
                 open_menu(ev.position(), items, window, cx);
             })
@@ -2762,7 +2813,10 @@ impl AppView {
     // ───── keyboard ─────
 
     fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if cx.global::<OpenMenu>().items.is_some() {
+        if cx.global::<OpenMenu>().items.is_some()
+            || self.main_view.read(cx).is_locked()
+            || player(cx).read(cx).controls_locked
+        {
             self.space_down = false;
             return;
         }
@@ -2918,6 +2972,9 @@ impl AppView {
             self.refresh(window, cx);
             return;
         }
+        if self.dialog.is_some() || self.dl_panel {
+            return;
+        }
         // tabs: Cmd/Ctrl+T new, Cmd/Ctrl+Shift+T reopen closed, Cmd/Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab next / previous, Cmd/Ctrl+1..9 pick
         if (cmd || (m.control && k == "tab")) && !m.alt {
             match k {
@@ -3064,7 +3121,10 @@ impl AppView {
             return;
         }
         let p = player(cx);
-        if p.read(cx).video.is_none() {
+        if p.read(cx).video.is_none()
+            || self.main_view.read(cx).is_locked()
+            || p.read(cx).controls_locked
+        {
             return;
         }
         let step = store::settings_snapshot().seek_step;
@@ -3191,7 +3251,9 @@ impl AppView {
                 }
                 ("end", _) => {
                     let d = pl.duration;
-                    pl.seek_to(d - 1.0);
+                    if d > 1.0 {
+                        pl.seek_to(d - 1.0);
+                    }
                     true
                 }
                 (d, false) if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) => {
@@ -3243,15 +3305,19 @@ impl AppView {
                 }
                 _ => false,
             };
-            cx.notify();
+            if handled {
+                cx.notify();
+            }
             handled
         });
         if handled {
             return;
         }
         match (k, m.shift) {
-            ("f", false) => toggle_fullscreen(window, cx),
-            ("t", false) => {
+            ("f", false) if matches!(self.route, Route::Watch { .. }) => {
+                toggle_fullscreen(window, cx);
+            }
+            ("t", false) if matches!(self.route, Route::Watch { .. }) => {
                 cx.global_mut::<UiState>().theater ^= true;
                 cx.notify();
             }
@@ -5502,9 +5568,13 @@ impl AppView {
 
         add(
             "plus",
-            "New tab".into(),
+            crate::i18n::t("tab.new").to_string(),
             "Tabs",
-            Some("Ctrl+T"),
+            Some(if cfg!(target_os = "macos") {
+                "Cmd+T"
+            } else {
+                "Ctrl+T"
+            }),
             Arc::new(|this, window, cx| this.new_tab(Route::Home, true, window, cx)),
         );
         if !self.closed_tabs.is_empty() {
@@ -5876,6 +5946,7 @@ impl AppView {
                     ("Shift+R", "Rotate video 90°"),
                     ("B", "Bookmark current timestamp"),
                     ("I", "Miniplayer / return to watch page"),
+                    ("Shift+P / Shift+N", "Previous / next video in queue"),
                     ("Shift+O", "Toggle Picture-in-Picture window"),
                     ("Shift+I", "Toggle Stats for nerds"),
                 ],
@@ -5883,15 +5954,64 @@ impl AppView {
             .child(group(
                 crate::i18n::t("dlg.nav_tabs"),
                 &[
-                    ("Ctrl+Shift+P", "Command palette"),
-                    ("Ctrl+Shift+N", "Toggle Incognito session"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "Cmd+Shift+P"
+                        } else {
+                            "Ctrl+Shift+P"
+                        },
+                        "Command palette",
+                    ),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "Cmd+Shift+N"
+                        } else {
+                            "Ctrl+Shift+N"
+                        },
+                        "Toggle Incognito session",
+                    ),
                     ("?", "Show keyboard shortcuts"),
-                    ("/ or Ctrl+K", "Focus search"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "/ or Cmd+K"
+                        } else {
+                            "/ or Ctrl+K"
+                        },
+                        "Focus search",
+                    ),
                     ("Alt+Left / Right", "Back / forward"),
-                    ("Ctrl+T / Ctrl+W", "New tab / close tab"),
-                    ("Ctrl+Shift+T", "Reopen closed tab"),
-                    ("Ctrl+Tab / Ctrl+1–9", "Switch tabs"),
-                    ("F5 / Ctrl+R", "Refresh current page"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "Cmd+T / Cmd+W"
+                        } else {
+                            "Ctrl+T / Ctrl+W"
+                        },
+                        "New tab / close tab",
+                    ),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "Cmd+Shift+T"
+                        } else {
+                            "Ctrl+Shift+T"
+                        },
+                        "Reopen closed tab",
+                    ),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "Ctrl+Tab / Cmd+1–9"
+                        } else {
+                            "Ctrl+Tab / Ctrl+1–9"
+                        },
+                        "Switch tabs",
+                    ),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "F5 / Cmd+R"
+                        } else {
+                            "F5 / Ctrl+R"
+                        },
+                        "Refresh current page",
+                    ),
                 ],
             ))
             .into_any_element()

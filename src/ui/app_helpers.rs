@@ -152,7 +152,10 @@ pub(crate) fn route_to_json(r: &Route) -> serde_json::Value {
 pub(crate) fn route_from_json(v: &serde_json::Value) -> Option<Route> {
     match v.get("k")?.as_str()? {
         "home" => Some(Route::Home),
-        "explore" => Some(Route::Explore(v.get("i")?.as_u64()? as usize)),
+        "explore" => {
+            let idx = usize::try_from(v.get("i")?.as_u64()?).ok()?;
+            (idx < crate::api::innertube::EXPLORE.len()).then_some(Route::Explore(idx))
+        }
         "shorts" => Some(Route::Shorts(
             v.get("id").and_then(|x| x.as_str()).map(str::to_string),
         )),

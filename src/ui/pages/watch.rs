@@ -2469,37 +2469,61 @@ impl WatchPage {
                                     ))
                                 })
                                 .when_some(copy_txt, |d, text| {
-                                    d.child(pill("tr-txt", Some("file-text"), "TXT", cx).on_click(
-                                        move |_, _, cx| {
-                                            copy_to_clipboard_with_label(
-                                                text.clone(),
-                                                "Transcript TXT copied",
-                                                cx,
-                                            );
-                                        },
-                                    ))
+                                    d.child(
+                                        pill(
+                                            "tr-txt",
+                                            Some("file-text"),
+                                            crate::i18n::t("watch.export_txt"),
+                                            cx,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                copy_to_clipboard_with_label(
+                                                    text.clone(),
+                                                    "Transcript TXT copied",
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
                                 })
                                 .when_some(copy_srt, |d, text| {
-                                    d.child(pill("tr-srt", Some("captions"), "SRT", cx).on_click(
-                                        move |_, _, cx| {
-                                            copy_to_clipboard_with_label(
-                                                text.clone(),
-                                                "Transcript SRT copied",
-                                                cx,
-                                            );
-                                        },
-                                    ))
+                                    d.child(
+                                        pill(
+                                            "tr-srt",
+                                            Some("captions"),
+                                            crate::i18n::t("watch.export_srt"),
+                                            cx,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                copy_to_clipboard_with_label(
+                                                    text.clone(),
+                                                    "Transcript SRT copied",
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
                                 })
                                 .when_some(copy_md, |d, text| {
-                                    d.child(pill("tr-md", Some("copy"), "MD", cx).on_click(
-                                        move |_, _, cx| {
-                                            copy_to_clipboard_with_label(
-                                                text.clone(),
-                                                "Transcript Markdown copied",
-                                                cx,
-                                            );
-                                        },
-                                    ))
+                                    d.child(
+                                        pill(
+                                            "tr-md",
+                                            Some("copy"),
+                                            crate::i18n::t("watch.export_md"),
+                                            cx,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                copy_to_clipboard_with_label(
+                                                    text.clone(),
+                                                    "Transcript Markdown copied",
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
                                 })
                                 .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
                                     TRANSCRIPT_OPEN

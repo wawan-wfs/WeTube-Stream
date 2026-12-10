@@ -56,6 +56,10 @@ pub struct PlayerView {
 }
 
 impl PlayerView {
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
     pub fn new(player: Entity<Player>, mini: bool, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&player, |_, _, cx| cx.notify());
         Self {
@@ -1084,6 +1088,63 @@ impl Render for PlayerView {
             );
         }
 
+        if let Some(resumed) = pl.resumed_from_secs {
+            let pp_restart = self.player.clone();
+            let pp_close = self.player.clone();
+            root = root.child(
+                div()
+                    .id("resume-banner")
+                    .absolute()
+                    .left_4()
+                    .bottom(px(84.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(hsla(0., 0., 0., 0.8))
+                    .border_1()
+                    .border_color(hsla(0., 0., 1., 0.25))
+                    .text_color(white())
+                    .text_sm()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(format!(
+                        "{} {}",
+                        crate::i18n::t("mobile.resumed_at"),
+                        format_duration(resumed as u64)
+                    ))
+                    .child(
+                        div()
+                            .id("resume-restart")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(0xf0307e))
+                            .text_color(white())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .child(crate::i18n::t("mobile.start_over"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                pp_restart.update(cx, |p, cx| p.restart_from_beginning(cx));
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("resume-close")
+                            .p_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .child(icon("x").size_3p5().text_color(hsla(0., 0., 1., 0.75)))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                pp_close.update(cx, |p, cx| p.clear_resumed_hint(cx));
+                            }),
+                    ),
+            );
+        }
+
         if self.player.read(cx).show_stats {
             root = root.child(self.render_stats(cx));
         }
@@ -1117,6 +1178,7 @@ impl Render for PlayerView {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.locked = false;
+                                    this.player.update(cx, |p, _| p.controls_locked = false);
                                     this.poke(cx);
                                 }))
                                 .child(icon("lock-open").size_4().text_color(white()))
@@ -2471,6 +2533,7 @@ impl PlayerView {
                         |this, _, _, cx| {
                             this.locked = true;
                             this.menu = None;
+                            this.player.update(cx, |p, _| p.controls_locked = true);
                             this.poke(cx);
                         },
                     )),

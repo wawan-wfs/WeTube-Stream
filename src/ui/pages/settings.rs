@@ -1045,29 +1045,58 @@ impl SettingsPage {
         let s = store::settings_snapshot();
         let account = crate::api::auth::account().filter(|_| crate::api::auth::signed_in());
         let account_ctl = if account.is_some() {
-            pill("acct-out", Some("log-out"), "Sign out", cx)
-                .on_click(|_, _, cx| crate::ui::app::sign_out(cx))
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    pill(
+                        "acct-sync",
+                        Some("refresh-cw"),
+                        crate::i18n::t("mobile.sync_now"),
+                        cx,
+                    )
+                    .on_click(|_, _, cx| crate::ui::app::sync_full_account(cx)),
+                )
+                .child(
+                    pill(
+                        "acct-out",
+                        Some("log-out"),
+                        crate::i18n::t("mobile.sign_out"),
+                        cx,
+                    )
+                    .on_click(|_, _, cx| crate::ui::app::sign_out(cx)),
+                )
+                .into_any_element()
         } else {
-            pill("acct-in", Some("circle-user"), "Sign in", cx)
-                .on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx))
+            pill(
+                "acct-in",
+                Some("circle-user"),
+                crate::i18n::t("topbar.sign_in"),
+                cx,
+            )
+            .on_click(|_, window, cx| crate::ui::app::open_sign_in(window, cx))
+            .into_any_element()
         };
         let account_desc = account
             .map(|a| a.name)
-            .unwrap_or_else(|| "Personal recommendations, subscriptions, likes and history".into());
+            .unwrap_or_else(|| crate::i18n::t("mobile.account_desc").to_string());
         card(cx)
-            .child(row("YouTube account", &account_desc, account_ctl, cx))
+            .child(row(crate::i18n::t("mobile.account"), &account_desc, account_ctl, cx))
             .child({
                 let (desc, ctl) = match crate::api::web::account_name().filter(|_| crate::api::web::connected()) {
                     Some(name) => (
-                        format!("Connected as {name}. Videos you watch here show in your YouTube history and resume where you stopped on your other devices"),
-                        pill("web-out", Some("unlink"), "Disconnect", cx).on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
+                        format!("{} {name}", crate::i18n::t("mobile.connected_as")),
+                        pill("web-out", Some("unlink"), crate::i18n::t("mobile.disconnect"), cx)
+                            .on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
                     ),
                     None => (
-                        "Sign in through your browser so videos you watch here show in your YouTube history and resume on your phone".to_string(),
-                        pill("web-in", Some("history"), "Connect", cx).on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
+                        crate::i18n::t("mobile.web_history_desc").to_string(),
+                        pill("web-in", Some("history"), crate::i18n::t("mobile.connect"), cx)
+                            .on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
                     ),
                 };
-                row("YouTube watch history", &desc, ctl, cx)
+                row(crate::i18n::t("mobile.web_history"), &desc, ctl, cx)
             })
             .child(row(crate::i18n::t("set.ui_lang"), crate::i18n::t("set.ui_lang_desc"), self.dropdown("dd-ui-lang", crate::i18n::UI_LANGUAGES, s.ui_language.clone(), |s, v| s.ui_language = v, cx), cx))
             .child(row(crate::i18n::t("set.theme"), crate::i18n::t("set.theme_desc"), self.choice("theme", &[("dark".to_string(), crate::i18n::t("theme.dark")), ("light".to_string(), crate::i18n::t("theme.light")), ("system".to_string(), crate::i18n::t("theme.system"))], s.theme.clone(), |s, v| s.theme = v, cx), cx))

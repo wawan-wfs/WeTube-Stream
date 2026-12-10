@@ -184,8 +184,15 @@ impl Render for PipView {
                 }
                 let step = store::settings_snapshot().seek_step;
                 let pl = player(cx);
+                if this.view.read(cx).is_locked() || pl.read(cx).controls_locked {
+                    return;
+                }
+                let held = ev.is_held;
                 let handled = pl.update(cx, |p, cx| match (k, m.shift) {
                     ("space", _) | ("k", false) => {
+                        if k == "space" && held {
+                            return false;
+                        }
                         p.toggle_pause();
                         cx.notify();
                         true
