@@ -38,11 +38,15 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Clippy
-        run: cargo clippy --workspace --exclude wetube-android-ffi --all-targets --locked -- -D warnings
+      - name: Format & Clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --exclude wetube-android-ffi --all-targets --locked -- -D warnings
 
       # libmpv is loaded at runtime, so building and testing don't need it
       - name: Build

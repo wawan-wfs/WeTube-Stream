@@ -48,6 +48,7 @@ pub struct WatchPage {
     timed_shown: usize,
     replies: HashMap<String, Load<crate::ui::pages::shorts::CommentReplyPage>>,
     related_more_loading: bool,
+    related_more_error: bool,
     scroll: ScrollHandle,
     local_playlist: Option<(i64, String, Vec<VideoItem>)>,
     chat: Option<LiveChat>,
@@ -219,6 +220,7 @@ impl WatchPage {
             timed_shown: 0,
             replies: HashMap::new(),
             related_more_loading: false,
+            related_more_error: false,
             scroll: ScrollHandle::new(),
             local_playlist,
             chat: None,
@@ -938,15 +940,43 @@ impl WatchPage {
             self.related_more_loading = false;
             return;
         };
+        self.related_more_error = false;
+        let cur_tok = tok.clone();
         cx.spawn(async move |this, cx| {
             let res = blocking(move || innertube::related_continue(&tok)).await;
             let _ = this.update(cx, |this, cx| {
                 this.related_more_loading = false;
                 if let (Ok(p), Some(w)) = (res, this.info.ready_mut()) {
-                    w.related.extend(p.items);
-                    w.related_continuation = p.continuation;
-                } else if let Some(w) = this.info.ready_mut() {
-                    w.related_continuation = None;
+                    let mut seen: std::collections::HashSet<(&'static str, String)> = w
+                        .related
+                        .iter()
+                        .map(|it| match it {
+                            Item::Video(v) => ("v", v.id.clone()),
+                            Item::Channel(c) => ("c", c.id.clone()),
+                            Item::Playlist(pl) => ("p", pl.id.clone()),
+                        })
+                        .collect();
+                    let mut added = 0usize;
+                    for it in p.items {
+                        let key = match &it {
+                            Item::Video(v) => ("v", v.id.clone()),
+                            Item::Channel(c) => ("c", c.id.clone()),
+                            Item::Playlist(pl) => ("p", pl.id.clone()),
+                        };
+                        if seen.insert(key) {
+                            w.related.push(it);
+                            added += 1;
+                        }
+                    }
+                    this.related_more_error = false;
+                    w.related_continuation =
+                        if added == 0 && p.continuation.as_deref() == Some(cur_tok.as_str()) {
+                            None
+                        } else {
+                            p.continuation
+                        };
+                } else if this.info.ready().is_some() {
+                    this.related_more_error = true;
                 }
                 cx.notify();
             });
@@ -3137,6 +3167,16 @@ impl WatchPage {
         }
         if self.related_more_loading {
             col = col.child(spinner(cx));
+        } else if self.related_more_error {
+            col = col.child(div().flex().justify_center().py_2().child(
+                pill("w-rel-retry", None, crate::i18n::t("common.retry"), cx).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.related_more_error = false;
+                        this.related_more_loading = true;
+                        this.load_more_related(cx);
+                    }),
+                ),
+            ));
         }
         col.into_any_element()
     }
@@ -3161,7 +3201,7 @@ impl Render for WatchPage {
                 .ready()
                 .map(|w| w.related_continuation.is_some())
                 .unwrap_or(false);
-            if has_rel && !self.related_more_loading {
+            if has_rel && !self.related_more_loading && !self.related_more_error {
                 self.related_more_loading = true;
                 cx.defer_in_entity(|this, cx| this.load_more_related(cx));
             }

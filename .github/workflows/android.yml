@@ -47,13 +47,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Rust tests & Clippy (wetube-android-ffi)
+      - name: Rust format, tests & Clippy (wetube-core & wetube-android-ffi)
         run: |
+          cargo fmt --all -- --check
+          cargo test -p wetube-core --lib --locked
           cargo test -p wetube-android-ffi --lib --locked
           cargo clippy -p wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
 
@@ -99,6 +101,16 @@ jobs:
             fi
             sleep 15
           done
+
+      - name: Upload Android test/lint diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-diagnostics
+          path: |
+            mobile/android/app/build/reports/lint-results-debug.html
+            mobile/android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: Configure Android release signing
         env:
@@ -146,6 +158,16 @@ jobs:
             sleep 15
           done
 
+      - name: Upload Android test/lint diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-diagnostics
+          path: |
+            mobile/android/app/build/reports/lint-results-debug.html
+            mobile/android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
       - name: Collect APKs
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -156,7 +178,8 @@ jobs:
             cp "$apk" "dist/WeTubeStream-${version}-android-${abi}.apk"
           done
           if [ "${ANDROID_RELEASE_SIGNED:-false}" = "true" ]; then
-            certs=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "dist/WeTubeStream-${version}-android-universal.apk")
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            certs=$("$SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "dist/WeTubeStream-${version}-android-universal.apk")
             printf '%s\n' "$certs"
             if printf '%s\n' "$certs" | grep -q "CN=Android Debug"; then
               echo "::error::Release APK was signed with debug certificate instead of release keystore!"

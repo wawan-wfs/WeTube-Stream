@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -119,6 +120,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -127,6 +129,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -200,6 +203,7 @@ import com.wfsproject.wetubestream.ui.components.formatCompactCount
 import com.wfsproject.wetubestream.ui.components.shareVideoLink
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
@@ -297,7 +301,7 @@ fun WatchScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showStatsOverlay by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
-    var noteTimestampSecs by remember { mutableStateOf(0.0) }
+    var noteTimestampSecs by remember { mutableDoubleStateOf(0.0) }
     var noteDraft by remember { mutableStateOf("") }
     var showFullscreenDrawer by remember { mutableStateOf(false) }
     var fullscreenDrawerTab by remember { mutableIntStateOf(0) } // 0=Chapters, 1=Queue, 2=Comments
@@ -311,6 +315,49 @@ fun WatchScreen(
     var commentsLoadedOnce by remember(bundle?.video?.id) { mutableStateOf(false) }
     var repliesByComment by remember(bundle?.video?.id) { mutableStateOf<Map<String, List<CommentDto>>>(emptyMap()) }
     var loadingRepliesId by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
+
+    var relatedVideos by remember(bundle?.video?.id) {
+        mutableStateOf(bundle?.related.orEmpty().distinctBy { it.id })
+    }
+    var relatedCont by remember(bundle?.video?.id) { mutableStateOf(bundle?.relatedContinuation) }
+    var relatedLoadingMore by remember(bundle?.video?.id) { mutableStateOf(false) }
+    var relatedLoadMoreError by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bundle?.video?.id, bundle?.related) {
+        if (relatedVideos.isEmpty() && !bundle?.related.isNullOrEmpty()) {
+            relatedVideos = bundle!!.related.distinctBy { it.id }
+            if (relatedCont == null) {
+                relatedCont = bundle.relatedContinuation
+            }
+        }
+    }
+
+    fun loadMoreRelated(manualRetry: Boolean = false) {
+        val tok = relatedCont ?: return
+        val reqVideoId = bundle?.video?.id ?: return
+        if (relatedLoadingMore) return
+        if (!manualRetry && relatedLoadMoreError != null) return
+        relatedLoadMoreError = null
+        relatedLoadingMore = true
+        scope.launch {
+            WeTubeRepository.getRelatedMore(tok).fold(
+                onSuccess = { next ->
+                    if (controller.activeBundle?.video?.id == reqVideoId) {
+                        val existing = relatedVideos.map { it.id }.toHashSet()
+                        val added = next.videos.filter { it.id !in existing }
+                        relatedVideos = relatedVideos + added
+                        relatedCont = if (added.isEmpty() && next.continuation == tok) null else next.continuation
+                    }
+                },
+                onFailure = { e ->
+                    if (controller.activeBundle?.video?.id == reqVideoId) {
+                        relatedLoadMoreError = e.message ?: tr("common.retry")
+                    }
+                }
+            )
+            relatedLoadingMore = false
+        }
+    }
 
     LaunchedEffect(bundle?.video?.id) {
         val vid = bundle?.video?.id ?: return@LaunchedEffect
@@ -1720,7 +1767,7 @@ fun WatchScreen(
                                     }
                                     1 -> {
                                         if (controller.queue.isEmpty()) {
-                                            itemsIndexed(bundle.related.take(20)) { _, rel ->
+                                            itemsIndexed(relatedVideos.take(20)) { _, rel ->
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -2154,7 +2201,7 @@ fun WatchScreen(
                     tabletRightPane != "related" ||
                         controller.queue.isNotEmpty() ||
                         (!settings.hideChapters && bundle.chapters.isNotEmpty()) ||
-                        (!settings.hideRelated && bundle.related.isNotEmpty())
+                        (!settings.hideRelated && relatedVideos.isNotEmpty())
                     )
                 if (bundle != null && hasRightPane) {
                     if (foldState.posture == DevicePosture.Book) {
@@ -2225,10 +2272,24 @@ fun WatchScreen(
                                 Text(tr("common.cancel"))
                             }
                         }
-                        else -> LazyColumn(
-                            modifier = Modifier.weight(0.36f).fillMaxHeight(),
-                            contentPadding = PaddingValues(top = 12.dp, end = 16.dp, bottom = 36.dp)
-                        ) {
+                        else -> {
+                            val tabletRelListState = rememberLazyListState()
+                            LaunchedEffect(tabletRelListState, relatedCont, relatedLoadingMore, relatedLoadMoreError) {
+                                snapshotFlow {
+                                    val total = tabletRelListState.layoutInfo.totalItemsCount
+                                    val last = tabletRelListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                    total > 0 && last >= total - 4 && relatedLoadMoreError == null
+                                }.distinctUntilChanged().collect { nearEnd ->
+                                    if (nearEnd && !relatedCont.isNullOrBlank() && !relatedLoadingMore) {
+                                        loadMoreRelated(manualRetry = false)
+                                    }
+                                }
+                            }
+                            LazyColumn(
+                                state = tabletRelListState,
+                                modifier = Modifier.weight(0.36f).fillMaxHeight(),
+                                contentPadding = PaddingValues(top = 12.dp, end = 16.dp, bottom = 36.dp)
+                            ) {
                             if (controller.queue.isNotEmpty()) {
                                 item {
                                     Surface(
@@ -2307,8 +2368,8 @@ fun WatchScreen(
                                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                                 }
                             }
-                            if (!settings.hideRelated && bundle.related.isNotEmpty()) {
-                                itemsIndexed(bundle.related, key = { idx, rel -> "trel_${rel.id}_$idx" }) { _, rel ->
+                            if (!settings.hideRelated && relatedVideos.isNotEmpty()) {
+                                itemsIndexed(relatedVideos, key = { idx, rel -> "trel_${rel.id}_$idx" }) { _, rel ->
                                     YouTubeHorizontalVideoCard(
                                         video = rel,
                                         tr = tr,
@@ -2329,7 +2390,24 @@ fun WatchScreen(
                                         hideViewCounts = settings.hideViewCounts
                                     )
                                 }
+                                if (!relatedCont.isNullOrBlank()) {
+                                    item(key = "trel_more") {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (relatedLoadingMore) {
+                                                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                OutlinedButton(onClick = { loadMoreRelated(manualRetry = true) }) {
+                                                    Text(if (relatedLoadMoreError != null) tr("common.retry") else tr("common.load_more"))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                        }
                         }
                     }
                 }
@@ -2412,8 +2490,21 @@ fun WatchScreen(
 
             val activeDownload = downloadManager.findActiveForVideo(bundle.video.id)
             val completedDownload = downloadManager.findCompletedForVideo(bundle.video.id)
+            val phoneWatchListState = rememberLazyListState()
+            LaunchedEffect(phoneWatchListState, relatedCont, relatedLoadingMore, relatedLoadMoreError) {
+                snapshotFlow {
+                    val total = phoneWatchListState.layoutInfo.totalItemsCount
+                    val last = phoneWatchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    total > 0 && last >= total - 4 && relatedLoadMoreError == null
+                }.distinctUntilChanged().collect { nearEnd ->
+                    if (nearEnd && !relatedCont.isNullOrBlank() && !relatedLoadingMore) {
+                        loadMoreRelated(manualRetry = false)
+                    }
+                }
+            }
 
             LazyColumn(
+                state = phoneWatchListState,
                 modifier = (if (isTabletop) Modifier.fillMaxWidth().weight(0.52f) else Modifier.fillMaxSize())
                     .navigationBarsPadding(),
                 contentPadding = PaddingValues(bottom = 28.dp)
@@ -2831,12 +2922,12 @@ fun WatchScreen(
                     }
                 }
 
-                if (!settings.hideRelated && bundle.related.isNotEmpty()) {
+                if (!settings.hideRelated && relatedVideos.isNotEmpty()) {
                     item {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                     }
                     if (!isTabletop && cfg.screenWidthDp >= 600) {
-                        val relatedRows = bundle.related.chunked(2)
+                        val relatedRows = relatedVideos.chunked(2)
                         itemsIndexed(
                             relatedRows,
                             key = { idx, pair -> "rel_row_${idx}_${pair.first().id}" }
@@ -2875,7 +2966,7 @@ fun WatchScreen(
                             }
                         }
                     } else {
-                        itemsIndexed(bundle.related, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
+                        itemsIndexed(relatedVideos, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
                             YouTubeVideoCard(
                                 video = rel,
                                 tr = tr,
@@ -2894,6 +2985,22 @@ fun WatchScreen(
                                 onQueueOnDesktop = onQueueOnDesktop,
                                 hideViewCounts = settings.hideViewCounts
                             )
+                        }
+                    }
+                    if (!relatedCont.isNullOrBlank()) {
+                        item(key = "rel_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (relatedLoadingMore) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary)
+                                } else {
+                                    OutlinedButton(onClick = { loadMoreRelated(manualRetry = true) }) {
+                                        Text(if (relatedLoadMoreError != null) tr("common.retry") else tr("common.load_more"))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
