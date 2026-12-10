@@ -64,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +82,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -120,9 +123,12 @@ fun SearchScreen(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     hideViewCounts: Boolean = false,
-    hideShorts: Boolean = false
+    hideShorts: Boolean = false,
+    onResultsVisibleChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
@@ -148,6 +154,8 @@ fun SearchScreen(
     fun submit(q: String) {
         val clean = q.trim()
         if (clean.isEmpty()) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
         YouTubeUrlHelpers.extractVideoId(clean)?.let { vid ->
             onPlayVideo(
                 VideoItem(
@@ -255,6 +263,14 @@ fun SearchScreen(
         }
     }
 
+    LaunchedEffect(submitted) {
+        onResultsVisibleChange(submitted.isNotBlank())
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onResultsVisibleChange(false) }
+    }
+
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
         WeTubeRepository.getSearchHistory("").onSuccess { searchHistory = it }
@@ -282,7 +298,13 @@ fun SearchScreen(
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        onBack()
+                    }
+                ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("mobile.back"))
                 }
                 Surface(
@@ -523,7 +545,7 @@ fun SearchScreen(
                         state = listState,
                         modifier = Modifier
                             .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)
                     ) {
                         itemsIndexed(channels, key = { idx, ch -> "ch_${ch.id}_$idx" }) { _, ch ->
                             Surface(

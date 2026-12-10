@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +98,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -215,6 +220,7 @@ fun WeTubeApp(
     // 5 real YouTube bottom tabs: 0=Home, 1=Shorts, 2=Subscriptions, 3=Downloads, 4=You
     var navIndex by rememberSaveable { mutableIntStateOf(0) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchResultsVisible by remember { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var musicGalleryOpen by rememberSaveable { mutableStateOf(false) }
     var activeChannelId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -503,7 +509,10 @@ fun WeTubeApp(
             musicGalleryOpen -> musicGalleryOpen = false
             activePlaylistId != null -> activePlaylistId = null
             activeChannelId != null -> activeChannelId = null
-            searchOpen -> searchOpen = false
+            searchOpen -> {
+                searchOpen = false
+                searchResultsVisible = false
+            }
             settingsOpen -> settingsOpen = false
             navIndex != 0 -> navIndex = 0
         }
@@ -517,7 +526,11 @@ fun WeTubeApp(
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
+    val hasFloatingBottomBar = !useNavRail && (inMainTabsShell || (searchOpen && searchResultsVisible && !imeOpen))
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen) searchResultsVisible = false
+    }
     val reduceMotion = runCatching {
         android.provider.Settings.Global.getFloat(
             context.contentResolver,
@@ -621,7 +634,10 @@ fun WeTubeApp(
         SearchScreen(
             downloadManager = downloadManager,
             tr = tr,
-            onBack = { searchOpen = false },
+            onBack = {
+                searchOpen = false
+                searchResultsVisible = false
+            },
             onPlayVideo = openVideo,
             onOpenChannel = openChannel,
             onDownloadVideo = { downloadTargetVideo = it },
@@ -638,7 +654,8 @@ fun WeTubeApp(
                 { v -> remoteController.queueAdd(v) }
             } else null,
             hideViewCounts = settings.hideViewCounts,
-            hideShorts = settings.hideShorts
+            hideShorts = settings.hideShorts,
+            onResultsVisibleChange = { searchResultsVisible = it }
         )
     } else if (settingsOpen) {
         SettingsScreen(
@@ -813,25 +830,42 @@ fun WeTubeApp(
                             add(Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")))
                         }
                         Surface(
-                            shape = RoundedCornerShape(28.dp),
-                            color = if (navIndex == 1) Color(0xEB18181C) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-                            tonalElevation = if (navIndex == 1) 0.dp else 4.dp,
-                            shadowElevation = 8.dp,
+                            shape = RoundedCornerShape(30.dp),
+                            color = Color.Transparent,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 14.dp,
                             border = BorderStroke(
-                                1.dp,
-                                if (navIndex == 1) Color(0x33FFFFFF) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                1.25.dp,
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xFFFF2344),
+                                        Color(0xFF38BDF8),
+                                        Color(0xFF3B82F6),
+                                        Color(0xFF9333EA),
+                                        Color(0xFF38BDF8)
+                                    )
+                                )
                             ),
                             modifier = Modifier
                                 .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
                                 .navigationBarsPadding()
                                 .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
                                 .fillMaxHeight()
+                                .background(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xEC141824),
+                                            Color(0xF50A0C12)
+                                        )
+                                    ),
+                                    shape = RoundedCornerShape(30.dp)
+                                )
                         ) {
                             NavigationRail(
                                 containerColor = Color.Transparent,
                                 windowInsets = WindowInsets(0, 0, 0, 0)
                             ) {
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(10.dp))
                                 railItems.forEach { (idx, icons, lbl) ->
                                     val sel = navIndex == idx
                                     NavigationRailItem(
@@ -861,14 +895,20 @@ fun WeTubeApp(
                                             }
                                         },
                                         label = {
-                                            Text(lbl, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                lbl,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         },
                                         colors = NavigationRailItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = if (navIndex == 1) Color.White else MaterialTheme.colorScheme.onBackground,
-                                            unselectedIconColor = if (navIndex == 1) Color(0xB8FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = if (navIndex == 1) Color(0xB8FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                            selectedIconColor = Color.White,
+                                            selectedTextColor = Color.White,
+                                            unselectedIconColor = Color(0xFFE2E8F0),
+                                            unselectedTextColor = Color(0xB8CBD5E1),
+                                            indicatorColor = Color(0xFFD91430)
                                         )
                                     )
                                 }
@@ -1024,92 +1064,46 @@ fun WeTubeApp(
                 }
                 }
                 }
-                if (!useNavRail && !imeOpen) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val onDarkNav = navIndex == 1
-                        Surface(
-                            shape = RoundedCornerShape(30.dp),
-                            color = if (onDarkNav) Color(0xEB18181C) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
-                            tonalElevation = if (onDarkNav) 0.dp else 6.dp,
-                            shadowElevation = 12.dp,
-                            border = BorderStroke(
-                                1.dp,
-                                if (onDarkNav) Color(0x33FFFFFF) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 520.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 62.dp)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                YouTubeNavItem(
-                                    selected = navIndex == 0,
-                                    selectedIcon = Icons.Default.Home,
-                                    unselectedIcon = Icons.Outlined.Home,
-                                    label = tr("nav.home"),
-                                    onClick = {
-                                        if (navIndex == 0) homeScrollTopSeq++ else navIndex = 0
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    onDarkSurface = onDarkNav
-                                )
-                                if (!settings.hideShorts) {
-                                    YouTubeNavItem(
-                                        selected = navIndex == 1,
-                                        selectedIcon = Icons.Default.PlayCircle,
-                                        unselectedIcon = Icons.Outlined.PlayCircle,
-                                        label = tr("nav.shorts"),
-                                        onClick = { navIndex = 1 },
-                                        modifier = Modifier.weight(1f),
-                                        onDarkSurface = onDarkNav
-                                    )
-                                }
-                                YouTubeNavItem(
-                                    selected = navIndex == 2,
-                                    selectedIcon = Icons.Default.Subscriptions,
-                                    unselectedIcon = Icons.Outlined.Subscriptions,
-                                    label = tr("nav.subscriptions"),
-                                    onClick = { navIndex = 2 },
-                                    modifier = Modifier.weight(1f),
-                                    onDarkSurface = onDarkNav
-                                )
-                                YouTubeNavItem(
-                                    selected = navIndex == 3,
-                                    selectedIcon = Icons.Default.Download,
-                                    unselectedIcon = Icons.Outlined.Download,
-                                    label = tr("nav.downloads"),
-                                    onClick = { navIndex = 3 },
-                                    modifier = Modifier.weight(1f),
-                                    badgeCount = activeDownloadCount,
-                                    onDarkSurface = onDarkNav
-                                )
-                                YouTubeNavItem(
-                                    selected = navIndex == 4,
-                                    selectedIcon = Icons.Default.AccountCircle,
-                                    unselectedIcon = Icons.Outlined.AccountCircle,
-                                    label = tr("nav.you"),
-                                    onClick = { navIndex = 4 },
-                                    modifier = Modifier.weight(1f),
-                                    onDarkSurface = onDarkNav
-                                )
-                            }
-                        }
+            }
+        }
+    }
+
+    if (hasFloatingBottomBar) {
+        val navItems = buildList {
+            add(NavTabEntry(0, Icons.Default.Home, Icons.Outlined.Home, tr("nav.home"), 0))
+            if (!settings.hideShorts) {
+                add(NavTabEntry(1, Icons.Default.PlayCircle, Icons.Outlined.PlayCircle, tr("nav.shorts"), 0))
+            }
+            add(NavTabEntry(2, Icons.Default.Subscriptions, Icons.Outlined.Subscriptions, tr("nav.subscriptions"), 0))
+            add(NavTabEntry(3, Icons.Default.Download, Icons.Outlined.Download, tr("nav.downloads"), activeDownloadCount))
+            add(NavTabEntry(4, Icons.Default.AccountCircle, Icons.Outlined.AccountCircle, tr("nav.you"), 0))
+        }
+        val activeDisplayTab = if (searchOpen) -1 else navIndex
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            FloatingGlassBottomNav(
+                items = navItems,
+                selectedTabIndex = activeDisplayTab,
+                maxWidthDp = if (isTablet) 580.dp else 440.dp,
+                onSelectTab = { idx ->
+                    val wasSearch = searchOpen
+                    if (wasSearch) {
+                        searchOpen = false
+                        searchResultsVisible = false
+                    }
+                    if (!wasSearch && idx == 0 && navIndex == 0) {
+                        homeScrollTopSeq++
+                    } else {
+                        navIndex = idx
                     }
                 }
-            }
+            )
         }
     }
 
@@ -1124,6 +1118,7 @@ fun WeTubeApp(
             useNavRail = useNavRail,
             tabletPipWidthDp = TabletUiPrefs.resolveTabletPipWidthDp(tabletConfig).dp,
             inMainTabsShell = inMainTabsShell,
+            hasFloatingBottomBar = hasFloatingBottomBar,
             reduceMotion = reduceMotion,
             tr = tr,
             onOpenWatch = { onWatchOpenChange(true) },
@@ -1132,7 +1127,7 @@ fun WeTubeApp(
             modifier = Modifier.fillMaxSize()
         )
     }
-    val baseBarClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 88.dp else 12.dp
+    val baseBarClearance = if (hasFloatingBottomBar) 94.dp else 12.dp
     val overlayClearance = when {
         !miniVisible -> 0.dp
         activeMini != null -> (if (isTablet) 232.dp else 128.dp) + if (remoteController.isConnected) 56.dp else 0.dp
@@ -1528,6 +1523,7 @@ private fun PersistentMiniPlayerOverlay(
     useNavRail: Boolean,
     tabletPipWidthDp: Dp,
     inMainTabsShell: Boolean,
+    hasFloatingBottomBar: Boolean,
     reduceMotion: Boolean,
     tr: (String) -> String,
     onOpenWatch: () -> Unit,
@@ -1539,8 +1535,7 @@ private fun PersistentMiniPlayerOverlay(
     val activeMusic = playerController.activeMusicTrack
     val density = LocalDensity.current
     val cfg = LocalConfiguration.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val bottomClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 86.dp else 10.dp
+    val bottomClearance = if (hasFloatingBottomBar) 92.dp else 10.dp
     val remoteOffsetDp = if (remoteController.isConnected) 62.dp else 0.dp
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val horizDismissPx = with(density) { 112.dp.toPx() }
@@ -1930,6 +1925,144 @@ private fun PersistentMiniPlayerOverlay(
     }
 }
 
+private data class NavTabEntry(
+    val index: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val label: String,
+    val badgeCount: Int = 0
+)
+
+@Composable
+private fun FloatingGlassBottomNav(
+    items: List<NavTabEntry>,
+    selectedTabIndex: Int,
+    maxWidthDp: Dp,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val capsuleShape = RoundedCornerShape(34.dp)
+    val selectedPos = items.indexOfFirst { it.index == selectedTabIndex }
+    val activeFraction = if (selectedPos >= 0 && items.isNotEmpty()) {
+        (selectedPos + 0.5f) / items.size.toFloat()
+    } else {
+        0.5f
+    }
+    Box(
+        modifier = modifier
+            .widthIn(max = maxWidthDp)
+            .fillMaxWidth()
+            .drawBehind {
+                val corner = 34.dp.toPx()
+                if (selectedPos >= 0) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x55FF1E3D), Color.Transparent),
+                            center = Offset(size.width * activeFraction, size.height * 0.90f),
+                            radius = size.height * 1.45f
+                        ),
+                        center = Offset(size.width * activeFraction, size.height * 0.90f),
+                        radius = size.height * 1.45f
+                    )
+                }
+                drawRoundRect(
+                    color = Color(0x3D1D4ED8),
+                    topLeft = Offset(0f, 3.dp.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(corner, corner)
+                )
+            }
+            .clip(capsuleShape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xE8171C2B),
+                        Color(0xF50B0D14),
+                        Color(0xFA07090F)
+                    )
+                )
+            )
+            .drawBehind {
+                if (selectedPos >= 0) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x4DFF1E3D), Color.Transparent),
+                            center = Offset(size.width * activeFraction, size.height * 0.48f),
+                            radius = size.height * 1.1f
+                        ),
+                        center = Offset(size.width * activeFraction, size.height * 0.48f),
+                        radius = size.height * 1.1f
+                    )
+                }
+            }
+            .border(
+                width = 1.35.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFFFF2442),
+                        Color(0xFF38BDF8),
+                        Color(0xFF3B82F6),
+                        Color(0xFFA855F7),
+                        Color(0xFF38BDF8)
+                    )
+                ),
+                shape = capsuleShape
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.28f),
+                            Color(0xFF7DD3FC).copy(alpha = 0.45f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { pos, entry ->
+                if (pos > 0) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(34.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                }
+                YouTubeNavItem(
+                    selected = entry.index == selectedTabIndex,
+                    selectedIcon = entry.selectedIcon,
+                    unselectedIcon = entry.unselectedIcon,
+                    label = entry.label,
+                    onClick = { onSelectTab(entry.index) },
+                    modifier = Modifier.weight(1f),
+                    badgeCount = entry.badgeCount
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun YouTubeNavItem(
     selected: Boolean,
@@ -1938,68 +2071,126 @@ private fun YouTubeNavItem(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    badgeCount: Int = 0,
-    onDarkSurface: Boolean = false
+    badgeCount: Int = 0
 ) {
-    Column(
+    val pillShape = RoundedCornerShape(20.dp)
+    Box(
         modifier = modifier
-            .heightIn(min = 54.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(24.dp))
             .semantics {
                 role = Role.Tab
                 this.selected = selected
             }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 3.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 3.dp),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            val iconContent: @Composable () -> Unit = {
-                Icon(
-                    imageVector = if (selected) selectedIcon else unselectedIcon,
-                    contentDescription = label,
-                    tint = when {
-                        selected -> MaterialTheme.colorScheme.primary
-                        onDarkSurface -> Color(0xB8FFFFFF)
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-            if (badgeCount > 0) {
-                BadgedBox(
-                    badge = {
-                        Badge {
-                            Text(if (badgeCount > 99) "99+" else badgeCount.toString())
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 52.dp)
+                    .height(32.dp)
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .drawBehind {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            listOf(Color(0x70FF1E3D), Color.Transparent)
+                                        ),
+                                        radius = size.maxDimension * 0.72f
+                                    )
+                                }
+                                .clip(pillShape)
+                                .background(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color(0xFFFF2746),
+                                            Color(0xFFD9102E),
+                                            Color(0xFF9F0A22)
+                                        )
+                                    )
+                                )
+                                .border(
+                                    width = 0.8.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.42f),
+                                            Color(0xFFFF6B81).copy(alpha = 0.18f)
+                                        )
+                                    ),
+                                    shape = pillShape
+                                )
+                        } else {
+                            Modifier.clip(pillShape)
                         }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val iconContent: @Composable () -> Unit = {
+                    Icon(
+                        imageVector = if (selected) selectedIcon else unselectedIcon,
+                        contentDescription = label,
+                        tint = if (selected) Color.White else Color(0xFFE2E8F0),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                if (badgeCount > 0) {
+                    BadgedBox(
+                        badge = {
+                            Badge {
+                                Text(if (badgeCount > 99) "99+" else badgeCount.toString())
+                            }
+                        }
+                    ) {
+                        iconContent()
                     }
-                ) {
+                } else {
                     iconContent()
                 }
-            } else {
-                iconContent()
             }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) Color.White else Color(0xB8CBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = when {
-                selected && onDarkSurface -> Color.White
-                selected -> MaterialTheme.colorScheme.onBackground
-                onDarkSurface -> Color(0xB8FFFFFF)
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .width(34.dp)
+                    .height(3.dp)
+                    .drawBehind {
+                        drawRoundRect(
+                            color = Color(0xAAFF1E3D),
+                            topLeft = Offset(-4.dp.toPx(), -1.dp.toPx()),
+                            size = size.copy(
+                                width = size.width + 8.dp.toPx(),
+                                height = size.height + 2.dp.toPx()
+                            ),
+                            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        )
+                    }
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(0xFFFF1E3D),
+                                Color(0xFFFFA6B4),
+                                Color(0xFFFF1E3D)
+                            )
+                        )
+                    )
+            )
+        }
     }
 }

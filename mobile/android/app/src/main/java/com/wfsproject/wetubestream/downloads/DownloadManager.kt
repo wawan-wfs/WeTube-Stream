@@ -988,6 +988,8 @@ class DownloadManager(context: Context) {
         val id = initial.id
         val wantMp3 = initial.audioFormat.equals("mp3", ignoreCase = true)
         val rawSource = File(dir, "raw_audio.tmp")
+        val assembledM4aFile = File(dir, "raw_assembled.m4a")
+        var assembledM4a: File? = null
         val directUrl = bundle.audioUrl ?: bundle.muxedUrl
         if (directUrl != null) {
             val scale = if (wantMp3) 0.72f else 0.90f
@@ -1005,22 +1007,45 @@ class DownloadManager(context: Context) {
                 preservePartOnCancel = { pausedIds.contains(id) }
             )
         } else {
-            // Fallback to HLS audio stream concatenation when direct progressive audio isn't exposed
+            // Fallback to HLS audio stream assembly when direct progressive audio isn't exposed
             val masterUrl = bundle.hlsUrl ?: error("No downloadable audio stream URL available")
             val masterText = fetchTextWithRetry(masterUrl)
             val lines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val audioEntry = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA") && it.contains("TYPE=AUDIO") }
-            val audioUri = audioEntry?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
-                ?: masterUrl
-            val plText = if (audioUri == masterUrl) masterText else fetchTextWithRetry(audioUri)
-            val (localLines, segTasks) = rewriteMediaPlaylist(plText, audioUri, "a")
-            executeSegmentTasks(id, dir, segTasks)
-            val okConcat = withContext(Dispatchers.IO) {
-                MediaStorageExporter.concatSegmentsToFile(dir, localLines, rawSource)
+            var audioUri = audioEntry?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
+            if (audioUri == null && lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+                var bestBw = Long.MAX_VALUE
+                var i = 0
+                while (i < lines.size) {
+                    if (lines[i].startsWith("#EXT-X-STREAM-INF")) {
+                        val bw = extractAttr(lines[i], "BANDWIDTH")?.toLongOrNull() ?: Long.MAX_VALUE
+                        val nextUrlLine = lines.drop(i + 1).firstOrNull { !it.startsWith("#") }
+                        if (nextUrlLine != null && bw < bestBw) {
+                            bestBw = bw
+                            audioUri = resolveRelativeUrl(masterUrl, nextUrlLine)
+                        }
+                    }
+                    i++
+                }
             }
-            if (!okConcat) error("Failed to assemble HLS audio segments")
+            val resolvedPlUrl = audioUri ?: masterUrl
+            val plText = if (resolvedPlUrl == masterUrl) masterText else fetchTextWithRetry(resolvedPlUrl)
+            val (localLines, segTasks) = rewriteMediaPlaylist(plText, resolvedPlUrl, "a")
+            executeSegmentTasks(id, dir, segTasks)
+            val remuxedFull = withContext(Dispatchers.IO) {
+                MediaStorageExporter.remuxHlsSegmentsToM4a(dir, localLines, assembledM4aFile)
+            }
+            if (remuxedFull) {
+                assembledM4a = assembledM4aFile
+            } else {
+                val okConcat = withContext(Dispatchers.IO) {
+                    MediaStorageExporter.concatSegmentsToFile(dir, localLines, rawSource)
+                }
+                if (!okConcat) error("Failed to assemble HLS audio segments")
+            }
         }
 
+        val decodeSource = assembledM4a ?: rawSource
         val snap = snapshotItems().firstOrNull { it.id == id }
         val title = snap?.title.orEmpty().ifBlank { bundle.title }
         val artist = snap?.channelName.orEmpty().ifBlank { bundle.channelName }
@@ -1036,7 +1061,7 @@ class DownloadManager(context: Context) {
             val mp3Out = File(dir, "media.mp3")
             val okMp3 = withContext(Dispatchers.IO) {
                 MediaStorageExporter.transcodeAudioToMp3(
-                    sourceFile = rawSource,
+                    sourceFile = decodeSource,
                     outMp3 = mp3Out,
                     title = title,
                     artist = artist
@@ -1051,12 +1076,18 @@ class DownloadManager(context: Context) {
 
         if (finalFile == null) {
             val m4aOut = File(dir, "media.m4a")
-            val remuxedM4a = withContext(Dispatchers.IO) {
-                MediaStorageExporter.remuxToM4a(rawSource, m4aOut)
-            }
-            if (!remuxedM4a) {
-                if (!rawSource.renameTo(m4aOut)) {
-                    rawSource.copyTo(m4aOut, overwrite = true)
+            val ready = assembledM4a != null && (assembledM4a.renameTo(m4aOut) || run {
+                assembledM4a.copyTo(m4aOut, overwrite = true)
+                true
+            })
+            if (!ready) {
+                val remuxedM4a = withContext(Dispatchers.IO) {
+                    MediaStorageExporter.remuxToM4a(decodeSource, m4aOut)
+                }
+                if (!remuxedM4a) {
+                    if (!decodeSource.renameTo(m4aOut)) {
+                        decodeSource.copyTo(m4aOut, overwrite = true)
+                    }
                 }
             }
             finalFile = m4aOut
@@ -1065,6 +1096,7 @@ class DownloadManager(context: Context) {
         }
 
         runCatching { rawSource.delete() }
+        runCatching { assembledM4aFile.delete() }
         dir.listFiles()?.filter {
             it.name.startsWith("a_seg_") || it.name.startsWith("a_init_") || it.name.endsWith(".part")
         }?.forEach { runCatching { it.delete() } }
@@ -1229,11 +1261,13 @@ class DownloadManager(context: Context) {
             val aRaw = if (audioPair != null) File(dir, "hls_a.tmp") else null
             val mp4Out = File(dir, "media.mp4")
             val remuxed = withContext(Dispatchers.IO) {
-                val okV = MediaStorageExporter.concatSegmentsToFile(dir, localVideoLines, vRaw)
-                val okA = if (audioPair != null && aRaw != null) {
-                    MediaStorageExporter.concatSegmentsToFile(dir, audioPair.first, aRaw)
-                } else true
-                okV && okA && MediaStorageExporter.remuxToMp4(vRaw, aRaw, mp4Out)
+                MediaStorageExporter.remuxHlsTracksToMp4(dir, localVideoLines, audioPair?.first, mp4Out) || run {
+                    val okV = MediaStorageExporter.concatSegmentsToFile(dir, localVideoLines, vRaw)
+                    val okA = if (audioPair != null && aRaw != null) {
+                        MediaStorageExporter.concatSegmentsToFile(dir, audioPair.first, aRaw)
+                    } else true
+                    okV && okA && MediaStorageExporter.remuxToMp4(vRaw, aRaw, mp4Out)
+                }
             }
             runCatching { vRaw.delete() }
             if (aRaw != null) runCatching { aRaw.delete() }
@@ -1478,6 +1512,9 @@ class DownloadManager(context: Context) {
                                 }
                             }
                         }
+                    }
+                    if (totalLen > 0L && copied < totalLen) {
+                        error("Incomplete stream ($copied/$totalLen bytes)")
                     }
                     if (!tmp.renameTo(target)) {
                         tmp.copyTo(target, overwrite = true)

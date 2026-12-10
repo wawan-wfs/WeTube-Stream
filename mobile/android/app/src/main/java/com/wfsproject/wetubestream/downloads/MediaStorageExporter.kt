@@ -222,6 +222,183 @@ object MediaStorageExporter {
         }
     }
 
+    data class HlsSegmentEntry(
+        val segmentFile: String,
+        val initFile: String?
+    )
+
+    internal fun parseHlsSegments(localPlaylistLines: List<String>): List<HlsSegmentEntry> {
+        val entries = ArrayList<HlsSegmentEntry>()
+        var currentInit: String? = null
+        val mapRegex = Regex("""URI="([^"]+)"""")
+        for (raw in localPlaylistLines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-MAP") && line.contains("URI=\"")) {
+                val uri = mapRegex.find(line)?.groupValues?.getOrNull(1)
+                if (!uri.isNullOrBlank()) {
+                    currentInit = uri
+                }
+            } else if (!line.startsWith("#")) {
+                entries.add(HlsSegmentEntry(segmentFile = line, initFile = currentInit))
+            }
+        }
+        return entries
+    }
+
+    /**
+     * Remuxes HLS fMP4/TS segments one segment at a time so Android MediaExtractor parses every
+     * `moof+mdat` fragment across the entire playlist instead of stopping after the first ~3s fragment.
+     */
+    fun remuxHlsSegmentsToM4a(dir: File, localPlaylistLines: List<String>, outM4a: File): Boolean =
+        remuxSingleHlsTrack(dir, localPlaylistLines, "audio/", outM4a)
+
+    fun remuxHlsTracksToMp4(
+        dir: File,
+        localVideoLines: List<String>,
+        localAudioLines: List<String>?,
+        outMp4: File
+    ): Boolean {
+        val vTmp = File(dir, ".remux_video_tmp.mp4")
+        val aTmp = File(dir, ".remux_audio_tmp.m4a")
+        return try {
+            val okV = remuxSingleHlsTrack(dir, localVideoLines, "video/", vTmp)
+            if (!okV) return false
+            val hasAudio = if (localAudioLines != null) {
+                remuxSingleHlsTrack(dir, localAudioLines, "audio/", aTmp)
+            } else {
+                // Embedded audio track inside muxed HLS segments (if any)
+                remuxSingleHlsTrack(dir, localVideoLines, "audio/", aTmp)
+            }
+            val ok = remuxToMp4(vTmp, if (hasAudio) aTmp else null, outMp4)
+            ok
+        } finally {
+            runCatching { vTmp.delete() }
+            runCatching { aTmp.delete() }
+        }
+    }
+
+    private fun remuxSingleHlsTrack(
+        dir: File,
+        localPlaylistLines: List<String>,
+        mimePrefix: String,
+        outFile: File
+    ): Boolean {
+        val entries = parseHlsSegments(localPlaylistLines)
+        if (entries.isEmpty()) return false
+        if (outFile.exists()) outFile.delete()
+        val chunkTemp = File(dir, ".hls_seg_chunk_${mimePrefix.trimEnd('/')}.tmp")
+        val initCache = HashMap<String, ByteArray>()
+        val ioBuf = ByteArray(64 * 1024)
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var outTrack = -1
+        var sampleBuf = ByteBuffer.allocateDirect(512 * 1024)
+        val info = MediaCodec.BufferInfo()
+        var lastWrittenPtsUs = -1L
+        var lastFrameDeltaUs = if (mimePrefix == "audio/") 23_220L else 33_333L
+        var totalSamples = 0L
+
+        try {
+            for (entry in entries) {
+                val segFile = File(dir, entry.segmentFile)
+                if (!segFile.exists() || segFile.length() == 0L) return false
+
+                val sourcePath: String = if (!entry.initFile.isNullOrBlank()) {
+                    val initFile = File(dir, entry.initFile)
+                    if (!initFile.exists() || initFile.length() == 0L) return false
+                    val initBytes = initCache.getOrPut(entry.initFile) { initFile.readBytes() }
+                    FileOutputStream(chunkTemp).use { fos ->
+                        fos.write(initBytes)
+                        segFile.inputStream().use { inp ->
+                            while (true) {
+                                val n = inp.read(ioBuf)
+                                if (n <= 0) break
+                                fos.write(ioBuf, 0, n)
+                            }
+                        }
+                    }
+                    chunkTemp.absolutePath
+                } else {
+                    segFile.absolutePath
+                }
+
+                val ext = MediaExtractor()
+                try {
+                    ext.setDataSource(sourcePath)
+                    val trackIdx = (0 until ext.trackCount).firstOrNull { idx ->
+                        ext.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith(mimePrefix) == true
+                    } ?: return false
+                    val fmt = ext.getTrackFormat(trackIdx)
+                    if (muxer == null) {
+                        val maxNeeded = getMaxInputSize(fmt, if (mimePrefix == "audio/") 512 * 1024 else 1024 * 1024)
+                        if (maxNeeded > sampleBuf.capacity()) {
+                            sampleBuf = ByteBuffer.allocateDirect(maxNeeded)
+                        }
+                        val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        muxer = m
+                        outTrack = m.addTrack(fmt)
+                        m.start()
+                        muxerStarted = true
+                    }
+
+                    ext.selectTrack(trackIdx)
+                    var firstSampleInSeg = true
+                    var segOffsetUs = 0L
+                    var prevInSegPtsUs = -1L
+                    while (true) {
+                        var sampleSize = ext.readSampleData(sampleBuf, 0)
+                        if (sampleSize < 0) break
+                        if (sampleSize > sampleBuf.capacity()) {
+                            sampleBuf = ByteBuffer.allocateDirect(sampleSize + 65_536)
+                            sampleBuf.clear()
+                            sampleSize = ext.readSampleData(sampleBuf, 0)
+                            if (sampleSize < 0) break
+                        }
+                        val rawPts = ext.sampleTime.coerceAtLeast(0L)
+                        if (firstSampleInSeg) {
+                            firstSampleInSeg = false
+                            segOffsetUs = if (lastWrittenPtsUs < 0L) {
+                                0L
+                            } else if (rawPts > lastWrittenPtsUs && rawPts < lastWrittenPtsUs + 5_000_000L) {
+                                0L
+                            } else {
+                                (lastWrittenPtsUs + lastFrameDeltaUs) - rawPts
+                            }
+                        }
+                        var ptsUs = rawPts + segOffsetUs
+                        if (lastWrittenPtsUs >= 0L && ptsUs <= lastWrittenPtsUs) {
+                            ptsUs = lastWrittenPtsUs + 1L
+                        }
+                        if (prevInSegPtsUs >= 0L && ptsUs > prevInSegPtsUs) {
+                            lastFrameDeltaUs = (ptsUs - prevInSegPtsUs).coerceIn(1_000L, 120_000L)
+                        }
+                        prevInSegPtsUs = ptsUs
+                        lastWrittenPtsUs = ptsUs
+
+                        info.offset = 0
+                        info.size = sampleSize
+                        info.presentationTimeUs = ptsUs
+                        info.flags = mapSampleFlags(ext.sampleFlags)
+                        muxer?.writeSampleData(outTrack, sampleBuf, info)
+                        totalSamples++
+                        ext.advance()
+                    }
+                } finally {
+                    runCatching { ext.release() }
+                }
+            }
+            return totalSamples > 0L && outFile.exists() && outFile.length() > 0L
+        } catch (_: Throwable) {
+            runCatching { outFile.delete() }
+            return false
+        } finally {
+            runCatching { chunkTemp.delete() }
+            runCatching { if (muxerStarted) muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
+    }
+
     fun concatSegmentsToFile(dir: File, localPlaylistLines: List<String>, outFile: File): Boolean {
         return runCatching {
             if (outFile.exists()) outFile.delete()
@@ -317,47 +494,51 @@ object MediaStorageExporter {
                         }
                     }
 
-                    val outIdx = dec.dequeueOutputBuffer(info, 10_000L)
-                    when {
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val outFmt = dec.outputFormat
-                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            }
-                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                            }
-                            if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                            }
-                        }
-                        outIdx >= 0 -> {
-                            val outBuf = dec.getOutputBuffer(outIdx)
-                            if (outBuf != null && info.size > 0) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                    val floats = FloatArray(info.size / 4)
-                                    outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
-                                    val s16Bytes = ByteArray(floats.size * 2)
-                                    for (i in floats.indices) {
-                                        val s = (floats[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                                        s16Bytes[i * 2] = (s.toInt() and 0xFF).toByte()
-                                        s16Bytes[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
-                                    }
-                                    pcmOut.write(s16Bytes)
-                                    wrotePcmBytes += s16Bytes.size
-                                } else {
-                                    if (tmpBytes.size < info.size) tmpBytes = ByteArray(info.size)
-                                    outBuf.get(tmpBytes, 0, info.size)
-                                    pcmOut.write(tmpBytes, 0, info.size)
-                                    wrotePcmBytes += info.size
+                    while (!sawOutputEos) {
+                        val outIdx = dec.dequeueOutputBuffer(info, if (sawInputEos) 10_000L else 0L)
+                        when {
+                            outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> break
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                val outFmt = dec.outputFormat
+                                if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                    sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                                }
+                                if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                    channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                                }
+                                if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                    pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                                 }
                             }
-                            dec.releaseOutputBuffer(outIdx, false)
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                sawOutputEos = true
+                            outIdx >= 0 -> {
+                                val outBuf = dec.getOutputBuffer(outIdx)
+                                if (outBuf != null && info.size > 0) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                        val floats = FloatArray(info.size / 4)
+                                        outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
+                                        val s16Bytes = ByteArray(floats.size * 2)
+                                        for (i in floats.indices) {
+                                            val s = (floats[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                                            s16Bytes[i * 2] = (s.toInt() and 0xFF).toByte()
+                                            s16Bytes[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                                        }
+                                        pcmOut.write(s16Bytes)
+                                        wrotePcmBytes += s16Bytes.size
+                                    } else {
+                                        if (tmpBytes.size < info.size) tmpBytes = ByteArray(info.size)
+                                        outBuf.get(tmpBytes, 0, info.size)
+                                        pcmOut.write(tmpBytes, 0, info.size)
+                                        wrotePcmBytes += info.size
+                                    }
+                                }
+                                dec.releaseOutputBuffer(outIdx, false)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    sawOutputEos = true
+                                }
                             }
+                            else -> break
                         }
                     }
                 }
