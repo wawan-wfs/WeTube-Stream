@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -269,6 +270,7 @@ fun WatchScreen(
     val foldState = rememberFoldState()
     val isTabletWatch = !isFullscreen && !isInPip && (
         (cfg.screenWidthDp >= 840 && cfg.screenHeightDp >= 480) ||
+            (cfg.screenWidthDp >= 640 && cfg.screenWidthDp > cfg.screenHeightDp) ||
             foldState.posture == DevicePosture.Book
         )
     var tabletRightPane by remember(bundle?.video?.id) { mutableStateOf("related") }
@@ -662,7 +664,7 @@ fun WatchScreen(
             }
             if (onCloseInline != null) {
                 Spacer(Modifier.width(4.dp))
-                IconButton(onClick = onCloseInline, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onCloseInline, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
                 }
             }
@@ -1675,17 +1677,17 @@ fun WatchScreen(
                                     }
                                 }
                                 if (!isFullscreen) {
-                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(44.dp)) {
-                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(19.dp))
+                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = tr("mobile.pip"), tint = Color.White, modifier = Modifier.size(19.dp))
                                     }
                                 }
                                 IconButton(
                                     onClick = { onSetFullscreen(!isFullscreen) },
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                        contentDescription = "Fullscreen",
+                                        contentDescription = tr("mobile.fullscreen"),
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
@@ -1730,17 +1732,19 @@ fun WatchScreen(
                             Text("Skipped $skippedCat", color = Color.White, style = MaterialTheme.typography.labelMedium)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Unskip",
+                                tr("mobile.unskip"),
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { controller.unskipLastSegment() }
+                                modifier = Modifier
+                                    .clickable { controller.unskipLastSegment() }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
                             )
                             if (controller.lastSkippedUuid != null) {
                                 Spacer(Modifier.width(4.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(40.dp)
                                         .clickable { controller.voteLastSkippedSegment(true) },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1753,7 +1757,7 @@ fun WatchScreen(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(40.dp)
                                         .clickable { controller.voteLastSkippedSegment(false) },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1768,7 +1772,7 @@ fun WatchScreen(
                             Spacer(Modifier.width(2.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(40.dp)
                                     .clickable { controller.dismissSkipNotice() },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1794,7 +1798,8 @@ fun WatchScreen(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .fillMaxHeight()
-                            .width(340.dp)
+                            .fillMaxWidth(0.84f)
+                            .widthIn(max = 340.dp)
                             .displayCutoutPadding()
                             .navigationBarsPadding()
                     ) {
@@ -1818,7 +1823,7 @@ fun WatchScreen(
                                         )
                                     }
                                 }
-                                IconButton(onClick = { showFullscreenDrawer = false }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { showFullscreenDrawer = false }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), tint = Color.White)
                                 }
                             }
@@ -1977,9 +1982,14 @@ fun WatchScreen(
                     playerBox(
                         Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (cfg.screenHeightDp < 520) {
+                                    Modifier.heightIn(max = (cfg.screenHeightDp * 0.56f).dp)
+                                } else Modifier
+                            )
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black)
-                            .aspectRatio(16f / 9f)
+                            .aspectRatio(16f / 9f, matchHeightConstraintsFirst = cfg.screenHeightDp < 520)
                     )
                     if (controller.ambientMode) {
                         Box(
@@ -2124,7 +2134,7 @@ fun WatchScreen(
                                 item {
                                     val likes = bundle.likesCount?.let { formatCompactCount(it) }
                                         ?: bundle.likesText?.takeIf { it.isNotBlank() }
-                                        ?: "Like"
+                                        ?: tr("watch.like")
                                     val liked = bundle.userRating == 1
                                     val disliked = bundle.userRating == -1
                                     Surface(
@@ -2258,7 +2268,7 @@ fun WatchScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(36.dp)) {
+                                    IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             Icons.Default.Share,
                                             contentDescription = tr("mobile.export_notes"),

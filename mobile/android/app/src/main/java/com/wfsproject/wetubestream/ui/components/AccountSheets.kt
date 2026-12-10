@@ -30,13 +30,17 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.wfsproject.wetubestream.core.AuthStatusDto
 import com.wfsproject.wetubestream.core.DeviceCodeDto
+import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -504,7 +509,11 @@ fun AccountQuickSheet(
     onSyncNow: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onConnectWeb: () -> Unit,
-    onDisconnectWeb: () -> Unit
+    onDisconnectWeb: () -> Unit,
+    languages: List<LanguageOption> = emptyList(),
+    currentLang: String = "en",
+    onSwitchLanguage: ((String) -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -631,6 +640,51 @@ fun AccountQuickSheet(
                         onConnectWeb()
                     }) {
                         Text(tr("mobile.connect"))
+                    }
+                }
+            }
+            if ((languages.isNotEmpty() && onSwitchLanguage != null) || onOpenSettings != null) {
+                var langDropdownOpen by remember { mutableStateOf(false) }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (languages.isNotEmpty() && onSwitchLanguage != null) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { langDropdownOpen = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("set.ui_lang"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            DropdownMenu(expanded = langDropdownOpen, onDismissRequest = { langDropdownOpen = false }) {
+                                languages.forEach { lang ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (lang.code == currentLang) "✓ ${lang.name}" else lang.name) },
+                                        onClick = {
+                                            langDropdownOpen = false
+                                            onSwitchLanguage(lang.code)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (onOpenSettings != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenSettings()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("nav.settings"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

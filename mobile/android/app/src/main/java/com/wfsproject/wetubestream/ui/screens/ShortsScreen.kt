@@ -62,6 +62,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +86,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -283,6 +285,7 @@ fun ShortsScreen(
                             .background(Color.Black)
                     ) {
                         val isTabletShort = maxWidth >= 600.dp
+                        val edgeGuardPx = with(LocalDensity.current) { 48.dp.toPx() }
                         val stageModifier = if (isTabletShort) {
                             Modifier
                                 .align(Alignment.Center)
@@ -308,21 +311,29 @@ fun ShortsScreen(
                                         }
                                     }
                                 }
-                                .pointerInput(isCurrent, activeBundle?.channelId, shortItem.channelId) {
+                                .pointerInput(isCurrent, activeBundle?.channelId, shortItem.channelId, edgeGuardPx) {
                                     var dragAccum = 0f
+                                    var ignoreDrag = false
                                     detectHorizontalDragGestures(
-                                        onDragStart = { dragAccum = 0f },
+                                        onDragStart = { startOff ->
+                                            dragAccum = 0f
+                                            ignoreDrag = startOff.x < edgeGuardPx || startOff.x > size.width - edgeGuardPx
+                                        },
                                         onHorizontalDrag = { _, dragAmount ->
-                                            dragAccum += dragAmount
+                                            if (!ignoreDrag) dragAccum += dragAmount
                                         },
                                         onDragEnd = {
-                                            if (isCurrent && dragAccum < -90f) {
+                                            if (!ignoreDrag && isCurrent && dragAccum < -90f) {
                                                 val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
                                                 if (cid.isNotBlank()) onOpenChannel(cid)
                                             }
                                             dragAccum = 0f
+                                            ignoreDrag = false
                                         },
-                                        onDragCancel = { dragAccum = 0f }
+                                        onDragCancel = {
+                                            dragAccum = 0f
+                                            ignoreDrag = false
+                                        }
                                     )
                                 }
                                 .pointerInput(isCurrent, shortItem.id, activeBundle?.video?.id) {
@@ -396,7 +407,7 @@ fun ShortsScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Default.PlayArrow,
-                                        contentDescription = "Play",
+                                        contentDescription = tr("mobile.play_pause"),
                                         tint = Color.White,
                                         modifier = Modifier.size(36.dp)
                                     )
@@ -419,6 +430,7 @@ fun ShortsScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
+                                .then(if (isTabletShort) Modifier.navigationBarsPadding() else Modifier)
                                 .fillMaxWidth()
                                 .padding(start = 14.dp, end = 76.dp, bottom = 22.dp)
                         ) {
@@ -454,7 +466,9 @@ fun ShortsScreen(
                                         Surface(
                                             color = if (isSub) Color(0x66FFFFFF) else Color.White,
                                             shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.clickable {
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable {
                                                 scope.launch {
                                                     WeTubeRepository.toggleSubscribe(
                                                         chId,
@@ -499,6 +513,7 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .statusBarsPadding()
+                                .then(if (isTabletShort) Modifier.navigationBarsPadding() else Modifier)
                                 .padding(top = 56.dp, end = 8.dp, bottom = 18.dp)
                                 .width(60.dp)
                                 .verticalScroll(rememberScrollState()),

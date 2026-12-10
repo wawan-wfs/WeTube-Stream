@@ -102,7 +102,9 @@ fun HomeScreen(
     hideShorts: Boolean = false,
     showContinueWatching: Boolean = true,
     refreshEpoch: Int = 0,
-    progressRevision: Int = 0
+    progressRevision: Int = 0,
+    scrollToTopSeq: Int = 0,
+    reducedMotion: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -245,6 +247,18 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(scrollToTopSeq) {
+        if (scrollToTopSeq > 0) {
+            if (reducedMotion) {
+                runCatching { listState.scrollToItem(0) }
+                runCatching { gridState.scrollToItem(0) }
+            } else {
+                runCatching { listState.animateScrollToItem(0) }
+                runCatching { gridState.animateScrollToItem(0) }
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -278,7 +292,7 @@ fun HomeScreen(
             )
             IconButton(
                 onClick = { load(selectedTab, forceRefresh = true) },
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     Icons.Default.Refresh,
@@ -319,7 +333,7 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
                     ) {
-                        items(3) { YouTubeVideoSkeletonCard() }
+                        items(3) { YouTubeVideoSkeletonCard(reducedMotion = reducedMotion) }
                     }
                 } else {
                     LazyVerticalGrid(
@@ -329,7 +343,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(skelCols * 2) { YouTubeVideoSkeletonCard() }
+                        items(skelCols * 2) { YouTubeVideoSkeletonCard(reducedMotion = reducedMotion) }
                     }
                 }
             }

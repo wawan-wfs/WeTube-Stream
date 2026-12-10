@@ -77,6 +77,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -483,34 +484,58 @@ fun SettingsScreen(
                             onPatchSettings { put("high_contrast", v) }
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            ToggleSettingRow(tr("mobile.dynamic_color"), dynamicColor) { enabled ->
+                            ToggleSettingRow(
+                                title = tr("mobile.dynamic_color"),
+                                checked = dynamicColor,
+                                subtitle = if (settings.highContrast) tr("theme.high_contrast") else null
+                            ) { enabled ->
                                 onDynamicColorChange(enabled)
                             }
                         }
                     }
                     item {
+                        val accentOverridden = dynamicColor && !settings.highContrast && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                         Column {
                             Text(tr("set.accent"), fontWeight = FontWeight.SemiBold)
+                            if (accentOverridden) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = tr("mobile.dynamic_color"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.alpha(if (accentOverridden) 0.42f else 1f)
+                            ) {
                                 AccentPresets.forEach { (hex, label) ->
                                     val active = settings.accent == hex
                                     Box(
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color((0xFF000000L or hex).toInt()))
-                                            .then(
-                                                if (active) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                                else Modifier
-                                            )
-                                            .semantics {
-                                                contentDescription = "${tr("set.accent")}: $label"
-                                                role = Role.RadioButton
-                                                selected = active
-                                            }
-                                            .clickable { onPatchSettings { put("accent", hex) } }
-                                    )
+                                            .clickable(enabled = !accentOverridden) { onPatchSettings { put("accent", hex) } },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(Color((0xFF000000L or hex).toInt()))
+                                                .then(
+                                                    if (active) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                                                    else Modifier
+                                                )
+                                                .semantics {
+                                                    contentDescription = "${tr("set.accent")}: $label"
+                                                    role = Role.RadioButton
+                                                    selected = active
+                                                }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1166,7 +1191,7 @@ fun SettingsScreen(
                     IconButton(onClick = {
                         if (activePhoneCat != null) selectedPhoneCategory = null else onBack?.invoke()
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("mobile.back"))
                     }
                     Text(
                         text = if (activePhoneCat != null) tr(activePhoneCat.titleKey) else tr("nav.settings"),
@@ -1223,9 +1248,9 @@ fun SettingsScreen(
                     "mobile.jump_ahead" to SettingsCategory.Playback,
                     "mobile.heatmap" to SettingsCategory.Playback,
                     "mobile.show_storyboard" to SettingsCategory.Playback,
-                    "mobile.dearrow_titles" to SettingsCategory.Playback,
-                    "mobile.dearrow_thumbnails" to SettingsCategory.Playback,
-                    "mobile.ryd_toggle" to SettingsCategory.Playback,
+                    "mobile.dearrow_titles" to SettingsCategory.SponsorBlock,
+                    "mobile.dearrow_thumbnails" to SettingsCategory.SponsorBlock,
+                    "mobile.ryd_toggle" to SettingsCategory.SponsorBlock,
                     "player.captions" to SettingsCategory.Captions,
                     "mobile.caption_size" to SettingsCategory.Captions,
                     "mobile.caption_bg_opacity" to SettingsCategory.Captions,

@@ -456,31 +456,31 @@ private fun DownloadRowCard(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             when (item.status) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
-                    IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Pause, contentDescription = tr("mobile.pause"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.PAUSED -> {
-                    IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.PlayArrow, contentDescription = tr("mobile.resume"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-                    IconButton(onClick = onRetry, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = tr("common.retry"), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(20.dp))
                     }
                 }
                 DownloadStatus.COMPLETED -> {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(20.dp))
                     }
                 }

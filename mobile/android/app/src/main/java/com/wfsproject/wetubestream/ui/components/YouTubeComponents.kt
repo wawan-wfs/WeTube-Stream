@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -84,8 +85,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -360,36 +364,32 @@ fun YouTubeCategoryChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val bg = when {
-        selected && isDark -> Color(0xFFF1F1F1)
-        selected && !isDark -> Color(0xFF0F0F0F)
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val fg = when {
-        selected && isDark -> Color(0xFF0F0F0F)
-        selected && !isDark -> Color(0xFFFFFFFF)
-        else -> MaterialTheme.colorScheme.onBackground
-    }
+    val bg = if (selected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceVariant
+    val fg = if (selected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onBackground
     Surface(
         color = bg,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .height(32.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(8.dp))
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+            }
             .clickable(onClick = onClick)
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 12.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             Text(
                 text = label,
                 color = fg,
                 fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -471,13 +471,13 @@ fun YouTubeShortsShelf(
                 modifier = Modifier
                     .size(width = 22.dp, height = 26.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFFFF0033)),
+                    .background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -552,17 +552,25 @@ fun YouTubeShortsShelf(
 }
 
 @Composable
-fun YouTubeVideoSkeletonCard(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.38f,
-        targetValue = 0.78f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeletonAlpha"
-    )
+fun YouTubeVideoSkeletonCard(
+    modifier: Modifier = Modifier,
+    reducedMotion: Boolean = false
+) {
+    val alpha = if (reducedMotion) {
+        0.55f
+    } else {
+        val transition = rememberInfiniteTransition(label = "skeleton")
+        val anim by transition.animateFloat(
+            initialValue = 0.38f,
+            targetValue = 0.78f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeletonAlpha"
+        )
+        anim
+    }
     val shimmerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha)
     Column(
         modifier = modifier
@@ -735,15 +743,26 @@ fun YouTubeVideoCard(
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            ChannelAvatar(
-                name = video.channelName,
-                avatarUrl = video.channelAvatar,
-                size = 38.dp,
-                isLive = video.isLive,
-                modifier = if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
-                    Modifier.clickable(onClick = onChannelClick)
-                } else Modifier
-            )
+            Box(
+                modifier = Modifier
+                    .size(if (onChannelClick != null && !video.channelId.isNullOrBlank()) 44.dp else 38.dp)
+                    .then(
+                        if (onChannelClick != null && !video.channelId.isNullOrBlank()) {
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onChannelClick)
+                        } else Modifier
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                ChannelAvatar(
+                    name = video.channelName,
+                    avatarUrl = video.channelAvatar,
+                    size = 38.dp,
+                    isLive = video.isLive
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

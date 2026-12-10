@@ -299,7 +299,7 @@ fun MusicGalleryScreen(
                 IconButton(onClick = {
                     if (selectedGroup != null) selectedGroup = null else onBack()
                 }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("mobile.back"))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -332,7 +332,7 @@ fun MusicGalleryScreen(
                 }
                 Box {
                     IconButton(onClick = { sortMenuOpen = true }) {
-                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = tr("mobile.sort"))
                     }
                     DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                         listOf(0 to "A - Z", 1 to tr("mobile.sort_newest"), 2 to tr("mobile.artists"), 3 to "Duration").forEach { (idx, lbl) ->
@@ -730,7 +730,7 @@ fun MusicGalleryScreen(
                                         )
                                     }
                                     val isFav = favoriteUris.contains(track.contentUri)
-                                    IconButton(onClick = { toggleFavorite(track.contentUri) }, modifier = Modifier.size(40.dp)) {
+                                    IconButton(onClick = { toggleFavorite(track.contentUri) }, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                             contentDescription = tr("nav.favorites"),
@@ -777,16 +777,16 @@ fun MusicGalleryScreen(
                                 Text(activeTrack.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(activeTrack.artist, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { controller.playLocalMusicPrevious() }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous")
+                            IconButton(onClick = { controller.playLocalMusicPrevious() }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"))
                             }
-                            IconButton(onClick = { controller.togglePlayPause() }, modifier = Modifier.size(40.dp)) {
-                                Icon(if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause")
+                            IconButton(onClick = { controller.togglePlayPause() }, modifier = Modifier.size(48.dp)) {
+                                Icon(if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = tr("mobile.play_pause"))
                             }
-                            IconButton(onClick = { controller.playLocalMusicNext() }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next")
+                            IconButton(onClick = { controller.playLocalMusicNext() }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"))
                             }
-                            IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = tr("mobile.queue"))
                             }
                         }

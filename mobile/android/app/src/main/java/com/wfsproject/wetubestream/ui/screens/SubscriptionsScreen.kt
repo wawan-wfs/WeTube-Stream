@@ -305,7 +305,7 @@ fun SubscriptionsScreen(
                         ) {
                             listOf(
                                 0 to tr("mobile.sort_newest"),
-                                1 to "Oldest",
+                                1 to tr("mobile.sort_oldest"),
                                 2 to tr("mobile.filter_long"),
                                 3 to tr("mobile.filter_short")
                             ).forEach { (m, label) ->

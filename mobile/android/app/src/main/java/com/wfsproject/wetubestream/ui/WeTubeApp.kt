@@ -3,9 +3,11 @@ package com.wfsproject.wetubestream.ui
 import android.view.LayoutInflater
 import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -59,6 +61,8 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -88,6 +92,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +107,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -499,6 +509,15 @@ fun WeTubeApp(
     val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
+    val reduceMotion = runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+    val tabStateHolder = rememberSaveableStateHolder()
+    var homeScrollTopSeq by remember { mutableIntStateOf(0) }
 
     Box(modifier = Modifier.fillMaxSize()) {
     if (watchOpen) {
@@ -646,7 +665,7 @@ fun WeTubeApp(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .height(54.dp)
+                                .heightIn(min = 56.dp)
                                 .padding(start = 12.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -663,13 +682,13 @@ fun WeTubeApp(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .widthIn(max = 520.dp)
-                                            .height(40.dp)
+                                            .heightIn(min = 42.dp)
                                             .clip(RoundedCornerShape(24.dp))
                                             .testTag("top_search_btn")
                                             .clickable { searchOpen = true }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
@@ -702,28 +721,11 @@ fun WeTubeApp(
                                     )
                                 }
                             }
-                            if (activeDownloadCount > 0) {
-                                Box(modifier = Modifier.clickable { navIndex = 3 }.padding(horizontal = 6.dp)) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = CircleShape
-                                    ) {
-                                        Text(
-                                            text = "↓$activeDownloadCount",
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            val topIconMod = if (isTablet) Modifier else Modifier.size(40.dp)
                             IconButton(
                                 onClick = {
                                     if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
                                 },
-                                modifier = topIconMod.testTag("top_cast_btn")
+                                modifier = Modifier.testTag("top_cast_btn")
                             ) {
                                 Icon(
                                     if (remoteController.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
@@ -734,35 +736,33 @@ fun WeTubeApp(
                             if (!isTablet) {
                                 IconButton(
                                     onClick = { searchOpen = true },
-                                    modifier = Modifier.size(40.dp).testTag("top_search_btn")
+                                    modifier = Modifier.testTag("top_search_btn")
                                 ) {
                                     Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                                 }
-                            }
-                            Box {
-                                IconButton(
-                                    onClick = { langMenuOpen = true },
-                                    modifier = topIconMod
-                                ) {
-                                    Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
-                                }
-                                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
-                                    languages.forEach { lang ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(if (lang.code == settings.uiLanguage) "✓ ${lang.name}" else lang.name)
-                                            },
-                                            onClick = {
-                                                langMenuOpen = false
-                                                onSwitchLanguage(lang.code)
-                                            }
-                                        )
+                            } else {
+                                Box {
+                                    IconButton(onClick = { langMenuOpen = true }) {
+                                        Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
+                                    }
+                                    DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                                        languages.forEach { lang ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(if (lang.code == settings.uiLanguage) "✓ ${lang.name}" else lang.name)
+                                                },
+                                                onClick = {
+                                                    langMenuOpen = false
+                                                    onSwitchLanguage(lang.code)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                             IconButton(
                                 onClick = { showAccountQuickSheet = true },
-                                modifier = topIconMod.testTag("top_account_btn")
+                                modifier = Modifier.testTag("top_account_btn")
                             ) {
                                 val acc = authStatus.account
                                 if (authStatus.signedIn && acc != null) {
@@ -777,7 +777,7 @@ fun WeTubeApp(
                             }
                             IconButton(
                                 onClick = { settingsOpen = true },
-                                modifier = topIconMod.testTag("top_settings_btn")
+                                modifier = Modifier.testTag("top_settings_btn")
                             ) {
                                 Icon(Icons.Default.Settings, contentDescription = tr("nav.settings"))
                             }
@@ -796,7 +796,7 @@ fun WeTubeApp(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(58.dp)
+                                .heightIn(min = 60.dp)
                                 .background(MaterialTheme.colorScheme.surface),
                             horizontalArrangement = Arrangement.SpaceAround,
                             verticalAlignment = Alignment.CenterVertically
@@ -806,7 +806,9 @@ fun WeTubeApp(
                                 selectedIcon = Icons.Default.Home,
                                 unselectedIcon = Icons.Outlined.Home,
                                 label = tr("nav.home"),
-                                onClick = { navIndex = 0 },
+                                onClick = {
+                                    if (navIndex == 0) homeScrollTopSeq++ else navIndex = 0
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             if (!settings.hideShorts) {
@@ -832,6 +834,7 @@ fun WeTubeApp(
                                 selectedIcon = Icons.Default.Download,
                                 unselectedIcon = Icons.Outlined.Download,
                                 label = tr("nav.downloads"),
+                                badgeCount = activeDownloadCount,
                                 onClick = { navIndex = 3 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -870,12 +873,29 @@ fun WeTubeApp(
                             val sel = navIndex == idx
                             NavigationRailItem(
                                 selected = sel,
-                                onClick = { navIndex = idx },
+                                onClick = {
+                                    if (idx == 0 && navIndex == 0) homeScrollTopSeq++ else navIndex = idx
+                                },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (sel) icons.first else icons.second,
-                                        contentDescription = lbl
-                                    )
+                                    if (idx == 3 && activeDownloadCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text(if (activeDownloadCount > 99) "99+" else activeDownloadCount.toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (sel) icons.first else icons.second,
+                                                contentDescription = lbl
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (sel) icons.first else icons.second,
+                                            contentDescription = lbl
+                                        )
+                                    }
                                 },
                                 label = {
                                     Text(lbl, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -891,7 +911,13 @@ fun WeTubeApp(
                     VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                when (navIndex) {
+                Crossfade(
+                    targetState = navIndex,
+                    animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160),
+                    label = "mainTabCrossfade"
+                ) { targetIdx ->
+                tabStateHolder.SaveableStateProvider("main_tab_$targetIdx") {
+                when (targetIdx) {
                     0 -> HomeScreen(
                         categories = categories,
                         selectedTab = homeSelectedTab,
@@ -922,7 +948,9 @@ fun WeTubeApp(
                         hideShorts = settings.hideShorts,
                         showContinueWatching = !settings.incognito && settings.showContinueWatching,
                         refreshEpoch = feedEpoch,
-                        progressRevision = playerController.progressRevision
+                        progressRevision = playerController.progressRevision,
+                        scrollToTopSeq = homeScrollTopSeq,
+                        reducedMotion = reduceMotion
                     )
                     1 -> ShortsScreen(
                         controller = playerController,
@@ -1023,6 +1051,8 @@ fun WeTubeApp(
                     )
                 }
                 }
+                }
+                }
             }
         }
     }
@@ -1036,6 +1066,7 @@ fun WeTubeApp(
             remoteController = remoteController,
             isTablet = isTablet,
             inMainTabsShell = inMainTabsShell,
+            reduceMotion = reduceMotion,
             tr = tr,
             onOpenWatch = { onWatchOpenChange(true) },
             onOpenMusicGallery = { musicGalleryOpen = true },
@@ -1046,7 +1077,15 @@ fun WeTubeApp(
     }
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val snackBottom = (if (inMainTabsShell && !isTablet && !imeOpen) 68.dp else 12.dp) + if (miniVisible) 76.dp else 0.dp
+    val baseBarClearance = if (inMainTabsShell && !isTablet && !imeOpen) 68.dp else 12.dp
+    val overlayClearance = when {
+        !miniVisible -> 0.dp
+        activeMini != null -> (if (isTablet) 232.dp else 128.dp) + if (remoteController.isConnected) 56.dp else 0.dp
+        activeMusicMini != null -> 76.dp + if (remoteController.isConnected) 56.dp else 0.dp
+        remoteController.isConnected -> 60.dp
+        else -> 0.dp
+    }
+    val snackBottom = baseBarClearance + overlayClearance
     SnackbarHost(
         hostState = snackbarHostState,
         modifier = Modifier
@@ -1136,7 +1175,11 @@ fun WeTubeApp(
                 triggerSignOutGoogle()
             },
             onConnectWeb = { showWebHistorySheet = true },
-            onDisconnectWeb = triggerDisconnectWeb
+            onDisconnectWeb = triggerDisconnectWeb,
+            languages = languages,
+            currentLang = settings.uiLanguage,
+            onSwitchLanguage = onSwitchLanguage,
+            onOpenSettings = { settingsOpen = true }
         )
     }
 
@@ -1397,6 +1440,30 @@ private fun ReleaseNotesContent(markdown: String) {
     }
 }
 
+@Composable
+private fun MiniPlayerProgressBar(
+    controller: PlayerController,
+    height: Dp,
+    trackColor: Color
+) {
+    val frac = if (controller.durationMs > 0L) {
+        (controller.positionMs.toFloat() / controller.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(trackColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(frac)
+                .height(height)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PersistentMiniPlayerOverlay(
@@ -1404,6 +1471,7 @@ private fun PersistentMiniPlayerOverlay(
     remoteController: RemoteController,
     isTablet: Boolean,
     inMainTabsShell: Boolean,
+    reduceMotion: Boolean,
     tr: (String) -> String,
     onOpenWatch: () -> Unit,
     onOpenMusicGallery: () -> Unit,
@@ -1472,10 +1540,10 @@ private fun PersistentMiniPlayerOverlay(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { remoteController.togglePause() }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { remoteController.togglePause() }, modifier = Modifier.size(48.dp)) {
                         Icon(
                             if (rState?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Remote Play/Pause",
+                            contentDescription = tr("mobile.play_pause"),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1484,9 +1552,6 @@ private fun PersistentMiniPlayerOverlay(
         }
 
         if (active == null && activeMusic != null) {
-            val frac = if (playerController.durationMs > 0L) {
-                (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f
             var dragDx by remember { mutableFloatStateOf(0f) }
             var dragDy by remember { mutableFloatStateOf(0f) }
             Surface(
@@ -1553,31 +1618,30 @@ private fun PersistentMiniPlayerOverlay(
                             Text(activeMusic.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (playerController.musicQueue.size > 1) {
-                            IconButton(onClick = { playerController.playLocalMusicPrevious() }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { playerController.playLocalMusicPrevious() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), modifier = Modifier.size(20.dp))
                             }
                         }
-                        IconButton(onClick = { playerController.togglePlayPause() }, modifier = Modifier.size(38.dp)) {
-                            Icon(if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause")
+                        IconButton(onClick = { playerController.togglePlayPause() }, modifier = Modifier.size(48.dp)) {
+                            Icon(if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = tr("mobile.play_pause"))
                         }
                         if (playerController.musicQueue.size > 1) {
-                            IconButton(onClick = { playerController.playLocalMusicNext() }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { playerController.playLocalMusicNext() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(20.dp))
                             }
                         }
-                        IconButton(onClick = { playerController.stopAndClear() }, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = { playerController.stopAndClear() }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
                         }
                     }
-                    Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))) {
-                        Box(modifier = Modifier.fillMaxWidth(frac).height(2.5.dp).background(MaterialTheme.colorScheme.primary))
-                    }
+                    MiniPlayerProgressBar(
+                        controller = playerController,
+                        height = 2.5.dp,
+                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    )
                 }
             }
         } else if (active != null) {
-            val frac = if (playerController.durationMs > 0L) {
-                (playerController.positionMs.toFloat() / playerController.durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f
             val pipScope = rememberCoroutineScope()
             val pipX = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
             val pipY = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
@@ -1606,20 +1670,35 @@ private fun PersistentMiniPlayerOverlay(
                                         pipY.snapTo(0f)
                                     } else if (pipX.value > pipWidthPx * 0.36f) {
                                         tuckedSide = 1
-                                        launch { pipX.animateTo(tuckRightX, spring(stiffness = Spring.StiffnessMediumLow)) }
                                         val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
-                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        if (reduceMotion) {
+                                            launch { pipX.snapTo(tuckRightX) }
+                                            launch { pipY.snapTo(snapY) }
+                                        } else {
+                                            launch { pipX.animateTo(tuckRightX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        }
                                     } else if (pipX.value < -maxLeftDragPx - pipWidthPx * 0.36f) {
                                         tuckedSide = -1
-                                        launch { pipX.animateTo(tuckLeftX, spring(stiffness = Spring.StiffnessMediumLow)) }
                                         val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
-                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        if (reduceMotion) {
+                                            launch { pipX.snapTo(tuckLeftX) }
+                                            launch { pipY.snapTo(snapY) }
+                                        } else {
+                                            launch { pipX.animateTo(tuckLeftX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        }
                                     } else {
                                         tuckedSide = 0
                                         val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
                                         val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
-                                        launch { pipX.animateTo(snapX, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        if (reduceMotion) {
+                                            launch { pipX.snapTo(snapX) }
+                                            launch { pipY.snapTo(snapY) }
+                                        } else {
+                                            launch { pipX.animateTo(snapX, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                        }
                                     }
                                 }
                             },
@@ -1631,8 +1710,13 @@ private fun PersistentMiniPlayerOverlay(
                                         else -> if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
                                     }
                                     val targetY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
-                                    launch { pipX.animateTo(targetX) }
-                                    launch { pipY.animateTo(targetY) }
+                                    if (reduceMotion) {
+                                        launch { pipX.snapTo(targetX) }
+                                        launch { pipY.snapTo(targetY) }
+                                    } else {
+                                        launch { pipX.animateTo(targetX) }
+                                        launch { pipY.animateTo(targetY) }
+                                    }
                                 }
                             }
                         )
@@ -1644,7 +1728,11 @@ private fun PersistentMiniPlayerOverlay(
                             val returnX = if (tuckedSide < 0) -maxLeftDragPx else 0f
                             tuckedSide = 0
                             pipScope.launch {
-                                pipX.animateTo(returnX, spring(stiffness = Spring.StiffnessMediumLow))
+                                if (reduceMotion) {
+                                    pipX.snapTo(returnX)
+                                } else {
+                                    pipX.animateTo(returnX, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
                             }
                         } else {
                             onOpenWatch()
@@ -1690,7 +1778,7 @@ private fun PersistentMiniPlayerOverlay(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .size(if (isTablet) 44.dp else 40.dp)
+                                .size(48.dp)
                                 .clickable { playerController.togglePlayPause() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1702,7 +1790,7 @@ private fun PersistentMiniPlayerOverlay(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
+                                        contentDescription = tr("mobile.play_pause"),
                                         tint = Color.White,
                                         modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
                                     )
@@ -1712,7 +1800,7 @@ private fun PersistentMiniPlayerOverlay(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(if (isTablet) 44.dp else 40.dp)
+                                .size(48.dp)
                                 .clickable { playerController.stopAndClear() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1745,14 +1833,11 @@ private fun PersistentMiniPlayerOverlay(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .fillMaxWidth()
-                                .height(3.dp)
-                                .background(Color(0x55FFFFFF))
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(frac)
-                                    .height(3.dp)
-                                    .background(MaterialTheme.colorScheme.primary)
+                            MiniPlayerProgressBar(
+                                controller = playerController,
+                                height = 3.dp,
+                                trackColor = Color(0x55FFFFFF)
                             )
                         }
                     }
@@ -1766,12 +1851,12 @@ private fun PersistentMiniPlayerOverlay(
                                 Text(active.channelName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (playerController.queueIndex > 0) {
-                                IconButton(onClick = { playerController.playPrevious() }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { playerController.playPrevious() }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), modifier = Modifier.size(18.dp))
                                 }
                             }
                             if (playerController.queue.size > 1 || active.related.isNotEmpty()) {
-                                IconButton(onClick = { playerController.playNext() }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { playerController.playNext() }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -1790,11 +1875,16 @@ private fun YouTubeNavItem(
     unselectedIcon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0
 ) {
     Column(
         modifier = modifier
-            .height(58.dp)
+            .heightIn(min = 60.dp)
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1807,12 +1897,27 @@ private fun YouTubeNavItem(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = if (selected) selectedIcon else unselectedIcon,
-                contentDescription = label,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
+            val iconContent: @Composable () -> Unit = {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = label,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            if (badgeCount > 0) {
+                BadgedBox(
+                    badge = {
+                        Badge {
+                            Text(if (badgeCount > 99) "99+" else badgeCount.toString())
+                        }
+                    }
+                ) {
+                    iconContent()
+                }
+            } else {
+                iconContent()
+            }
         }
         Spacer(Modifier.height(2.dp))
         Text(

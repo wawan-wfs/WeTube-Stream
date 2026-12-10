@@ -524,7 +524,7 @@ fun DesktopRemoteControlSheet(
                         Icon(Icons.Default.Replay10, contentDescription = "-10s")
                     }
                     IconButton(onClick = { remoteController.prev() }) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(28.dp))
+                        Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"), modifier = Modifier.size(28.dp))
                     }
                     Surface(
                         color = accent,
@@ -534,14 +534,14 @@ fun DesktopRemoteControlSheet(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 if (state?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pause",
+                                contentDescription = tr("mobile.play_pause"),
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(32.dp)
                             )
                         }
                     }
                     IconButton(onClick = { remoteController.next() }) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(28.dp))
+                        Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"), modifier = Modifier.size(28.dp))
                     }
                     IconButton(onClick = { remoteController.seekBy(10.0) }) {
                         Icon(Icons.Default.Forward10, contentDescription = "+10s")
@@ -692,8 +692,8 @@ fun DesktopRemoteControlSheet(
                             )
                             Text(q.channelName, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
-                        IconButton(onClick = { remoteController.removeQueueIndex(idx) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { remoteController.removeQueueIndex(idx) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
                         }
                     }
                 }
