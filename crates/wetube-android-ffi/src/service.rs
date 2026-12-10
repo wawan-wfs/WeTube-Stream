@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use wetube_core::api::{innertube, services, streams, transcript, types::*};
+use wetube_core::api::{auth, innertube, services, streams, transcript, types::*, web};
 use wetube_core::{feed, i18n, import, locale, proxy, recommend, store};
 
 pub fn ok_json<T: Serialize>(data: T) -> String {
@@ -269,6 +269,25 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.lyrics",
     "mobile.no_lyrics",
     "mobile.tabletop_mode",
+    "home.recent",
+    "topbar.sign_in",
+    "mobile.account",
+    "mobile.sign_out",
+    "mobile.sync_now",
+    "mobile.account_desc",
+    "mobile.web_history",
+    "mobile.web_history_desc",
+    "mobile.connect",
+    "mobile.disconnect",
+    "mobile.connected_as",
+    "mobile.enter_code_at",
+    "mobile.open_browser",
+    "mobile.import_cookies",
+    "mobile.account_playlists",
+    "mobile.resumed_at",
+    "mobile.start_over",
+    "mobile.send_chat_placeholder",
+    "mobile.export_notes",
 ];
 
 #[derive(Serialize)]
@@ -279,7 +298,7 @@ pub struct LanguageOption {
 
 #[derive(Serialize)]
 pub struct CategoryDto {
-    pub index: usize,
+    pub index: i32,
     pub title: String,
 }
 
@@ -436,16 +455,23 @@ pub fn init_core(data_dir: &str) -> String {
     store::init();
     let settings = current_settings_dto();
     let i18n_bundle = translations_payload(&settings.ui_language);
-    let categories: Vec<CategoryDto> = std::iter::once(CategoryDto {
-        index: 0,
-        title: i18n::t_for(&settings.ui_language, "home.all").to_string(),
-    })
+    let categories: Vec<CategoryDto> = [
+        CategoryDto {
+            index: 0,
+            title: i18n::t_for(&settings.ui_language, "home.all").to_string(),
+        },
+        CategoryDto {
+            index: -1,
+            title: i18n::t_for(&settings.ui_language, "home.recent").to_string(),
+        },
+    ]
+    .into_iter()
     .chain(
         innertube::EXPLORE
             .iter()
             .enumerate()
             .map(|(i, (name, _))| CategoryDto {
-                index: i + 1,
+                index: (i + 1) as i32,
                 title: (*name).to_string(),
             }),
     )
@@ -522,9 +548,179 @@ fn split_items(
     (videos, channels, playlists)
 }
 
+fn explore_continue(idx: usize, inner_tok: &str, s: &store::Settings) -> String {
+    if !inner_tok.trim().is_empty()
+        && let Ok(p) = innertube::browse_continue(inner_tok)
+    {
+        let (videos, channels, playlists) = split_items(p.items, s);
+        let next = if let Some(c) = p.continuation {
+            Some(format!("exp:{idx}:{c}"))
+        } else if idx + 1 < innertube::EXPLORE.len() {
+            Some(format!("exp:{}:", idx + 1))
+        } else {
+            None
+        };
+        if !videos.is_empty() || !channels.is_empty() || !playlists.is_empty() {
+            return ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: next,
+            });
+        }
+    }
+
+    for cur in idx..innertube::EXPLORE.len() {
+        let Some((_, chan_id)) = innertube::EXPLORE.get(cur) else {
+            break;
+        };
+        if let Ok(p) = innertube::explore(chan_id) {
+            let (videos, channels, playlists) = split_items(p.items, s);
+            let next = if let Some(c) = p.continuation {
+                Some(format!("exp:{cur}:{c}"))
+            } else if cur + 1 < innertube::EXPLORE.len() {
+                Some(format!("exp:{}:", cur + 1))
+            } else {
+                None
+            };
+            if !videos.is_empty() || !channels.is_empty() || !playlists.is_empty() {
+                return ok_json(FeedPayload {
+                    videos,
+                    channels,
+                    playlists,
+                    continuation: next,
+                });
+            }
+        }
+    }
+
+    ok_json(FeedPayload {
+        videos: Vec::new(),
+        channels: Vec::new(),
+        playlists: Vec::new(),
+        continuation: None,
+    })
+}
+
+fn home_recently_uploaded(s: &store::Settings) -> String {
+    let mut videos: Vec<VideoItem> = Vec::new();
+    let mut add = |res: anyhow::Result<Page>| {
+        if let Ok(p) = res {
+            videos.extend(p.items.into_iter().filter_map(|i| match i {
+                Item::Video(v) => Some(v),
+                _ => None,
+            }));
+        }
+    };
+
+    if web::connected() {
+        let first = web::home();
+        let next = first.as_ref().ok().and_then(|p| p.continuation.clone());
+        add(first);
+        if let Some(tok) = next {
+            add(web::browse_continue(&tok));
+        }
+    } else if auth::signed_in() {
+        let first = auth::home();
+        let next = first.as_ref().ok().and_then(|p| p.continuation.clone());
+        add(first);
+        if let Some(tok) = next {
+            add(auth::browse_continue(&tok));
+        }
+    } else if recommend::available() {
+        add(Ok(Page {
+            items: recommend::for_you(),
+            continuation: None,
+        }));
+    }
+
+    if auth::signed_in() {
+        add(auth::subscriptions_feed());
+    }
+    if !store::subscriptions().is_empty() {
+        let (feed, _) = feed::cached_feed(None);
+        videos.extend(feed.into_iter().take(150));
+    }
+
+    let now = wetube_core::api::json::now();
+    let since = now - 14 * 86400;
+    let mut seen = std::collections::HashSet::new();
+    let mut recent: Vec<(i64, VideoItem)> = videos
+        .into_iter()
+        .filter(|v| !v.is_short && !v.is_upcoming && !v.is_live && !store::is_filtered(v, s))
+        .filter_map(|v| {
+            let ts = v.published_ts.or_else(|| {
+                v.published_text
+                    .as_deref()
+                    .and_then(wetube_core::api::json::parse_relative_time)
+            })?;
+            (ts >= since && seen.insert(v.id.clone())).then_some((ts, v))
+        })
+        .collect();
+    recent.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let out: Vec<VideoItem> = filter_feed_videos(
+        recent
+            .into_iter()
+            .take(100)
+            .map(|(ts, mut v)| {
+                v.published_text = Some(wetube_core::api::json::relative_from_ts(ts));
+                v
+            })
+            .collect(),
+        s,
+    );
+    ok_json(FeedPayload {
+        videos: out,
+        channels: Vec::new(),
+        playlists: Vec::new(),
+        continuation: None,
+    })
+}
+
 pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
     let s = store::settings_snapshot();
     if let Some(tok) = continuation.filter(|t| !t.trim().is_empty()) {
+        if let Some(rest) = tok.strip_prefix("web:") {
+            return match web::browse_continue(rest) {
+                Ok(p) => {
+                    let (videos, channels, playlists) = split_items(p.items, &s);
+                    let next = p
+                        .continuation
+                        .map(|c| format!("web:{c}"))
+                        .or_else(|| Some("exp:0:".to_string()));
+                    ok_json(FeedPayload {
+                        videos,
+                        channels,
+                        playlists,
+                        continuation: next,
+                    })
+                }
+                Err(_) => explore_continue(0, "", &s),
+            };
+        }
+        if let Some(rest) = tok.strip_prefix("acct:") {
+            return match auth::browse_continue(rest) {
+                Ok(p) => {
+                    let (videos, channels, playlists) = split_items(p.items, &s);
+                    let next = p
+                        .continuation
+                        .map(|c| format!("acct:{c}"))
+                        .or_else(|| Some("exp:0:".to_string()));
+                    ok_json(FeedPayload {
+                        videos,
+                        channels,
+                        playlists,
+                        continuation: next,
+                    })
+                }
+                Err(_) => explore_continue(0, "", &s),
+            };
+        }
+        if let Some(rest) = tok.strip_prefix("exp:") {
+            let (idx_s, inner) = rest.split_once(':').unwrap_or((rest, ""));
+            let idx = idx_s.parse::<usize>().unwrap_or(0);
+            return explore_continue(idx, inner, &s);
+        }
         return match innertube::browse_continue(tok) {
             Ok(p) => {
                 let (videos, channels, playlists) = split_items(p.items, &s);
@@ -537,6 +733,10 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
             }
             Err(e) => err_json(e.to_string()),
         };
+    }
+
+    if tab_idx == -1 {
+        return home_recently_uploaded(&s);
     }
 
     if tab_idx > 0 {
@@ -558,15 +758,79 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
         };
     }
 
+    if web::connected() {
+        for _ in 0..2 {
+            if let Ok(p) = web::home()
+                && !p.items.is_empty()
+            {
+                let (videos, channels, playlists) = split_items(p.items, &s);
+                if !videos.is_empty() {
+                    let next = p
+                        .continuation
+                        .map(|c| format!("web:{c}"))
+                        .or_else(|| Some("exp:0:".to_string()));
+                    return ok_json(FeedPayload {
+                        videos,
+                        channels,
+                        playlists,
+                        continuation: next,
+                    });
+                }
+            }
+        }
+    }
+
+    if auth::signed_in() {
+        for _ in 0..2 {
+            if let Ok(p) = auth::home()
+                && !p.items.is_empty()
+            {
+                let (videos, channels, playlists) = split_items(p.items, &s);
+                if !videos.is_empty() {
+                    let next = p
+                        .continuation
+                        .map(|c| format!("acct:{c}"))
+                        .or_else(|| Some("exp:0:".to_string()));
+                    return ok_json(FeedPayload {
+                        videos,
+                        channels,
+                        playlists,
+                        continuation: next,
+                    });
+                }
+            }
+        }
+    }
+
     if recommend::available() {
         let recs = recommend::for_you();
         if !recs.is_empty() {
-            let (videos, channels, playlists) = split_items(recs, &s);
+            let (mut videos, channels, playlists) = split_items(recs, &s);
+            if !store::subscriptions().is_empty() {
+                let (sub_feed, _) = feed::cached_feed(None);
+                let mut subs = sub_feed
+                    .into_iter()
+                    .filter(|v| !store::is_filtered(v, &s))
+                    .take(30);
+                let mut mixed = Vec::new();
+                let mut seen: std::collections::HashSet<String> =
+                    videos.iter().map(|v| v.id.clone()).collect();
+                for (i, v) in videos.drain(..).enumerate() {
+                    mixed.push(v);
+                    if i % 3 == 2
+                        && let Some(sv) = subs.next()
+                        && seen.insert(sv.id.clone())
+                    {
+                        mixed.push(sv);
+                    }
+                }
+                videos = mixed;
+            }
             return ok_json(FeedPayload {
                 videos,
                 channels,
                 playlists,
-                continuation: None,
+                continuation: Some("exp:0:".to_string()),
             });
         }
     }
@@ -592,7 +856,7 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
                 videos,
                 channels: Vec::new(),
                 playlists: Vec::new(),
-                continuation: None,
+                continuation: Some("exp:0:".to_string()),
             });
         }
     }
@@ -638,11 +902,16 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
     if videos.is_empty() {
         return err_json("Could not load home feed");
     }
+    let next_exp = if innertube::EXPLORE.len() > 4 {
+        Some("exp:4:".to_string())
+    } else {
+        None
+    };
     ok_json(FeedPayload {
         videos,
         channels: Vec::new(),
         playlists: Vec::new(),
-        continuation: None,
+        continuation: next_exp,
     })
 }
 
@@ -1208,7 +1477,7 @@ pub fn get_subscriptions() -> String {
 
 pub fn get_subscriptions_feed(refresh: bool) -> String {
     let s = store::settings_snapshot();
-    let videos: Vec<VideoItem> = if refresh {
+    let mut videos: Vec<VideoItem> = if refresh {
         feed::refresh(None, |_, _| {}).0
     } else {
         let (cached, _) = feed::cached_feed(None);
@@ -1218,6 +1487,18 @@ pub fn get_subscriptions_feed(refresh: bool) -> String {
             cached
         }
     };
+    if auth::signed_in()
+        && (refresh || videos.is_empty())
+        && let Ok(acct_vids) = auth::subscriptions_videos(2)
+    {
+        let mut seen: std::collections::HashSet<String> =
+            videos.iter().map(|v| v.id.clone()).collect();
+        for v in acct_vids {
+            if seen.insert(v.id.clone()) {
+                videos.push(v);
+            }
+        }
+    }
     let filtered_raw: Vec<VideoItem> = videos
         .into_iter()
         .filter(|v| !store::is_filtered(v, &s))
@@ -1241,6 +1522,12 @@ pub fn toggle_subscribe(channel_id: &str, name: &str, avatar: Option<&str>) -> S
         store::subscribe(cid, name, avatar);
         true
     };
+    if auth::signed_in() {
+        let cid_owned = cid.to_string();
+        std::thread::spawn(move || {
+            let _ = auth::subscribe(&cid_owned, now_sub);
+        });
+    }
     ok_json(json!({ "subscribed": now_sub }))
 }
 
@@ -1265,6 +1552,9 @@ pub fn record_progress(video_json: &str, progress: f64, duration: f64) -> String
     };
     store::history_add(&v);
     store::history_progress(&v.id, progress, duration);
+    if web::connected() {
+        web::report_progress(&v.id, progress, true);
+    }
     ok_json(true)
 }
 
@@ -1714,7 +2004,19 @@ pub fn get_online_playlist(playlist_id: &str) -> String {
         return err_json("Empty playlist ID");
     }
     let s = store::settings_snapshot();
-    match innertube::playlist(pid) {
+    let prefer_auth = auth::signed_in() && (pid == "WL" || pid == "LL");
+    let res = if prefer_auth {
+        auth::playlist(pid).or_else(|_| innertube::playlist(pid))
+    } else {
+        innertube::playlist(pid).or_else(|e| {
+            if auth::signed_in() {
+                auth::playlist(pid)
+            } else {
+                Err(e)
+            }
+        })
+    };
+    match res {
         Ok(pl) => {
             let videos: Vec<VideoItem> = pl
                 .videos
@@ -1795,7 +2097,192 @@ pub fn set_video_rating(video_id: &str, rating: i32) -> String {
     }
     let clamped = rating.clamp(-1, 1) as i8;
     store::set_rating(vid, clamped);
+    if auth::signed_in() {
+        let vid_owned = vid.to_string();
+        let kind = match clamped {
+            1 => "like",
+            -1 => "dislike",
+            _ => "removelike",
+        };
+        std::thread::spawn(move || {
+            let _ = auth::like(&vid_owned, kind);
+        });
+    }
     ok_json(json!({ "rating": clamped }))
+}
+
+pub fn get_continue_watching(limit: usize) -> String {
+    let hist = store::history_list("", 200);
+    let picks = store::continue_watching_candidates(&hist, limit.clamp(1, 24));
+    let mut progress_by_id: std::collections::HashMap<String, (f64, f64)> =
+        std::collections::HashMap::new();
+    for h in &hist {
+        progress_by_id.insert(h.video.id.clone(), (h.progress, h.duration));
+    }
+    let rows: Vec<Value> = picks
+        .into_iter()
+        .map(|v| {
+            let (progress, duration) = progress_by_id.get(&v.id).copied().unwrap_or((0.0, 0.0));
+            json!({
+                "video": v,
+                "progress": progress,
+                "duration": duration,
+            })
+        })
+        .collect();
+    ok_json(rows)
+}
+
+pub fn dismiss_continue_watching(video_id: &str) -> String {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return err_json("Empty video ID");
+    }
+    store::history_clear_progress(vid);
+    ok_json(true)
+}
+
+pub fn get_auth_status() -> String {
+    let signed_in = auth::signed_in();
+    let acc = auth::account().filter(|_| signed_in);
+    let web_connected = web::connected();
+    let web_account_name = web::account_name().filter(|_| web_connected);
+    ok_json(json!({
+        "signed_in": signed_in,
+        "account": acc,
+        "web_connected": web_connected,
+        "web_account_name": web_account_name,
+    }))
+}
+
+pub fn auth_start_login() -> String {
+    match auth::start_login() {
+        Ok(dc) => ok_json(json!({
+            "device_code": dc.device_code,
+            "user_code": dc.user_code,
+            "verification_url": dc.verification_url,
+            "interval": dc.interval,
+            "expires_in": dc.expires_in,
+        })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn auth_poll_login(
+    device_code: &str,
+    user_code: &str,
+    verification_url: &str,
+    interval: u64,
+    expires_in: u64,
+) -> String {
+    let dc = auth::DeviceCode {
+        device_code: device_code.to_string(),
+        user_code: user_code.to_string(),
+        verification_url: verification_url.to_string(),
+        interval,
+        expires_in,
+    };
+    match auth::poll_login(&dc) {
+        Ok(auth::PollResult::Pending) => ok_json(json!({ "status": "pending" })),
+        Ok(auth::PollResult::SlowDown) => ok_json(json!({ "status": "slow_down" })),
+        Ok(auth::PollResult::Done(acc)) => ok_json(json!({
+            "status": "done",
+            "account": acc,
+        })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn auth_sign_out() -> String {
+    auth::sign_out();
+    ok_json(true)
+}
+
+pub fn auth_sync_now() -> String {
+    if !auth::signed_in() {
+        return err_json("Not signed in");
+    }
+    let subs_added = auth::sync_subscriptions().unwrap_or(0);
+    let (history_added, searches_added) = if store::settings_snapshot().history_enabled {
+        let s = auth::sync_search_history().unwrap_or(0);
+        let h = auth::sync_history(3).unwrap_or(0);
+        (h, s)
+    } else {
+        (0, 0)
+    };
+    ok_json(json!({
+        "subs_added": subs_added,
+        "history_added": history_added,
+        "searches_added": searches_added,
+    }))
+}
+
+pub fn auth_my_playlists() -> String {
+    if !auth::signed_in() {
+        return ok_json(Vec::<PlaylistItem>::new());
+    }
+    match auth::my_playlists() {
+        Ok(list) => ok_json(list),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn auth_send_live_chat(channel_id: &str, video_id: &str, message: &str) -> String {
+    let cid = channel_id.trim();
+    let vid = video_id.trim();
+    let msg = message.trim();
+    if cid.is_empty() || vid.is_empty() {
+        return err_json("Missing channel or video ID");
+    }
+    if msg.is_empty() {
+        return err_json("Message cannot be empty");
+    }
+    if !auth::signed_in() {
+        return err_json("Not signed in");
+    }
+    match auth::send_live_chat(cid, vid, msg) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn web_connect_cookies(cookie_header: &str) -> String {
+    match web::connect_cookie_header(cookie_header) {
+        Ok(name) => ok_json(json!({ "account_name": name })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn web_import_cookies_txt(text: &str) -> String {
+    match web::import_cookies_text(text) {
+        Ok(name) => ok_json(json!({ "account_name": name })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn web_disconnect() -> String {
+    web::disconnect();
+    ok_json(true)
+}
+
+pub fn web_report_watch(
+    event: &str,
+    video_id: &str,
+    position_secs: f64,
+    duration_secs: f64,
+    playing: bool,
+) -> String {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return ok_json(false);
+    }
+    match event {
+        "start" => web::report_start(vid, duration_secs.max(0.0)),
+        "progress" => web::report_progress(vid, position_secs.max(0.0), playing),
+        "stop" => web::report_stop(vid, position_secs.max(0.0)),
+        _ => {}
+    }
+    ok_json(true)
 }
 
 pub fn get_transcript(caption_url: &str) -> String {
@@ -2264,5 +2751,16 @@ mod tests {
                 .iter()
                 .any(|p| p["protected"].is_boolean())
         );
+
+        let st: Value = serde_json::from_str(&get_auth_status()).unwrap();
+        assert_eq!(st["ok"], true);
+        assert!(st["data"]["signed_in"].is_boolean());
+        assert!(st["data"]["web_connected"].is_boolean());
+
+        let cw: Value = serde_json::from_str(&get_continue_watching(8)).unwrap();
+        assert_eq!(cw["ok"], true);
+        assert!(cw["data"].is_array());
+        let bad_web: Value = serde_json::from_str(&web_connect_cookies("PREF=tz=UTC")).unwrap();
+        assert_eq!(bad_web["ok"], false);
     }
 }

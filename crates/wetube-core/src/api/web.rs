@@ -451,6 +451,11 @@ pub fn browser_sign_in(cancel: Arc<AtomicBool>) -> Result<String> {
 /// browser extensions) and connects with its youtube.com cookies.
 pub fn import_cookies_txt(path: &std::path::Path) -> Result<String> {
     let text = std::fs::read_to_string(path)?;
+    import_cookies_text(&text)
+}
+
+/// Parses Netscape cookies.txt text directly and connects with youtube.com cookies.
+pub fn import_cookies_text(text: &str) -> Result<String> {
     let mut cookies = BTreeMap::new();
     for line in text.lines() {
         let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
@@ -470,6 +475,30 @@ pub fn import_cookies_txt(path: &std::path::Path) -> Result<String> {
         return Err(anyhow!("No youtube.com cookies in that file."));
     }
     connect(cookies)
+}
+
+/// Connects using a raw `Cookie` header string (e.g. from Android WebView CookieManager).
+pub fn connect_cookie_header(cookie_header: &str) -> Result<String> {
+    let cookies = parse_cookie_header(cookie_header);
+    if cookies.is_empty() {
+        return Err(anyhow!("No cookies found."));
+    }
+    connect(cookies)
+}
+
+fn parse_cookie_header(header: &str) -> BTreeMap<String, String> {
+    let mut cookies = BTreeMap::new();
+    for pair in header.split(';') {
+        let Some((k, v)) = pair.trim().split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if !key.is_empty() && !val.is_empty() {
+            cookies.insert(key.to_string(), val.to_string());
+        }
+    }
+    cookies
 }
 
 // ───────────── reporting what is watched ─────────────
@@ -798,5 +827,23 @@ mod host_tests {
             "https://www.youtube.com@evil.example/api"
         ));
         assert!(!is_youtube_https("https://evilyoutube.com/api"));
+    }
+
+    #[test]
+    fn cookie_parsers_validate_header_and_netscape_inputs() {
+        let parsed = super::parse_cookie_header("SAPISID=abc=123; SID=xyz; empty=; invalid");
+        assert_eq!(parsed.get("SAPISID").map(String::as_str), Some("abc=123"));
+        assert_eq!(parsed.get("SID").map(String::as_str), Some("xyz"));
+        assert!(!parsed.contains_key("empty"));
+
+        let err_hdr = super::connect_cookie_header("PREF=tz=UTC; VISITOR_INFO1_LIVE=foo")
+            .unwrap_err()
+            .to_string();
+        assert!(err_hdr.contains("signed-in YouTube session"));
+
+        let err_txt = super::import_cookies_text(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\ttz=UTC\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err_txt.contains("signed-in YouTube session"));
     }
 }

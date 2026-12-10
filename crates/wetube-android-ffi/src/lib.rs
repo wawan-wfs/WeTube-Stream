@@ -789,3 +789,166 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnl
         Err(e) => service::err_json(e),
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getContinueWatching(
+    mut env: JNIEnv,
+    _cls: JClass,
+    limit: jint,
+) -> jstring {
+    guarded(&mut env, |_| {
+        service::get_continue_watching(limit.max(1) as usize)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dismissContinueWatching(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::dismiss_continue_watching(&vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getAuthStatus(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_auth_status())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authStartLogin(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::auth_start_login())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authPollLogin(
+    mut env: JNIEnv,
+    _cls: JClass,
+    device_code: JString,
+    user_code: JString,
+    verification_url: JString,
+    interval: jlong,
+    expires_in: jlong,
+) -> jstring {
+    guarded(&mut env, |env| {
+        match (
+            get_str(env, device_code),
+            get_str(env, user_code),
+            get_str(env, verification_url),
+        ) {
+            (Ok(dc), Ok(uc), Ok(url)) => service::auth_poll_login(
+                &dc,
+                &uc,
+                &url,
+                interval.max(1) as u64,
+                expires_in.max(1) as u64,
+            ),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSignOut(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::auth_sign_out())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSyncNow(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::auth_sync_now())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authMyPlaylists(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::auth_my_playlists())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSendLiveChat(
+    mut env: JNIEnv,
+    _cls: JClass,
+    channel_id: JString,
+    video_id: JString,
+    message: JString,
+) -> jstring {
+    guarded(&mut env, |env| {
+        match (
+            get_str(env, channel_id),
+            get_str(env, video_id),
+            get_str(env, message),
+        ) {
+            (Ok(cid), Ok(vid), Ok(msg)) => service::auth_send_live_chat(&cid, &vid, &msg),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webConnectCookies(
+    mut env: JNIEnv,
+    _cls: JClass,
+    cookie_header: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, cookie_header) {
+        Ok(hdr) => service::web_connect_cookies(&hdr),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webImportCookiesTxt(
+    mut env: JNIEnv,
+    _cls: JClass,
+    text: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, text) {
+        Ok(txt) => service::web_import_cookies_txt(&txt),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webDisconnect(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::web_disconnect())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webReportWatch(
+    mut env: JNIEnv,
+    _cls: JClass,
+    event: JString,
+    video_id: JString,
+    position_secs: jdouble,
+    duration_secs: jdouble,
+    playing: jboolean,
+) -> jstring {
+    guarded(&mut env, |env| {
+        match (get_str(env, event), get_str(env, video_id)) {
+            (Ok(ev), Ok(vid)) => {
+                service::web_report_watch(&ev, &vid, position_secs, duration_secs, playing != 0)
+            }
+            (Err(e), _) | (_, Err(e)) => service::err_json(e),
+        }
+    })
+}
