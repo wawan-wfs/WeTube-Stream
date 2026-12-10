@@ -73,6 +73,9 @@ fun DownloadsScreen(
     downloadManager: DownloadManager,
     tr: (String) -> String,
     onPlayOffline: (DownloadItem) -> Unit,
+    onPlayOfflineQueue: (items: List<DownloadItem>, startIndex: Int, shuffle: Boolean) -> Unit = { items, i, _ ->
+        items.getOrNull(i)?.let(onPlayOffline)
+    },
     onOpenMusicGallery: () -> Unit = {}
 ) {
     var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Video, 2=Audio
@@ -85,6 +88,9 @@ fun DownloadsScreen(
             2 -> allItems.filter { it.audioOnly }
             else -> allItems
         }
+    }
+    val completedFiltered = remember(filtered) {
+        filtered.filter { it.status == DownloadStatus.COMPLETED }
     }
     val completedCount = allItems.count { it.status == DownloadStatus.COMPLETED }
     val totalBytes = downloadManager.totalStorageBytes()
@@ -116,6 +122,15 @@ fun DownloadsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (completedFiltered.isNotEmpty()) {
+                    Button(
+                        onClick = { onPlayOfflineQueue(completedFiltered, 0, false) }
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("mobile.play_all_offline"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -214,10 +229,14 @@ fun DownloadsScreen(
             }
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val useTwoCols = maxWidth >= 840.dp
-                if (useTwoCols) {
+                val cols = when {
+                    maxWidth >= 1200.dp -> 3
+                    maxWidth >= 840.dp -> 2
+                    else -> 1
+                }
+                if (cols > 1) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(cols),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp, start = 12.dp, end = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),

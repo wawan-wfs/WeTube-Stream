@@ -100,7 +100,9 @@ fun HomeScreen(
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     hideViewCounts: Boolean = false,
     hideShorts: Boolean = false,
-    showContinueWatching: Boolean = true
+    showContinueWatching: Boolean = true,
+    refreshEpoch: Int = 0,
+    progressRevision: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -111,66 +113,110 @@ fun HomeScreen(
     var loading by remember(selectedTab) { mutableStateOf(videos.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var loadGen by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var continueWatching by remember { mutableStateOf<List<ContinueWatchingItemDto>>(emptyList()) }
+    var progressByVideo by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var lastScrolledTab by remember { mutableIntStateOf(selectedTab) }
 
     val latestContinuation by rememberUpdatedState(continuation)
     val latestLoadingMore by rememberUpdatedState(loadingMore)
+    val latestLoadMoreError by rememberUpdatedState(loadMoreError)
     val latestVideos by rememberUpdatedState(videos)
 
     fun refreshContinueWatching() {
-        if (!showContinueWatching) {
-            continueWatching = emptyList()
-            return
-        }
         scope.launch {
-            WeTubeRepository.getContinueWatching(8).onSuccess { continueWatching = it }
+            val progMap = HashMap<String, Float>()
+            if (showContinueWatching) {
+                WeTubeRepository.getContinueWatching(8).onSuccess { cwList ->
+                    continueWatching = cwList
+                    cwList.forEach { e ->
+                        if (e.duration > 0.0 && e.progress > 0.0) {
+                            progMap[e.video.id] = (e.progress / e.duration).toFloat().coerceIn(0.03f, 1f)
+                        }
+                    }
+                }
+            } else {
+                continueWatching = emptyList()
+            }
+            WeTubeRepository.getHistory("", 80).onSuccess { hist ->
+                hist.forEach { h ->
+                    if (h.duration > 0.0 && h.progress > 0.0) {
+                        progMap.putIfAbsent(h.video.id, (h.progress / h.duration).toFloat().coerceIn(0.03f, 1f))
+                    }
+                }
+            }
+            progressByVideo = progMap
         }
     }
 
     fun load(tab: Int, forceRefresh: Boolean) {
         if (forceRefresh && refreshing) return
+        val gen = ++loadGen
+        loadMoreError = null
         scope.launch {
             try {
                 if (forceRefresh) refreshing = true else if (cachedVideosByTab[tab].isNullOrEmpty()) loading = true
                 error = null
                 WeTubeRepository.getHomeFeed(tab).fold(
                     onSuccess = {
-                        onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
+                        if (gen == loadGen) {
+                            onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
+                        }
                     },
                     onFailure = {
-                        error = it.message ?: "Failed to load"
+                        if (gen == loadGen) {
+                            error = it.message ?: "Failed to load"
+                        }
                     }
                 )
                 if (tab == 0) refreshContinueWatching()
             } finally {
-                loading = false
-                refreshing = false
+                if (gen == loadGen) {
+                    loading = false
+                    refreshing = false
+                }
             }
         }
     }
 
-    fun loadMore() {
+    fun loadMore(manualRetry: Boolean = false) {
         val tok = latestContinuation ?: return
         if (latestLoadingMore) return
+        if (!manualRetry && latestLoadMoreError != null) return
         val reqTab = selectedTab
+        val gen = loadGen
+        loadMoreError = null
         scope.launch {
             loadingMore = true
             try {
-                WeTubeRepository.getHomeFeed(reqTab, tok).onSuccess { next ->
-                    if (reqTab == selectedTab) {
-                        val cur = cachedVideosByTab[reqTab] ?: latestVideos
-                        val existing = cur.map { it.id }.toHashSet()
-                        val added = next.videos.filter { it.id !in existing }
-                        val merged = cur + added
-                        val nextTok = if (added.isEmpty() && next.continuation == tok) null else next.continuation
-                        onUpdateCache(reqTab, merged, nextTok)
+                WeTubeRepository.getHomeFeed(reqTab, tok).fold(
+                    onSuccess = { next ->
+                        if (reqTab == selectedTab && gen == loadGen) {
+                            val cur = cachedVideosByTab[reqTab] ?: latestVideos
+                            val existing = cur.map { it.id }.toHashSet()
+                            val added = next.videos.filter { it.id !in existing }
+                            val merged = cur + added
+                            val nextTok = if (added.isEmpty() && next.continuation == tok) null else next.continuation
+                            onUpdateCache(reqTab, merged, nextTok)
+                        }
+                    },
+                    onFailure = { e ->
+                        if (reqTab == selectedTab && gen == loadGen) {
+                            loadMoreError = e.message ?: tr("common.retry")
+                        }
                     }
-                }
+                )
             } finally {
                 loadingMore = false
             }
+        }
+    }
+
+    LaunchedEffect(categories, selectedTab) {
+        if (categories.isNotEmpty() && categories.none { it.index == selectedTab }) {
+            onSelectTab(0)
         }
     }
 
@@ -180,9 +226,10 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(selectedTab, showContinueWatching) {
+    LaunchedEffect(selectedTab, showContinueWatching, refreshEpoch, progressRevision) {
         if (selectedTab != lastScrolledTab) {
             lastScrolledTab = selectedTab
+            loadMoreError = null
             runCatching { listState.scrollToItem(0) }
             runCatching { gridState.scrollToItem(0) }
         }
@@ -249,10 +296,10 @@ fun HomeScreen(
                 val gridLast = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                 val nearList = listTotal > 0 && (listLast >= listTotal - 4 || !listState.canScrollForward)
                 val nearGrid = gridTotal > 0 && (gridLast >= gridTotal - 4 || !gridState.canScrollForward)
-                (nearList || nearGrid) && latestContinuation != null && !latestLoadingMore
+                (nearList || nearGrid) && latestContinuation != null && !latestLoadingMore && latestLoadMoreError == null
             }.distinctUntilChanged().collect { shouldLoad ->
                 if (shouldLoad) {
-                    loadMore()
+                    loadMore(manualRetry = false)
                 }
             }
         }
@@ -334,6 +381,7 @@ fun HomeScreen(
                                     ContinueWatchingShelf(
                                         items = continueWatching,
                                         title = tr("home.continue_watching"),
+                                        dismissLabel = tr("common.cancel"),
                                         onPlay = onPlayVideo,
                                         onDismiss = { vid ->
                                             continueWatching = continueWatching.filterNot { it.video.id == vid }
@@ -342,11 +390,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            itemsIndexed(topVideos, key = { idx, v -> "top_${v.id}_$idx" }) { _, v ->
+                            itemsIndexed(topVideos, key = { _, v -> "top_${v.id}" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = false,
                                     hideViewCounts = hideViewCounts,
+                                    progressFraction = progressByVideo[v.id],
                                     downloadManager = downloadManager,
                                     tr = tr,
                                     onPlayVideo = onPlayVideo,
@@ -371,11 +420,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            itemsIndexed(restVideos, key = { idx, v -> "rest_${v.id}_$idx" }) { _, v ->
+                            itemsIndexed(restVideos, key = { _, v -> "rest_${v.id}" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = false,
                                     hideViewCounts = hideViewCounts,
+                                    progressFraction = progressByVideo[v.id],
                                     downloadManager = downloadManager,
                                     tr = tr,
                                     onPlayVideo = onPlayVideo,
@@ -399,8 +449,8 @@ fun HomeScreen(
                                         if (loadingMore) {
                                             CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                         } else {
-                                            OutlinedButton(onClick = { loadMore() }) {
-                                                Text(tr("common.load_more"))
+                                            OutlinedButton(onClick = { loadMore(manualRetry = true) }) {
+                                                Text(if (loadMoreError != null) tr("common.retry") else tr("common.load_more"))
                                             }
                                         }
                                     }
@@ -423,6 +473,7 @@ fun HomeScreen(
                                     ContinueWatchingShelf(
                                         items = continueWatching,
                                         title = tr("home.continue_watching"),
+                                        dismissLabel = tr("common.cancel"),
                                         onPlay = onPlayVideo,
                                         onDismiss = { vid ->
                                             continueWatching = continueWatching.filterNot { it.video.id == vid }
@@ -431,11 +482,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            gridItemsIndexed(topVideos, key = { idx, v -> "gtop_${v.id}_$idx" }) { _, v ->
+                            gridItemsIndexed(topVideos, key = { _, v -> "gtop_${v.id}" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = true,
                                     hideViewCounts = hideViewCounts,
+                                    progressFraction = progressByVideo[v.id],
                                     downloadManager = downloadManager,
                                     tr = tr,
                                     onPlayVideo = onPlayVideo,
@@ -460,11 +512,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            gridItemsIndexed(restVideos, key = { idx, v -> "grest_${v.id}_$idx" }) { _, v ->
+                            gridItemsIndexed(restVideos, key = { _, v -> "grest_${v.id}" }) { _, v ->
                                 HomeFeedCard(
                                     video = v,
                                     roundedCorners = true,
                                     hideViewCounts = hideViewCounts,
+                                    progressFraction = progressByVideo[v.id],
                                     downloadManager = downloadManager,
                                     tr = tr,
                                     onPlayVideo = onPlayVideo,
@@ -488,8 +541,8 @@ fun HomeScreen(
                                         if (loadingMore) {
                                             CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                         } else {
-                                            OutlinedButton(onClick = { loadMore() }) {
-                                                Text(tr("common.load_more"))
+                                            OutlinedButton(onClick = { loadMore(manualRetry = true) }) {
+                                                Text(if (loadMoreError != null) tr("common.retry") else tr("common.load_more"))
                                             }
                                         }
                                     }
@@ -508,6 +561,7 @@ private fun HomeFeedCard(
     video: VideoItem,
     roundedCorners: Boolean,
     hideViewCounts: Boolean,
+    progressFraction: Float? = null,
     downloadManager: DownloadManager,
     tr: (String) -> String,
     onPlayVideo: (VideoItem) -> Unit,
@@ -525,6 +579,7 @@ private fun HomeFeedCard(
         video = video,
         tr = tr,
         isDownloaded = downloadManager.findCompletedForVideo(video.id) != null,
+        progressFraction = progressFraction,
         roundedCorners = roundedCorners,
         hideViewCounts = hideViewCounts,
         onClick = { onPlayVideo(video) },
@@ -546,6 +601,7 @@ private fun HomeFeedCard(
 private fun ContinueWatchingShelf(
     items: List<ContinueWatchingItemDto>,
     title: String,
+    dismissLabel: String = "",
     onPlay: (VideoItem) -> Unit,
     onDismiss: (String) -> Unit
 ) {
@@ -615,7 +671,7 @@ private fun ContinueWatchingShelf(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Default.Close,
-                                        contentDescription = "Dismiss",
+                                        contentDescription = dismissLabel.ifBlank { null },
                                         tint = Color.White,
                                         modifier = Modifier.size(14.dp)
                                     )

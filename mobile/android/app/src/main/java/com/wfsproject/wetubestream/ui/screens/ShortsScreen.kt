@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,6 +84,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -242,19 +244,13 @@ fun ShortsScreen(
                     }
                 }
 
-                LaunchedEffect(
-                    settings.shortsAutoadvance,
-                    controller.isPlaying,
-                    controller.loading,
-                    controller.positionMs,
-                    controller.durationMs,
-                    pagerState.currentPage
-                ) {
-                    if (settings.shortsAutoadvance &&
+                LaunchedEffect(controller.endedEventSeq) {
+                    val curShortId = shorts.getOrNull(pagerState.currentPage)?.id
+                    if (controller.endedEventSeq > 0 &&
+                        settings.shortsAutoadvance &&
                         !controller.loading &&
-                        !controller.isPlaying &&
-                        controller.durationMs > 1200L &&
-                        controller.positionMs >= controller.durationMs - 450L &&
+                        curShortId != null &&
+                        controller.activeBundle?.video?.id == curShortId &&
                         pagerState.currentPage < shorts.lastIndex
                     ) {
                         pagerState.animateScrollToPage(pagerState.currentPage + 1)
@@ -738,6 +734,7 @@ fun ShortsScreen(
     }
 
     if (showCommentsSheet) {
+        val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(220.dp, 380.dp)
         ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
             Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 Text(
@@ -754,7 +751,7 @@ fun ShortsScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().height(360.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = sheetMaxH),
                         contentPadding = PaddingValues(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {

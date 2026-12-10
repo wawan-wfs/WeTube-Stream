@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
@@ -77,6 +78,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,7 +144,8 @@ fun SettingsScreen(
     onSyncAccount: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onConnectWebHistory: () -> Unit = {},
-    onDisconnectWeb: () -> Unit = {}
+    onDisconnectWeb: () -> Unit = {},
+    onClearCaches: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -147,6 +154,7 @@ fun SettingsScreen(
 
     var selectedTabletCategory by rememberSaveable { mutableStateOf(SettingsCategory.General) }
     var selectedPhoneCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     var showLangDialog by remember { mutableStateOf(false) }
     var localeOptions by remember { mutableStateOf(LocaleOptionsPayload()) }
@@ -155,6 +163,10 @@ fun SettingsScreen(
     var keywordDraft by remember { mutableStateOf("") }
     var dbStats by remember { mutableStateOf(DbStatsDto()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedTabletCategory, selectedPhoneCategory) {
+        statusMessage = null
+    }
 
     LaunchedEffect(Unit) {
         WeTubeRepository.getLocaleOptions().onSuccess { localeOptions = it }
@@ -346,6 +358,13 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (authStatus.webExpired) {
+                                            Text(
+                                                text = tr("mobile.session_expired"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     if (authStatus.webConnected) {
@@ -408,6 +427,14 @@ fun SettingsScreen(
                         }
                     }
                     item {
+                        ToggleSettingRow(
+                            title = tr("set.continue_watching"),
+                            checked = settings.showContinueWatching,
+                            subtitle = tr("set.continue_watching_desc")
+                        ) { v ->
+                            onPatchSettings { put("show_continue_watching", v) }
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Column {
                             Text(tr("set.theme"), fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(8.dp))
@@ -435,17 +462,22 @@ fun SettingsScreen(
                             Text(tr("set.accent"), fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(8.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AccentPresets.forEach { (hex, _) ->
+                                AccentPresets.forEach { (hex, label) ->
                                     val active = settings.accent == hex
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(40.dp)
                                             .clip(CircleShape)
                                             .background(Color((0xFF000000L or hex).toInt()))
                                             .then(
                                                 if (active) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
                                                 else Modifier
                                             )
+                                            .semantics {
+                                                contentDescription = "${tr("set.accent")}: $label"
+                                                role = Role.RadioButton
+                                                selected = active
+                                            }
                                             .clickable { onPatchSettings { put("accent", hex) } }
                                     )
                                 }
@@ -892,6 +924,41 @@ fun SettingsScreen(
                                 Text(tr("mobile.optimize_db"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.clearFeedCache().onSuccess { res ->
+                                            statusMessage = "${tr("set.clear_feed_cache")}: ${res.removed}"
+                                            onClearCaches()
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("set.clear_feed_cache"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        WeTubeRepository.clearStreamCache().onSuccess { ok ->
+                                            if (ok) {
+                                                statusMessage = tr("set.clear_stream_cache")
+                                            }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tr("set.clear_stream_cache"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            }
+                        }
                         statusMessage?.let { msg ->
                             Spacer(Modifier.height(8.dp))
                             Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
@@ -1002,7 +1069,115 @@ fun SettingsScreen(
                 HorizontalDivider()
             }
 
-            if (isTablet) {
+            if (isTablet || activePhoneCat == null) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(tr("set.search_placeholder"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = tr("common.clear"))
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+
+            val trimmedSearch = searchQuery.trim()
+            if (trimmedSearch.isNotEmpty() && (isTablet || activePhoneCat == null)) {
+                val searchIndex = listOf(
+                    "mobile.account" to SettingsCategory.General,
+                    "mobile.web_history" to SettingsCategory.General,
+                    "set.ui_lang" to SettingsCategory.General,
+                    "set.region" to SettingsCategory.General,
+                    "set.content_lang" to SettingsCategory.General,
+                    "set.continue_watching" to SettingsCategory.General,
+                    "set.theme" to SettingsCategory.General,
+                    "theme.oled" to SettingsCategory.General,
+                    "theme.high_contrast" to SettingsCategory.General,
+                    "set.accent" to SettingsCategory.General,
+                    "player.quality" to SettingsCategory.Playback,
+                    "mobile.default_speed" to SettingsCategory.Playback,
+                    "mobile.remember_channel_speed" to SettingsCategory.Playback,
+                    "mobile.seek_step" to SettingsCategory.Playback,
+                    "mobile.auto_advance" to SettingsCategory.Playback,
+                    "mobile.resume_playback" to SettingsCategory.Playback,
+                    "mobile.bg_play" to SettingsCategory.Playback,
+                    "mobile.ambient_mode" to SettingsCategory.Playback,
+                    "mobile.jump_ahead" to SettingsCategory.Playback,
+                    "mobile.heatmap" to SettingsCategory.Playback,
+                    "mobile.show_storyboard" to SettingsCategory.Playback,
+                    "mobile.dearrow_titles" to SettingsCategory.Playback,
+                    "mobile.dearrow_thumbnails" to SettingsCategory.Playback,
+                    "mobile.ryd_toggle" to SettingsCategory.Playback,
+                    "player.captions" to SettingsCategory.Captions,
+                    "mobile.caption_size" to SettingsCategory.Captions,
+                    "mobile.caption_bg_opacity" to SettingsCategory.Captions,
+                    "mobile.wifi_only_downloads" to SettingsCategory.Downloads,
+                    "mobile.smart_downloads" to SettingsCategory.Downloads,
+                    "sec.sponsorblock" to SettingsCategory.SponsorBlock,
+                    "mobile.sb_autoskip" to SettingsCategory.SponsorBlock,
+                    "mobile.hide_shorts" to SettingsCategory.ContentFilters,
+                    "mobile.hide_live" to SettingsCategory.ContentFilters,
+                    "mobile.hide_watched_feed" to SettingsCategory.ContentFilters,
+                    "mobile.hide_related" to SettingsCategory.ContentFilters,
+                    "mobile.hide_comments" to SettingsCategory.ContentFilters,
+                    "mobile.hide_view_counts" to SettingsCategory.ContentFilters,
+                    "mobile.blocked_keywords" to SettingsCategory.ContentFilters,
+                    "mobile.blocked_channels" to SettingsCategory.ContentFilters,
+                    "privacy.incognito" to SettingsCategory.PrivacyData,
+                    "mobile.save_history" to SettingsCategory.PrivacyData,
+                    "mobile.ipv4_only" to SettingsCategory.PrivacyData,
+                    "mobile.backup_restore" to SettingsCategory.PrivacyData,
+                    "set.clear_feed_cache" to SettingsCategory.PrivacyData,
+                    "set.clear_stream_cache" to SettingsCategory.PrivacyData,
+                    "mobile.check_updates" to SettingsCategory.About,
+                    "mobile.auto_check_updates" to SettingsCategory.About
+                )
+                val matches = searchIndex.filter { (key, cat) ->
+                    tr(key).contains(trimmedSearch, ignoreCase = true) ||
+                        tr(cat.titleKey).contains(trimmedSearch, ignoreCase = true) ||
+                        key.contains(trimmedSearch, ignoreCase = true)
+                }.distinctBy { it.first }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
+                ) {
+                    if (matches.isEmpty()) {
+                        item {
+                            Text(
+                                text = tr("mobile.no_results"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(20.dp)
+                            )
+                        }
+                    } else {
+                        items(matches, key = { it.first }) { (key, cat) ->
+                            SettingsCategoryRow(
+                                icon = cat.icon,
+                                title = tr(key),
+                                subtitle = tr(cat.titleKey),
+                                selected = false,
+                                onClick = {
+                                    searchQuery = ""
+                                    if (isTablet) {
+                                        selectedTabletCategory = cat
+                                    } else {
+                                        selectedPhoneCategory = cat
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            } else if (isTablet) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         modifier = Modifier.weight(0.36f).fillMaxHeight(),
@@ -1225,13 +1400,27 @@ private fun SettingsCategoryRow(
 }
 
 @Composable
-private fun ToggleSettingRow(title: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+private fun ToggleSettingRow(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    onToggle: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(title, modifier = Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Switch(checked = checked, onCheckedChange = onToggle)
     }
 }

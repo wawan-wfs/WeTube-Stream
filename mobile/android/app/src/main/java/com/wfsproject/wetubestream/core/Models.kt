@@ -124,6 +124,7 @@ data class AppSettings(
     @SerialName("show_storyboard") val showStoryboard: Boolean = true,
     @SerialName("show_heatmap") val showHeatmap: Boolean = true,
     @SerialName("shorts_autoadvance") val shortsAutoadvance: Boolean = false,
+    @SerialName("show_continue_watching") val showContinueWatching: Boolean = true,
     @SerialName("sb_actions") val sbActions: Map<String, String> = emptyMap()
 )
 
@@ -188,6 +189,7 @@ data class SponsorSegmentDto(
 data class WatchBundle(
     val video: VideoItem = VideoItem(),
     val title: String = "",
+    @SerialName("original_title") val originalTitle: String? = null,
     @SerialName("dearrow_applied") val dearrowApplied: Boolean = false,
     @SerialName("views_text") val viewsText: String = "",
     @SerialName("date_text") val dateText: String = "",
@@ -225,7 +227,8 @@ data class WatchBundle(
     val chapters: List<ChapterDto> = emptyList(),
     val captions: List<CaptionDto> = emptyList(),
     @SerialName("sponsor_segments") val sponsorSegments: List<SponsorSegmentDto> = emptyList(),
-    val related: List<VideoItem> = emptyList()
+    val related: List<VideoItem> = emptyList(),
+    @SerialName("related_continuation") val relatedContinuation: String? = null
 )
 
 @Serializable
@@ -275,12 +278,19 @@ data class ChannelStatDto(
 )
 
 @Serializable
+data class DailyActivityDto(
+    val day: Long = 0,
+    val count: Int = 0
+)
+
+@Serializable
 data class WatchInsightsDto(
     @SerialName("total_videos") val totalVideos: Int = 0,
     @SerialName("total_watched_secs") val totalWatchedSecs: Double = 0.0,
     @SerialName("completed_videos") val completedVideos: Int = 0,
     @SerialName("streak_days") val streakDays: Int = 0,
-    @SerialName("top_channels") val topChannels: List<ChannelStatDto> = emptyList()
+    @SerialName("top_channels") val topChannels: List<ChannelStatDto> = emptyList(),
+    @SerialName("daily_activity") val dailyActivity: List<DailyActivityDto> = emptyList()
 )
 
 @Serializable
@@ -433,7 +443,8 @@ data class AuthStatusDto(
     @SerialName("signed_in") val signedIn: Boolean = false,
     val account: AccountDto? = null,
     @SerialName("web_connected") val webConnected: Boolean = false,
-    @SerialName("web_account_name") val webAccountName: String? = null
+    @SerialName("web_account_name") val webAccountName: String? = null,
+    @SerialName("web_expired") val webExpired: Boolean = false
 )
 
 @Serializable
@@ -468,4 +479,16 @@ data class ContinueWatchingItemDto(
     val video: VideoItem = VideoItem(),
     val progress: Double = 0.0,
     val duration: Double = 0.0
+)
+
+@Serializable
+data class ResolvedUrlDto(
+    val kind: String = "",
+    val id: String = ""
+)
+
+@Serializable
+data class RelatedMoreDto(
+    val videos: List<VideoItem> = emptyList(),
+    val continuation: String? = null
 )

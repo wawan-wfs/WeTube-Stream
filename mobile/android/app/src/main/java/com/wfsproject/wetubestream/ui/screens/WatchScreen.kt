@@ -147,6 +147,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -175,6 +179,7 @@ import com.wfsproject.wetubestream.core.StoryboardDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.DevicePosture
@@ -256,13 +261,18 @@ fun WatchScreen(
     val scope = rememberCoroutineScope()
     val bundle = controller.activeBundle
     val foldState = rememberFoldState()
-    val isTabletWatch = !isFullscreen && !isInPip && (cfg.screenWidthDp >= 840 || foldState.posture == DevicePosture.Book)
+    val isTabletWatch = !isFullscreen && !isInPip && (
+        (cfg.screenWidthDp >= 840 && cfg.screenHeightDp >= 480) ||
+            foldState.posture == DevicePosture.Book
+        )
     var tabletRightPane by remember(bundle?.video?.id) { mutableStateOf("related") }
-    var subscribed by remember(bundle?.channelId) { mutableStateOf(bundle?.isSubscribed ?: false) }
+    var subscribed by remember(bundle?.channelId, bundle?.video?.id) { mutableStateOf(bundle?.isSubscribed ?: false) }
     var notes by remember(bundle?.video?.id) { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
+    var showOriginalTitle by remember(bundle?.video?.id) { mutableStateOf(false) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var dragFrac by remember(bundle?.video?.id) { mutableFloatStateOf(-1f) }
     var screenLocked by remember { mutableStateOf(false) }
     var unlockHintVisible by remember { mutableStateOf(false) }
     var seekFlashText by remember { mutableStateOf<String?>(null) }
@@ -287,6 +297,7 @@ fun WatchScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showStatsOverlay by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
+    var noteTimestampSecs by remember { mutableStateOf(0.0) }
     var noteDraft by remember { mutableStateOf("") }
     var showFullscreenDrawer by remember { mutableStateOf(false) }
     var fullscreenDrawerTab by remember { mutableIntStateOf(0) } // 0=Chapters, 1=Queue, 2=Comments
@@ -350,20 +361,31 @@ fun WatchScreen(
         val currentBundle = bundle
         if (currentBundle != null && notes.isNotEmpty()) {
             val title = currentBundle.title.ifBlank { currentBundle.video.title }
-            val md = buildString {
-                appendLine("# $title")
-                appendLine()
-                notes.forEach { n ->
-                    val sec = n.timestampSecs.toLong().coerceAtLeast(0L)
-                    appendLine("- [${fmtSecs(sec)}](https://youtu.be/${currentBundle.video.id}?t=$sec) — ${n.note}")
-                }
-            }
+            val md = YouTubeUrlHelpers.formatNotesMarkdown(currentBundle.video.id, title, notes)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/markdown"
+                type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, "$title (${tr("watch.notes")})")
                 putExtra(Intent.EXTRA_TEXT, md)
             }
-            context.startActivity(Intent.createChooser(sendIntent, tr("mobile.export_notes")))
+            runCatching {
+                context.startActivity(Intent.createChooser(sendIntent, tr("watch.share")))
+            }
+        }
+    }
+
+    LaunchedEffect(controlsVisible, screenLocked, isFullscreen) {
+        if (!controlsVisible || screenLocked) {
+            isScrubbing = false
+            dragFrac = -1f
+        }
+        hudLabel = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            hudLabel = null
+            isScrubbing = false
+            dragFrac = -1f
         }
     }
 
@@ -923,6 +945,10 @@ fun WatchScreen(
                             var volAccum = 0f
                             detectVerticalDragGestures(
                                 onDragStart = { startOffset ->
+                                    if (controller.isBoost2x) {
+                                        dragMode = -1
+                                        return@detectVerticalDragGestures
+                                    }
                                     accumY = 0f
                                     startX = startOffset.x
                                     volAccum = 0f
@@ -937,6 +963,7 @@ fun WatchScreen(
                                     }
                                 },
                                 onVerticalDrag = { _, dragAmount ->
+                                    if (controller.isBoost2x || dragMode < 0) return@detectVerticalDragGestures
                                     if (!isFullscreen || dragMode == 3) {
                                         accumY += dragAmount
                                         return@detectVerticalDragGestures
@@ -1000,19 +1027,37 @@ fun WatchScreen(
                                     val width = size.width.toFloat().coerceAtLeast(1f)
                                     val stepSecs = settings.seekStep.toLong().coerceIn(3L, 60L)
                                     val stepMs = stepSecs * 1000L
-                                    val side = if (offset.x < width * 0.45f) -1 else 1
-                                    val nowMs = System.currentTimeMillis()
-                                    val nextAccum = if (dblTapSide == side && nowMs - dblTapLastMs < 900L) {
-                                        dblTapAccumSecs + stepSecs
-                                    } else {
-                                        stepSecs
+                                    when {
+                                        offset.x < width * 0.35f -> {
+                                            val nowMs = System.currentTimeMillis()
+                                            val nextAccum = if (dblTapSide == -1 && nowMs - dblTapLastMs < 900L) {
+                                                dblTapAccumSecs + stepSecs
+                                            } else {
+                                                stepSecs
+                                            }
+                                            dblTapSide = -1
+                                            dblTapAccumSecs = nextAccum
+                                            dblTapLastMs = nowMs
+                                            controller.seekByMs(-stepMs)
+                                            seekFlashDirection = -1
+                                            seekFlashText = "-${nextAccum}s"
+                                        }
+                                        offset.x > width * 0.65f -> {
+                                            val nowMs = System.currentTimeMillis()
+                                            val nextAccum = if (dblTapSide == 1 && nowMs - dblTapLastMs < 900L) {
+                                                dblTapAccumSecs + stepSecs
+                                            } else {
+                                                stepSecs
+                                            }
+                                            dblTapSide = 1
+                                            dblTapAccumSecs = nextAccum
+                                            dblTapLastMs = nowMs
+                                            controller.seekByMs(stepMs)
+                                            seekFlashDirection = 1
+                                            seekFlashText = "+${nextAccum}s"
+                                        }
+                                        else -> controller.togglePlayPause()
                                     }
-                                    dblTapSide = side
-                                    dblTapAccumSecs = nextAccum
-                                    dblTapLastMs = nowMs
-                                    controller.seekByMs(side * stepMs)
-                                    seekFlashDirection = side
-                                    seekFlashText = if (side < 0) "-${nextAccum}s" else "+${nextAccum}s"
                                 },
                                 onLongPress = {
                                     if (!screenLocked && !controller.loading && controller.error == null) {
@@ -1103,31 +1148,75 @@ fun WatchScreen(
                     }
                 }
 
-                if (showStatsOverlay) {
-                    StatsForNerdsOverlay(
-                        stats = controller.snapshotStats(),
-                        tr = tr,
-                        modifier = Modifier.align(Alignment.TopStart).padding(top = 42.dp, start = 4.dp),
-                        onClose = { showStatsOverlay = false }
-                    )
-                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
+                        .padding(top = 46.dp, start = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (showStatsOverlay) {
+                        StatsForNerdsOverlay(
+                            stats = controller.snapshotStats(),
+                            tr = tr,
+                            onClose = { showStatsOverlay = false }
+                        )
+                    }
 
-                controller.abLoopSummary?.takeIf { !screenLocked }?.let { summary ->
-                    Surface(
-                        color = Color(0xDD141418),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(top = if (showStatsOverlay) 128.dp else 48.dp, start = 12.dp)
-                            .clickable { controller.clearAbLoop() }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    controller.abLoopSummary?.takeIf { !screenLocked }?.let { summary ->
+                        Surface(
+                            color = Color(0xDD141418),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.clickable { controller.clearAbLoop() }
                         ) {
-                            Icon(Icons.Default.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("$summary ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(Icons.Default.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("$summary ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    controller.resumedFromSecs?.let { resumed ->
+                        Surface(
+                            color = Color(0xDD141418),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${tr("mobile.resumed_at")} ${fmtSecs(resumed)}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tr("mobile.start_over"),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { controller.restartFromBeginning() }
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clickable { controller.clearResumedHint() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = tr("common.cancel"),
+                                        tint = Color(0xAAFFFFFF),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1321,7 +1410,7 @@ fun WatchScreen(
                             IconButton(onClick = { controller.toggleRepeat() }) {
                                 Icon(
                                     Icons.Default.RepeatOne,
-                                    contentDescription = tr("player.ab_loop"),
+                                    contentDescription = if (controller.repeatOne) "Repeat: On" else "Repeat: Off",
                                     tint = if (controller.repeatOne) MaterialTheme.colorScheme.primary else Color.White
                                 )
                             }
@@ -1374,7 +1463,6 @@ fun WatchScreen(
                         }
 
                         // Bottom controls + authentic YouTube thin scrubber
-                        var dragFrac by remember(totalMs) { mutableFloatStateOf(-1f) }
                         val shownFrac = if (dragFrac >= 0f) dragFrac else playedFraction
                         val shownPosMs = (shownFrac * totalMs).toLong()
 
@@ -1432,7 +1520,14 @@ fun WatchScreen(
                                         Surface(
                                             color = Color(0x77000000),
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.clickable { showChaptersSheet = true }
+                                            modifier = Modifier.clickable {
+                                                if (isFullscreen) {
+                                                    fullscreenDrawerTab = 0
+                                                    showFullscreenDrawer = true
+                                                } else {
+                                                    showChaptersSheet = true
+                                                }
+                                            }
                                         ) {
                                             Text(
                                                 text = "• ${ch.title} ›",
@@ -1509,6 +1604,7 @@ fun WatchScreen(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
                             .padding(top = 48.dp, end = 10.dp)
                     ) {
                         Row(
@@ -1536,49 +1632,6 @@ fun WatchScreen(
                                     contentDescription = tr("common.cancel"),
                                     tint = Color(0xAAFFFFFF),
                                     modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                controller.resumedFromSecs?.let { resumed ->
-                    Surface(
-                        color = Color(0xDD141418),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(top = 48.dp, start = 10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "${tr("mobile.resumed_at")} ${fmtSecs(resumed)}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = tr("mobile.start_over"),
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { controller.restartFromBeginning() }
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clickable { controller.clearResumedHint() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = tr("common.cancel"),
-                                    tint = Color(0xAAFFFFFF),
-                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -1631,9 +1684,12 @@ fun WatchScreen(
                                         if (bundle.chapters.isEmpty()) {
                                             item { Text(tr("watch.chapters") + ": —", color = Color(0xAAFFFFFF), fontSize = 12.sp) }
                                         } else {
+                                            val drawerPosSecs = controller.positionMs / 1000L
+                                            val activeChIdx = bundle.chapters.indexOfLast { it.startSecs.toLong() <= drawerPosSecs }.coerceAtLeast(0)
                                             itemsIndexed(bundle.chapters) { idx, ch ->
+                                                val isChActive = idx == activeChIdx
                                                 Surface(
-                                                    color = Color(0x22FFFFFF),
+                                                    color = if (isChActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else Color(0x22FFFFFF),
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1641,12 +1697,23 @@ fun WatchScreen(
                                                 ) {
                                                     Text(
                                                         "${fmtSecs(ch.startSecs.toLong())} • ${ch.title}",
-                                                        color = Color.White,
+                                                        color = if (isChActive) MaterialTheme.colorScheme.primary else Color.White,
+                                                        fontWeight = if (isChActive) FontWeight.Bold else FontWeight.Normal,
                                                         fontSize = 12.sp,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.padding(10.dp)
                                                     )
+                                                }
+                                            }
+                                            if (bundle.chapters.size > 20) {
+                                                item {
+                                                    OutlinedButton(
+                                                        onClick = { showChaptersSheet = true },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(tr("common.view_all"), color = Color.White, fontSize = 12.sp)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1820,11 +1887,40 @@ fun WatchScreen(
                                 val meta = listOfNotNull(
                                     if (!settings.hideViewCounts) bundle.viewsText.takeIf { it.isNotBlank() } else null,
                                     bundle.dateText.takeIf { it.isNotBlank() },
-                                    if (bundle.dearrowApplied) "DeArrow" else null,
                                     if (controller.isOfflineMode) tr("mobile.offline_ready") else null,
                                     if (!settings.hideDescription) tr("common.more") else null
                                 ).joinToString(" • ")
-                                Text(meta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(meta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
+                                    if (bundle.dearrowApplied) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.clickable(enabled = !bundle.originalTitle.isNullOrBlank()) {
+                                                showOriginalTitle = !showOriginalTitle
+                                            }
+                                        ) {
+                                            Text(
+                                                "DeArrow",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (showOriginalTitle && !bundle.originalTitle.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "${tr("mobile.original_title")}: ${bundle.originalTitle}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                         item {
@@ -1903,7 +1999,7 @@ fun WatchScreen(
                                             ) {
                                                 Icon(
                                                     Icons.Default.ThumbUp,
-                                                    contentDescription = "Like",
+                                                    contentDescription = tr("watch.like"),
                                                     tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                                     modifier = Modifier.size(17.dp)
                                                 )
@@ -1920,7 +2016,7 @@ fun WatchScreen(
                                             ) {
                                                 Icon(
                                                     Icons.Default.ThumbDown,
-                                                    contentDescription = "Dislike",
+                                                    contentDescription = tr("watch.dislike"),
                                                     tint = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                                     modifier = Modifier.size(17.dp)
                                                 )
@@ -1968,7 +2064,12 @@ fun WatchScreen(
                                     item { ActionPill(Icons.AutoMirrored.Filled.PlaylistAdd, tr("watch.save")) { onSavePlaylistVideo(bundle.video) } }
                                 }
                                 item { ActionPill(Icons.Default.Headphones, tr("player.audio_only"), highlighted = controller.audioOnly) { controller.toggleAudioOnly() } }
-                                item { ActionPill(Icons.Default.BookmarkAdd, tr("watch.notes")) { showNoteDialog = true } }
+                                item {
+                                    ActionPill(Icons.Default.BookmarkAdd, tr("watch.notes")) {
+                                        noteTimestampSecs = controller.positionMs / 1000.0
+                                        showNoteDialog = true
+                                    }
+                                }
                             }
                         }
                         if (!settings.hideComments && !bundle.commentsToken.isNullOrBlank()) {
@@ -2184,10 +2285,21 @@ fun WatchScreen(
                                                 ) {
                                                     Icon(
                                                         Icons.Default.Repeat,
-                                                        contentDescription = "Loop chapter",
+                                                        contentDescription = tr("player.ab_loop"),
                                                         tint = if (controller.abLoopLabel == ch.title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.size(15.dp)
                                                     )
+                                                }
+                                            }
+                                        }
+                                        if (bundle.chapters.size > 20) {
+                                            item {
+                                                OutlinedButton(
+                                                    onClick = { showChaptersSheet = true },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(tr("common.view_all"), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                                                 }
                                             }
                                         }
@@ -2324,15 +2436,45 @@ fun WatchScreen(
                         val meta = listOfNotNull(
                             if (!settings.hideViewCounts) bundle.viewsText.takeIf { it.isNotBlank() } else null,
                             bundle.dateText.takeIf { it.isNotBlank() },
-                            if (bundle.dearrowApplied) "DeArrow" else null,
                             if (controller.isOfflineMode) tr("mobile.offline_ready") else null,
                             if (!settings.hideDescription) tr("common.more") else null
                         ).joinToString(" • ")
-                        Text(
-                            text = meta,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = meta,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (bundle.dearrowApplied) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.clickable(enabled = !bundle.originalTitle.isNullOrBlank()) {
+                                        showOriginalTitle = !showOriginalTitle
+                                    }
+                                ) {
+                                    Text(
+                                        "DeArrow",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (showOriginalTitle && !bundle.originalTitle.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${tr("mobile.original_title")}: ${bundle.originalTitle}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -2423,7 +2565,7 @@ fun WatchScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.ThumbUp,
-                                            contentDescription = "Like",
+                                            contentDescription = tr("watch.like"),
                                             tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(17.dp)
                                         )
@@ -2445,7 +2587,7 @@ fun WatchScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.ThumbDown,
-                                            contentDescription = "Dislike",
+                                            contentDescription = tr("watch.dislike"),
                                             tint = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(17.dp)
                                         )
@@ -2535,7 +2677,10 @@ fun WatchScreen(
                             ActionPill(
                                 icon = Icons.Default.BookmarkAdd,
                                 label = tr("watch.notes"),
-                                onClick = { showNoteDialog = true }
+                                onClick = {
+                                    noteTimestampSecs = controller.positionMs / 1000.0
+                                    showNoteDialog = true
+                                }
                             )
                         }
                     }
@@ -2607,10 +2752,21 @@ fun WatchScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.Repeat,
-                                            contentDescription = "Loop chapter",
+                                            contentDescription = tr("player.ab_loop"),
                                             tint = if (controller.abLoopLabel == ch.title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
+                                    }
+                                }
+                            }
+                            if (bundle.chapters.size > 20) {
+                                item {
+                                    OutlinedButton(
+                                        onClick = { showChaptersSheet = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(tr("common.view_all"), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -2633,10 +2789,10 @@ fun WatchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = exportNotesMarkdown, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.Share,
-                                    contentDescription = tr("mobile.export_notes"),
+                                    contentDescription = tr("watch.share"),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -3014,7 +3170,7 @@ fun WatchScreen(
     if (showNoteDialog && bundle != null) {
         AlertDialog(
             onDismissRequest = { showNoteDialog = false },
-            title = { Text("${tr("watch.notes")} @ ${fmtSecs(controller.positionMs / 1000L)}") },
+            title = { Text("${tr("watch.notes")} @ ${fmtSecs(noteTimestampSecs.toLong())}") },
             text = {
                 OutlinedTextField(
                     value = noteDraft,
@@ -3024,15 +3180,20 @@ fun WatchScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    val text = noteDraft
-                    noteDraft = ""
-                    showNoteDialog = false
-                    scope.launch {
-                        WeTubeRepository.addNote(bundle.video, controller.positionMs / 1000.0, text)
-                        WeTubeRepository.getNotes(bundle.video.id).onSuccess { notes = it }
+                Button(
+                    enabled = noteDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val text = noteDraft.trim()
+                        if (text.isEmpty()) return@Button
+                        val capturedSecs = noteTimestampSecs
+                        noteDraft = ""
+                        showNoteDialog = false
+                        scope.launch {
+                            WeTubeRepository.addNote(bundle.video, capturedSecs, text)
+                            WeTubeRepository.getNotes(bundle.video.id).onSuccess { notes = it }
+                        }
                     }
-                }) { Text(tr("watch.add")) }
+                ) { Text(tr("watch.add")) }
             },
             dismissButton = { TextButton(onClick = { showNoteDialog = false }) { Text(tr("common.cancel")) } }
         )
@@ -3078,6 +3239,7 @@ fun WatchScreen(
             channelId = bundle.channelId,
             videoId = bundle.video.id,
             signedIn = signedIn,
+            liveChatAllToken = bundle.liveChatAllToken,
             onDismiss = { showLiveChatSheet = false }
         )
     }
@@ -3172,6 +3334,12 @@ private fun YouTubeSeekBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(28.dp)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(activeFrac.coerceIn(0f, 1f), 0f..1f)
+                if (durationSecs > 0.0) {
+                    stateDescription = "${fmtSecs((activeFrac * durationSecs).toLong())} / ${fmtSecs(durationSecs.toLong())}"
+                }
+            }
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -143,8 +146,7 @@ fun GoogleDeviceLoginDialog(
                     val msg = e.message ?: "Sign-in failed"
                     val fatal = msg.contains("expired", ignoreCase = true) ||
                         msg.contains("cancelled", ignoreCase = true) ||
-                        msg.contains("denied", ignoreCase = true) ||
-                        msg.contains("failed", ignoreCase = true)
+                        msg.contains("denied", ignoreCase = true)
                     transientErrors++
                     if (fatal || transientErrors >= 4) {
                         errorMsg = msg
@@ -317,10 +319,50 @@ fun WebWatchHistoryLoginSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            var currentWebView by remember { mutableStateOf<WebView?>(null) }
+            val webHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(200.dp, 420.dp)
+            BackHandler(enabled = tabIdx == 0 && currentWebView?.canGoBack() == true) {
+                currentWebView?.goBack()
+            }
+            fun tryVerifyCookies(cm: CookieManager, requireFeedback: Boolean) {
+                if (verifying) return
+                runCatching { cm.flush() }
+                val merged = com.wfsproject.wetubestream.core.YouTubeUrlHelpers.mergeCookieHeaders(
+                    cm.getCookie("https://www.youtube.com").orEmpty(),
+                    cm.getCookie("https://m.youtube.com").orEmpty()
+                )
+                val hasAuth = com.wfsproject.wetubestream.core.YouTubeUrlHelpers
+                    .hasRequiredYouTubeWebCookies(merged, requireLoginInfo = !requireFeedback)
+                if (!hasAuth) {
+                    if (requireFeedback) {
+                        errorMsg = tr("mobile.web_history_desc")
+                    }
+                    return
+                }
+                verifying = true
+                errorMsg = null
+                scope.launch {
+                    WeTubeRepository.webConnectCookies(merged).fold(
+                        onSuccess = { res ->
+                            runCatching {
+                                cm.removeAllCookies(null)
+                                cm.flush()
+                            }
+                            verifying = false
+                            onConnected(res.accountName)
+                        },
+                        onFailure = { e ->
+                            verifying = false
+                            errorMsg = e.message ?: "Session rejected"
+                        }
+                    )
+                }
+            }
             Text(
                 tr("mobile.web_history"),
                 style = MaterialTheme.typography.titleMedium,
@@ -350,19 +392,21 @@ fun WebWatchHistoryLoginSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(420.dp)
+                        .height(webHeight)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                currentWebView = this
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
                                 cm.setAcceptThirdPartyCookies(this, true)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                                settings.userAgentString = com.wfsproject.wetubestream.core.YouTubeUrlHelpers
+                                    .sanitizeWebViewUserAgent(settings.userAgentString)
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
@@ -370,46 +414,15 @@ fun WebWatchHistoryLoginSheet(
                                     ): Boolean {
                                         val uri = request?.url ?: return true
                                         if (!uri.scheme.equals("https", ignoreCase = true)) return true
-                                        val host = uri.host.orEmpty().lowercase()
-                                        val allowed = listOf(
-                                            "accounts.google.com",
-                                            "google.com",
-                                            "youtube.com",
-                                            "gstatic.com",
-                                            "googleapis.com",
-                                            "googleusercontent.com"
-                                        ).any { host == it || host.endsWith(".$it") }
-                                        return !allowed
+                                        return !com.wfsproject.wetubestream.core.YouTubeUrlHelpers
+                                            .isAllowedGoogleAuthHost(uri.host)
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
-                                        if (verifying) return
-                                        val host = Uri.parse(url ?: "").host.orEmpty()
-                                        if (host == "youtube.com" || host.endsWith(".youtube.com")) {
-                                            val rawCookies = cm.getCookie("https://www.youtube.com").orEmpty()
-                                            val hasAuth = (rawCookies.contains("SAPISID=") || rawCookies.contains("__Secure-3PAPISID=")) &&
-                                                (rawCookies.contains("SID=") || rawCookies.contains("__Secure-3PSID="))
-                                            if (hasAuth) {
-                                                verifying = true
-                                                errorMsg = null
-                                                scope.launch {
-                                                    WeTubeRepository.webConnectCookies(rawCookies).fold(
-                                                        onSuccess = { res ->
-                                                            runCatching {
-                                                                cm.removeAllCookies(null)
-                                                                cm.flush()
-                                                            }
-                                                            verifying = false
-                                                            onConnected(res.accountName)
-                                                        },
-                                                        onFailure = { e ->
-                                                            verifying = false
-                                                            errorMsg = e.message ?: "Session rejected"
-                                                        }
-                                                    )
-                                                }
-                                            }
+                                        val host = Uri.parse(url ?: "").host
+                                        if (com.wfsproject.wetubestream.core.YouTubeUrlHelpers.isYouTubeWebHost(host)) {
+                                            tryVerifyCookies(cm, requireFeedback = false)
                                         }
                                     }
                                 }
@@ -417,10 +430,11 @@ fun WebWatchHistoryLoginSheet(
                             }
                         },
                         onRelease = { wv ->
+                            if (currentWebView === wv) currentWebView = null
                             wv.stopLoading()
                             wv.destroy()
                         },
-                        modifier = Modifier.fillMaxWidth().height(420.dp)
+                        modifier = Modifier.fillMaxWidth().height(webHeight)
                     )
                     if (verifying) {
                         Box(
@@ -432,6 +446,13 @@ fun WebWatchHistoryLoginSheet(
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     }
+                }
+                OutlinedButton(
+                    onClick = { tryVerifyCookies(CookieManager.getInstance(), requireFeedback = true) },
+                    enabled = !verifying,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(tr("mobile.verify_connect"))
                 }
             } else {
                 Surface(
@@ -591,6 +612,13 @@ fun AccountQuickSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (authStatus.webExpired) {
+                        Text(
+                            text = tr("mobile.session_expired"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 if (authStatus.webConnected) {

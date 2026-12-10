@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,21 +25,26 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -57,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +81,7 @@ import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.launch
 
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChannelScreen(
     channelId: String,
@@ -94,6 +102,7 @@ fun ChannelScreen(
     hideViewCounts: Boolean = false,
     hideShorts: Boolean = false
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var payload by remember(channelId) { mutableStateOf<ChannelPayload?>(null) }
     var videos by remember(channelId) { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -108,6 +117,8 @@ fun ChannelScreen(
     var tabLoading by remember(channelId) { mutableStateOf(false) }
     var tabError by remember(channelId) { mutableStateOf<String?>(null) }
     var loadingMore by remember(channelId) { mutableStateOf(false) }
+    var loadMoreError by remember(channelId) { mutableStateOf<String?>(null) }
+    var showAboutSheet by remember { mutableStateOf(false) }
     var error by remember(channelId) { mutableStateOf<String?>(null) }
 
     fun load() {
@@ -115,6 +126,7 @@ fun ChannelScreen(
             loading = true
             error = null
             tabError = null
+            loadMoreError = null
             inSearchResults = false
             WeTubeRepository.getChannelTab(channelId, "").fold(
                 onSuccess = { cp ->
@@ -179,21 +191,30 @@ fun ChannelScreen(
         }
     }
 
-    fun loadMore() {
+    fun loadMore(manualRetry: Boolean = false) {
         val tok = continuation ?: return
         if (loadingMore) return
+        if (!manualRetry && loadMoreError != null) return
+        loadMoreError = null
         val reqChannel = channelId
         scope.launch {
             loadingMore = true
-            WeTubeRepository.getHomeFeed(0, tok).onSuccess { next ->
-                if (reqChannel == channelId) {
-                    val existing = videos.map { it.id }.toHashSet()
-                    videos = videos + next.videos.filter { it.id !in existing }
-                    val existingPl = playlists.map { it.id }.toHashSet()
-                    playlists = playlists + next.playlists.filter { it.id !in existingPl }
-                    continuation = next.continuation
+            WeTubeRepository.getHomeFeed(0, tok).fold(
+                onSuccess = { next ->
+                    if (reqChannel == channelId) {
+                        val existing = videos.map { it.id }.toHashSet()
+                        videos = videos + next.videos.filter { it.id !in existing }
+                        val existingPl = playlists.map { it.id }.toHashSet()
+                        playlists = playlists + next.playlists.filter { it.id !in existingPl }
+                        continuation = next.continuation
+                    }
+                },
+                onFailure = { e ->
+                    if (reqChannel == channelId) {
+                        loadMoreError = e.message ?: tr("common.retry")
+                    }
                 }
-            }
+            )
             loadingMore = false
         }
     }
@@ -233,6 +254,22 @@ fun ChannelScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = {
+                    val info = payload?.info
+                    val cid = info?.id?.ifBlank { channelId } ?: channelId
+                    val title = info?.name?.ifBlank { cid } ?: cid
+                    val url = "https://www.youtube.com/channel/$cid"
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, title)
+                            putExtra(Intent.EXTRA_TEXT, "$title\n$url")
+                        }
+                        context.startActivity(Intent.createChooser(intent, title))
+                    }
+                }) {
+                    Icon(Icons.Default.Share, contentDescription = tr("watch.share"))
+                }
                 IconButton(onClick = {
                     searchOpen = !searchOpen
                     if (!searchOpen && inSearchResults) {
@@ -285,14 +322,14 @@ fun ChannelScreen(
                         if (hideShorts) videos.filterNot { it.isShort } else videos
                     }
                     val listState = rememberLazyListState()
-                    LaunchedEffect(listState, continuation, loadingMore) {
+                    LaunchedEffect(listState, continuation, loadingMore, loadMoreError) {
                         snapshotFlow {
                             val total = listState.layoutInfo.totalItemsCount
                             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                            total > 0 && last >= total - 4
+                            total > 0 && last >= total - 4 && loadMoreError == null
                         }.distinctUntilChanged().collect { nearEnd ->
                             if (nearEnd && continuation != null && !loadingMore) {
-                                loadMore()
+                                loadMore(manualRetry = false)
                             }
                         }
                     }
@@ -356,7 +393,12 @@ fun ChannelScreen(
                                         fontSize = 13.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showAboutSheet = true }
+                                            .padding(vertical = 4.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))
@@ -547,8 +589,8 @@ fun ChannelScreen(
                                     if (loadingMore) {
                                         CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                     } else {
-                                        OutlinedButton(onClick = { loadMore() }) {
-                                            Text(tr("common.load_more"))
+                                        OutlinedButton(onClick = { loadMore(manualRetry = true) }) {
+                                            Text(if (loadMoreError != null) tr("common.retry") else tr("common.load_more"))
                                         }
                                     }
                                 }
@@ -556,6 +598,44 @@ fun ChannelScreen(
                         }
                     }
                     }
+                }
+            }
+        }
+    }
+
+    val aboutPayload = payload
+    if (showAboutSheet && aboutPayload != null) {
+        ModalBottomSheet(onDismissRequest = { showAboutSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    tr("mobile.about_channel"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                HorizontalDivider()
+                Text(
+                    aboutPayload.info.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val aboutMeta = listOfNotNull(
+                    aboutPayload.info.handle?.takeIf { it.isNotBlank() },
+                    aboutPayload.info.subscribersText?.takeIf { it.isNotBlank() },
+                    aboutPayload.info.videoCountText?.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                if (aboutMeta.isNotBlank()) {
+                    Text(aboutMeta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                aboutPayload.info.description?.takeIf { it.isNotBlank() }?.let { fullDesc ->
+                    Text(fullDesc, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

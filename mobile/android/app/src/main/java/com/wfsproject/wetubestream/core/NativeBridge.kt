@@ -108,4 +108,11 @@ object NativeBridge {
         durationSecs: Double,
         playing: Boolean
     ): String?
+
+    external fun clearFeedCache(): String?
+    external fun clearStreamCache(): String?
+    external fun prefetchVideo(videoId: String): String?
+    external fun sponsorViewed(uuid: String): String?
+    external fun resolveYouTubeUrl(url: String): String?
+    external fun getRelatedMore(continuation: String): String?
 }

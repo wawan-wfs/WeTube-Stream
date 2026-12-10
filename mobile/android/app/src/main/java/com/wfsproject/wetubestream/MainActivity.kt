@@ -278,7 +278,7 @@ class MainActivity : ComponentActivity() {
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     )
                                 ) {
-                                    Text("Retry")
+                                    Text(strings["common.retry"] ?: "Retry")
                                 }
                             } else {
                                 CircularProgressIndicator(
@@ -545,9 +545,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isValidYtId(raw: String?): Boolean =
-        raw != null && YT_VIDEO_ID_REGEX.matches(raw.trim())
-
     private fun isValidPlaylistId(raw: String?): Boolean =
         raw != null && YT_PLAYLIST_ID_REGEX.matches(raw.trim())
 
@@ -573,37 +570,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val listParam = uri.getQueryParameter("list")
-        if (isValidPlaylistId(listParam) && extractVideoId(uri) == null) {
-            routeEventState = "playlist:${listParam!!.trim()}"
+        val uriStr = uri.toString()
+        val listParam = com.wfsproject.wetubestream.core.YouTubeUrlHelpers.extractPlaylistId(uriStr)
+        val vid = com.wfsproject.wetubestream.core.YouTubeUrlHelpers.extractVideoId(uriStr)
+        if (listParam != null && vid == null) {
+            routeEventState = "playlist:$listParam"
             return
         }
-        val vid = extractVideoId(uri) ?: return
+        if (vid == null) return
         if (coreReadyState) {
             playerController.playVideo(vid)
             watchOpenState = true
         } else {
             pendingDeepLinkVideoId = vid
         }
-    }
-
-    private fun extractVideoId(uri: Uri, depth: Int = 0): String? {
-        if (depth > 1) return null
-        val s = uri.toString()
-        if (uri.scheme == "wetube-stream" && depth == 0) {
-            val inner = uri.getQueryParameter("url") ?: uri.getQueryParameter("v")
-            if (!inner.isNullOrBlank()) return extractVideoId(Uri.parse(inner), depth + 1)
-        }
-        uri.getQueryParameter("v")?.trim()?.takeIf { isValidYtId(it) }?.let { return it }
-        if (uri.host?.contains("youtu.be") == true) {
-            return uri.pathSegments.firstOrNull()?.trim()?.takeIf { isValidYtId(it) }
-        }
-        val segs = uri.pathSegments
-        val idx = segs.indexOfFirst { it == "shorts" || it == "live" || it == "embed" }
-        if (idx >= 0 && idx + 1 < segs.size) {
-            return segs[idx + 1].trim().takeIf { isValidYtId(it) }
-        }
-        return if (isValidYtId(s)) s.trim() else null
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -615,7 +595,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val ACTION_PIP_CONTROL = "com.wfsproject.wetubestream.PIP_CONTROL"
         private const val EXTRA_PIP_CMD = "cmd"
-        private val YT_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private val YT_PLAYLIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{2,64}$")
     }
 }

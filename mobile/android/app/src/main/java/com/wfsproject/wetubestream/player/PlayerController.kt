@@ -174,7 +174,7 @@ class PlayerController(context: Context) {
         private set
     var defaultSpeedSetting: Float by mutableFloatStateOf(1.0f)
         private set
-    var rememberSpeedPerChannelSetting: Boolean by mutableStateOf(false)
+    var rememberSpeedPerChannelSetting: Boolean by mutableStateOf(true)
         private set
     var seekStepMs: Long by mutableLongStateOf(10_000L)
         private set
@@ -192,6 +192,11 @@ class PlayerController(context: Context) {
         private set
     var hasChannelSpeedOverride: Boolean by mutableStateOf(false)
         private set
+    var progressRevision: Int by mutableIntStateOf(0)
+        private set
+    var endedEventSeq: Int by mutableIntStateOf(0)
+        private set
+    private var offlineQueueMap: Map<String, DownloadItem> = emptyMap()
     val abLoopSummary: String?
         get() {
             val a = abLoopStartSecs ?: return null
@@ -242,7 +247,20 @@ class PlayerController(context: Context) {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
+            val wasPlaying = isPlaying
             isPlaying = playing
+            if (wasPlaying && !playing) {
+                val b = activeBundle
+                if (b != null && !isOfflineMode && !isLocalMusicMode) {
+                    val pos = positionMs / 1000.0
+                    val dur = (durationMs / 1000.0).coerceAtLeast(b.durationSecs.toDouble())
+                    scope.launch {
+                        WeTubeRepository.recordProgress(b.video, pos, dur)
+                        WeTubeRepository.webReportWatch("progress", b.video.id, pos, dur, false)
+                        progressRevision++
+                    }
+                }
+            }
         }
 
         override fun onRenderedFirstFrame() {
@@ -279,6 +297,7 @@ class PlayerController(context: Context) {
                 }
                 Log.i("WeTubePlayer", "Playback ready: durationMs=$durationMs")
             } else if (playbackState == Player.STATE_ENDED) {
+                endedEventSeq++
                 if (sleepEndOfVideo) {
                     sleepEndOfVideo = false
                     sleepTimerJob?.cancel()
@@ -480,8 +499,13 @@ class PlayerController(context: Context) {
         if (prevBundle != null && !isOfflineMode && !isLocalMusicMode) {
             val prevPos = positionMs / 1000.0
             val prevDur = (durationMs / 1000.0).coerceAtLeast(prevBundle.durationSecs.toDouble())
-            scope.launch { WeTubeRepository.webReportWatch("stop", prevBundle.video.id, prevPos, prevDur, false) }
+            scope.launch {
+                WeTubeRepository.recordProgress(prevBundle.video, prevPos, prevDur)
+                WeTubeRepository.webReportWatch("stop", prevBundle.video.id, prevPos, prevDur, false)
+                progressRevision++
+            }
         }
+        offlineQueueMap = emptyMap()
         isLocalMusicMode = false
         isOfflineMode = false
         lastOfflineItem = null
@@ -532,9 +556,9 @@ class PlayerController(context: Context) {
                         currentQuality = bundle.selectedQuality
                         durationMs = bundle.durationSecs * 1000L
                         loading = false
-                        // Apply per-channel speed override (if saved) or global default speed
+                        // Apply per-channel speed override (if enabled & saved) or global default speed
                         val channelId = bundle.channelId
-                        val chSpd = if (channelId.isNotBlank()) {
+                        val chSpd = if (rememberSpeedPerChannelSetting && channelId.isNotBlank()) {
                             WeTubeRepository.getChannelSpeed(channelId).getOrNull()
                         } else null
                         if (gen == loadGeneration && activeBundle?.video?.id == bundle.video.id) {
@@ -557,7 +581,7 @@ class PlayerController(context: Context) {
                         ensureListenerAttached()
                         val exo = exoPlayer
                         val resumeAt = startSecsOverride ?: bundle.resumeSecs
-                        resumedFromSecs = if (resumeAt >= 10.0) resumeAt.toLong() else null
+                        resumedFromSecs = if (startSecsOverride == null && resumeAt >= 10.0) resumeAt.toLong() else null
                         scope.launch {
                             WeTubeRepository.webReportWatch(
                                 "start",
@@ -588,11 +612,14 @@ class PlayerController(context: Context) {
         }
     }
 
-    fun playOffline(item: DownloadItem) {
+    fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true) {
         val file = File(item.localPlayPath)
         if (!file.exists()) {
             error = "Downloaded file not found on device"
             return
+        }
+        if (clearOfflineQueue) {
+            offlineQueueMap = emptyMap()
         }
         loadJob?.cancel()
         loadGeneration++
@@ -671,6 +698,26 @@ class PlayerController(context: Context) {
         exo.playWhenReady = true
     }
 
+    fun playOfflineQueue(items: List<DownloadItem>, startIndex: Int = 0, shuffle: Boolean = false) {
+        val valid = items.filter { it.videoId.isNotBlank() && File(it.localPlayPath).exists() }.distinctBy { it.videoId }
+        if (valid.isEmpty()) return
+        val list = if (shuffle) valid.shuffled() else valid
+        val idx = startIndex.coerceIn(0, list.lastIndex)
+        offlineQueueMap = list.associateBy { it.videoId }
+        queue = list.map { d ->
+            VideoItem(
+                id = d.videoId,
+                title = d.title,
+                channelName = d.channelName,
+                thumbnail = d.localThumbPath?.let { p -> Uri.fromFile(File(p)).toString() } ?: d.thumbnail,
+                durationText = d.durationText,
+                durationSecs = d.durationSecs
+            )
+        }
+        queueIndex = idx
+        playOffline(list[idx], clearOfflineQueue = false)
+    }
+
     fun retryCurrent() {
         if (isOfflineMode) {
             lastOfflineItem?.let { playOffline(it) }
@@ -697,7 +744,12 @@ class PlayerController(context: Context) {
         )
     }
 
-    private fun attachMedia(exo: ExoPlayer, bundle: WatchBundle, resumeSecs: Double) {
+    private fun attachMedia(
+        exo: ExoPlayer,
+        bundle: WatchBundle,
+        resumeSecs: Double,
+        autoPlay: Boolean = true
+    ) {
         currentIsProgressiveMuxed = false
         val metadata = MediaMetadata.Builder()
             .setTitle(bundle.title)
@@ -756,7 +808,7 @@ class PlayerController(context: Context) {
                         .createMediaSource(hlsItem)
                 )
             } else {
-                attachProgressive(exo, bundle, chosenUrl, resumeSecs)
+                attachProgressive(exo, bundle, chosenUrl, resumeSecs, autoPlay)
                 return
             }
         }
@@ -768,10 +820,16 @@ class PlayerController(context: Context) {
             exo.seekTo(0L)
         }
         exo.prepare()
-        exo.playWhenReady = true
+        exo.playWhenReady = autoPlay
     }
 
-    private fun attachProgressive(exo: ExoPlayer, bundle: WatchBundle, url: String, resumeSecs: Double) {
+    private fun attachProgressive(
+        exo: ExoPlayer,
+        bundle: WatchBundle,
+        url: String,
+        resumeSecs: Double,
+        autoPlay: Boolean = true
+    ) {
         currentIsProgressiveMuxed = true
         val metadata = MediaMetadata.Builder()
             .setTitle(bundle.title)
@@ -787,9 +845,11 @@ class PlayerController(context: Context) {
         applyPlayerOptions(exo)
         if (resumeSecs > 1.0) {
             exo.seekTo((resumeSecs * 1000.0).toLong())
+        } else {
+            exo.seekTo(0L)
         }
         exo.prepare()
-        exo.playWhenReady = true
+        exo.playWhenReady = autoPlay
     }
 
     private fun applyPlayerOptions(exo: ExoPlayer) {
@@ -837,19 +897,30 @@ class PlayerController(context: Context) {
         positionMs = target
     }
 
-    fun setPlaybackSpeed(newSpeed: Float) {
+    fun previewPlaybackSpeed(newSpeed: Float) {
         val clamped = newSpeed.coerceIn(0.25f, 4.0f)
         speed = clamped
         if (!isBoost2x) {
             savedSpeedBeforeBoost = clamped
             exoPlayer?.playbackParameters = PlaybackParameters(clamped)
-            if (rememberSpeedPerChannelSetting || hasChannelSpeedOverride) {
-                val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() }
-                if (cid != null) {
-                    scope.launch { WeTubeRepository.setChannelSpeed(cid, clamped.toDouble()) }
-                }
+        }
+    }
+
+    fun commitPlaybackSpeed() {
+        if (isBoost2x) return
+        if (rememberSpeedPerChannelSetting || hasChannelSpeedOverride) {
+            val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() }
+            if (cid != null) {
+                hasChannelSpeedOverride = true
+                val target = speed.coerceIn(0.25f, 4.0f)
+                scope.launch { WeTubeRepository.setChannelSpeed(cid, target.toDouble()) }
             }
         }
+    }
+
+    fun setPlaybackSpeed(newSpeed: Float) {
+        previewPlaybackSpeed(newSpeed)
+        commitPlaybackSpeed()
     }
 
     fun setChannelSpeedOverride(enabled: Boolean) {
@@ -871,6 +942,15 @@ class PlayerController(context: Context) {
     fun restartFromBeginning() {
         resumedFromSecs = null
         seekToMs(0L)
+        val b = activeBundle
+        if (b != null && !isOfflineMode && !isLocalMusicMode) {
+            val dur = (durationMs / 1000.0).coerceAtLeast(b.durationSecs.toDouble())
+            scope.launch {
+                WeTubeRepository.recordProgress(b.video, 0.0, dur)
+                WeTubeRepository.webReportWatch("progress", b.video.id, 0.0, dur, isPlaying)
+                progressRevision++
+            }
+        }
     }
 
     fun startBoost2x() {
@@ -922,7 +1002,13 @@ class PlayerController(context: Context) {
     fun playQueueAt(index: Int) {
         if (index !in queue.indices) return
         queueIndex = index
-        playVideo(queue[index].id)
+        val vid = queue[index].id
+        val offlineItem = if (isOfflineMode) offlineQueueMap[vid] else null
+        if (offlineItem != null) {
+            playOffline(offlineItem, clearOfflineQueue = false)
+        } else {
+            playVideo(vid)
+        }
     }
 
     fun removeFromQueue(index: Int) {
@@ -959,6 +1045,7 @@ class PlayerController(context: Context) {
     }
 
     fun clearQueue() {
+        offlineQueueMap = emptyMap()
         queue = emptyList()
         queueIndex = -1
     }
@@ -1194,18 +1281,19 @@ class PlayerController(context: Context) {
             exoPlayer?.let { applyPlayerOptions(it) }
             return
         }
+        val wasPlaying = exoPlayer?.playWhenReady ?: isPlaying
         val resume = positionMs / 1000.0
         activeVideoHeight = 0
         val gen = ++loadGeneration
         loadJob?.cancel()
         loadJob = scope.launch {
             loading = true
-            WeTubeRepository.getWatchBundle(b.video.id, quality, audioOnly).onSuccess { nb ->
+            WeTubeRepository.getWatchBundleForDownload(b.video.id, quality, audioOnly).onSuccess { nb ->
                 if (gen != loadGeneration || isOfflineMode) return@onSuccess
                 loading = false
                 activeBundle = nb
                 currentQuality = nb.selectedQuality
-                exoPlayer?.let { attachMedia(it, nb, resume) }
+                exoPlayer?.let { attachMedia(it, nb, resume, autoPlay = wasPlaying) }
             }.onFailure {
                 if (gen == loadGeneration) loading = false
             }
@@ -1225,15 +1313,16 @@ class PlayerController(context: Context) {
             exoPlayer?.let { applyPlayerOptions(it) }
             return
         }
+        val wasPlaying = exo?.playWhenReady ?: isPlaying
         val resume = positionMs / 1000.0
         val targetAudioOnly = audioOnly
         val gen = ++loadGeneration
         loadJob?.cancel()
         loadJob = scope.launch {
-            WeTubeRepository.getWatchBundle(b.video.id, currentQuality, targetAudioOnly).onSuccess { nb ->
+            WeTubeRepository.getWatchBundleForDownload(b.video.id, currentQuality, targetAudioOnly).onSuccess { nb ->
                 if (gen != loadGeneration || isOfflineMode) return@onSuccess
                 activeBundle = nb
-                exoPlayer?.let { attachMedia(it, nb, resume) }
+                exoPlayer?.let { attachMedia(it, nb, resume, autoPlay = wasPlaying) }
             }.onFailure {
                 if (gen == loadGeneration) {
                     audioOnly = !targetAudioOnly
@@ -1317,8 +1406,10 @@ class PlayerController(context: Context) {
             scope.launch {
                 WeTubeRepository.recordProgress(b.video, pos, dur)
                 WeTubeRepository.webReportWatch("stop", b.video.id, pos, dur, false)
+                progressRevision++
             }
         }
+        offlineQueueMap = emptyMap()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         activeBundle = null
@@ -1664,10 +1755,8 @@ class PlayerController(context: Context) {
                                 ?: if (autoplayNext) bundle.related.firstOrNull()?.id else null
                             if (!nextId.isNullOrBlank() && nextId != bundle.video.id && nextId != prefetchedNextId) {
                                 prefetchedNextId = nextId
-                                val q = currentQuality
-                                val ao = audioOnly
                                 scope.launch {
-                                    runCatching { WeTubeRepository.getWatchBundleForDownload(nextId, q, ao) }
+                                    runCatching { WeTubeRepository.prefetchVideo(nextId) }
                                 }
                             }
                         }
@@ -1676,6 +1765,8 @@ class PlayerController(context: Context) {
                     if (tick % 25 == 0) {
                         val durSecs = (durationMs / 1000.0).coerceAtLeast(bundle.durationSecs.toDouble())
                         WeTubeRepository.recordProgress(bundle.video, posSecs, durSecs)
+                        WeTubeRepository.webReportWatch("progress", bundle.video.id, posSecs, durSecs, true)
+                        progressRevision++
                     }
                 }
             }
@@ -1690,6 +1781,7 @@ class PlayerController(context: Context) {
                     lastSkippedBackToSecs = seg.startSecs
                     exo.seekTo((seg.endSecs * 1000.0).toLong())
                     lastSkippedNotice = seg.categoryName
+                    scope.launch { runCatching { WeTubeRepository.sponsorViewed(seg.uuid) } }
                     break
                 }
             }

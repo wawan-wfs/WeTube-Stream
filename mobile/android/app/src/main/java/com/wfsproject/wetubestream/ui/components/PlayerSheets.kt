@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -66,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,10 +82,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,8 +100,10 @@ import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.player.PlayerStats
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -138,11 +146,11 @@ fun QueueBottomSheet(
     tr: (String) -> String,
     onDismiss: () -> Unit
 ) {
+    val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(220.dp, 420.dp)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
@@ -178,7 +186,7 @@ fun QueueBottomSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(380.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = sheetMaxH),
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     itemsIndexed(controller.queue) { idx, item ->
@@ -225,22 +233,22 @@ fun QueueBottomSheet(
                             IconButton(
                                 onClick = { controller.moveQueueItem(idx, idx - 1) },
                                 enabled = idx > 0,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.ArrowUpward, contentDescription = tr("mobile.queue") + " +", modifier = Modifier.size(18.dp))
                             }
                             IconButton(
                                 onClick = { controller.moveQueueItem(idx, idx + 1) },
                                 enabled = idx < controller.queue.lastIndex,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.ArrowDownward, contentDescription = tr("mobile.queue") + " -", modifier = Modifier.size(18.dp))
                             }
                             IconButton(
                                 onClick = { controller.removeFromQueue(idx) },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(17.dp))
+                                Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -257,11 +265,11 @@ fun SleepTimerSheet(
     onDismiss: () -> Unit
 ) {
     val activeLabel = controller.sleepTimerLabel
+    val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(220.dp, 420.dp)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
@@ -687,48 +695,96 @@ fun LiveChatSheet(
     channelId: String = "",
     videoId: String = "",
     signedIn: Boolean = false,
+    liveChatAllToken: String? = null,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var messages by remember(liveChatToken) { mutableStateOf<List<LiveChatMessageDto>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var useAllChat by remember(liveChatToken, liveChatAllToken) { mutableStateOf(false) }
+    val activeInitialToken = if (useAllChat && !liveChatAllToken.isNullOrBlank()) {
+        liveChatAllToken
+    } else {
+        liveChatToken
+    }
+    var messages by remember(activeInitialToken) { mutableStateOf<List<LiveChatMessageDto>>(emptyList()) }
+    var error by remember(activeInitialToken) { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var sendError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val nudgePoll = remember { Channel<Unit>(Channel.CONFLATED) }
+    val nearBottom by remember {
+        derivedStateOf {
+            val total = messages.size
+            if (total == 0) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 4
+            }
+        }
+    }
 
     var retrySeq by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(liveChatToken, retrySeq) {
+    LaunchedEffect(activeInitialToken, retrySeq) {
         error = null
-        var token: String? = liveChatToken
-        while (!token.isNullOrBlank()) {
+        var currentToken: String? = activeInitialToken
+        var failCount = 0
+        val backoffs = longArrayOf(4000L, 8000L, 15000L)
+        while (!currentToken.isNullOrBlank()) {
             var nextWait = 4000L
-            WeTubeRepository.getLiveChat(token).fold(
+            WeTubeRepository.getLiveChat(currentToken).fold(
                 onSuccess = { batch ->
+                    failCount = 0
                     error = null
                     if (batch.messages.isNotEmpty()) {
                         val existing = messages.map { it.id }.toHashSet()
                         val added = batch.messages.filter { it.id !in existing }
                         messages = (messages + added).takeLast(180)
                     }
-                    token = batch.next
+                    currentToken = batch.next
                     nextWait = batch.timeoutMs.coerceIn(2500L, 12000L)
                 },
                 onFailure = { e ->
-                    error = e.message
-                    token = null
+                    failCount++
+                    if (failCount >= 3) {
+                        error = e.message ?: "Live chat error"
+                        currentToken = null
+                    } else {
+                        nextWait = backoffs[(failCount - 1).coerceIn(0, backoffs.lastIndex)]
+                    }
                 }
             )
-            delay(nextWait)
+            if (!currentToken.isNullOrBlank()) {
+                withTimeoutOrNull(nextWait) { nudgePoll.receive() }
+            }
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        if (messages.isNotEmpty() && nearBottom) {
             runCatching { listState.animateScrollToItem(messages.lastIndex) }
         }
     }
+
+    val sendChat: () -> Unit = send@{
+        val text = draft.trim()
+        if (text.isEmpty() || sending) return@send
+        scope.launch {
+            sending = true
+            sendError = null
+            WeTubeRepository.authSendLiveChat(channelId, videoId, text).fold(
+                onSuccess = {
+                    draft = ""
+                    nudgePoll.trySend(Unit)
+                },
+                onFailure = { e ->
+                    sendError = e.message ?: "Failed to send message"
+                }
+            )
+            sending = false
+        }
+    }
+    val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(220.dp, 420.dp)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -741,7 +797,8 @@ fun LiveChatSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     tr("mobile.live_chat"),
@@ -749,6 +806,18 @@ fun LiveChatSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                if (!liveChatAllToken.isNullOrBlank()) {
+                    FilterChip(
+                        selected = !useAllChat,
+                        onClick = { useAllChat = false },
+                        label = { Text(tr("mobile.top_chat"), fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = useAllChat,
+                        onClick = { useAllChat = true },
+                        label = { Text(tr("mobile.live_chat_all"), fontSize = 11.sp) }
+                    )
+                }
                 Surface(color = YouTubeColors.LiveRed, shape = RoundedCornerShape(4.dp)) {
                     Text(
                         tr("mobile.live"),
@@ -781,56 +850,104 @@ fun LiveChatSheet(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxWidth().height(400.dp),
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(messages, key = { idx, m -> "lc_${m.id.ifBlank { m.author }}_$idx" }) { _, m ->
-                        val bg = if (!m.paid.isNullOrBlank()) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            Color.Transparent
+                error?.let { errMsg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { retrySeq++ }) {
+                            Text(tr("common.retry"))
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(bg)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            ChannelAvatar(name = m.author, avatarUrl = m.authorPhoto, size = 24.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        m.author,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = when (m.role) {
-                                            "owner" -> MaterialTheme.colorScheme.primary
-                                            "moderator" -> Color(0xFF3EA6FF)
-                                            "member" -> Color(0xFF2BA640)
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                    m.paid?.takeIf { it.isNotBlank() }?.let { amount ->
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
-                                            Text(
-                                                amount,
-                                                color = Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = sheetMaxH)) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(messages, key = { idx, m -> "lc_${m.id.ifBlank { m.author }}_$idx" }) { _, m ->
+                            val bg = if (!m.paid.isNullOrBlank()) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                Color.Transparent
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(bg)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                ChannelAvatar(name = m.author, avatarUrl = m.authorPhoto, size = 24.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            m.author,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = when (m.role) {
+                                                "owner" -> MaterialTheme.colorScheme.primary
+                                                "moderator" -> Color(0xFF3EA6FF)
+                                                "member" -> Color(0xFF2BA640)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                        m.paid?.takeIf { it.isNotBlank() }?.let { amount ->
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
+                                                Text(
+                                                    amount,
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                     }
+                                    Text(m.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                                 }
-                                Text(m.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
+                        }
+                    }
+                    if (!nearBottom && messages.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(999.dp),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp)
+                                .clickable {
+                                    scope.launch {
+                                        runCatching { listState.animateScrollToItem(messages.lastIndex) }
+                                    }
+                                }
+                        ) {
+                            Text(
+                                text = tr("mobile.jump_to_latest"),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
@@ -857,28 +974,13 @@ fun LiveChatSheet(
                         onValueChange = { draft = it },
                         placeholder = { Text(tr("mobile.send_chat_placeholder"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendChat() }),
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
                         enabled = !sending && draft.isNotBlank(),
-                        onClick = {
-                            val text = draft.trim()
-                            if (text.isEmpty() || sending) return@IconButton
-                            scope.launch {
-                                sending = true
-                                sendError = null
-                                WeTubeRepository.authSendLiveChat(channelId, videoId, text).fold(
-                                    onSuccess = {
-                                        draft = ""
-                                        retrySeq++
-                                    },
-                                    onFailure = { e ->
-                                        sendError = e.message ?: "Failed to send message"
-                                    }
-                                )
-                                sending = false
-                            }
-                        }
+                        onClick = sendChat
                     ) {
                         if (sending) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -906,6 +1008,13 @@ fun ChaptersBottomSheet(
 ) {
     val activeIdx = remember(chapters, currentPosSecs) {
         chapters.indexOfLast { it.startSecs.toLong() <= currentPosSecs }.coerceAtLeast(0)
+    }
+    val chListState = rememberLazyListState()
+    val chMaxH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(220.dp, 380.dp)
+    LaunchedEffect(Unit) {
+        if (chapters.isNotEmpty()) {
+            runCatching { chListState.scrollToItem(activeIdx) }
+        }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -935,7 +1044,8 @@ fun ChaptersBottomSheet(
             }
             HorizontalDivider()
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(360.dp),
+                state = chListState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = chMaxH),
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1036,8 +1146,9 @@ fun PlaybackSpeedSheet(
                 value = controller.speed.coerceIn(0.25f, 4.0f),
                 onValueChange = { raw ->
                     val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.25f, 4.0f)
-                    controller.setPlaybackSpeed(snapped)
+                    controller.previewPlaybackSpeed(snapped)
                 },
+                onValueChangeFinished = { controller.commitPlaybackSpeed() },
                 valueRange = 0.25f..4.0f,
                 colors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
@@ -1110,13 +1221,18 @@ fun StatsForNerdsOverlay(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.width(12.dp))
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = tr("common.cancel"),
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp).clickable(onClick = onClose)
-                )
+                Spacer(Modifier.width(8.dp))
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = tr("common.cancel"),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             val lines = listOf(

@@ -30,11 +30,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,13 +94,20 @@ fun SubscriptionsScreen(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     hideViewCounts: Boolean = false,
-    hideShorts: Boolean = false
+    hideShorts: Boolean = false,
+    refreshEpoch: Int = 0,
+    progressRevision: Int = 0,
+    onPlayQueue: (videos: List<VideoItem>, startIdx: Int, shuffle: Boolean) -> Unit = { vids, i, _ ->
+        vids.getOrNull(i)?.let(onPlayVideo)
+    }
 ) {
     val scope = rememberCoroutineScope()
     var selectedChannelId by remember { mutableStateOf<String?>(null) }
     var typeFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Videos, 2=Shorts, 3=Live
     var unwatchedOnly by remember { mutableStateOf(false) }
     var durationFilter by remember { mutableIntStateOf(0) } // 0=All, 1=<5m, 2=5-20m, 3=>20m
+    var sortMode by remember { mutableIntStateOf(0) } // 0=Newest, 1=Oldest, 2=Longest, 3=Shortest
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var feedQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var watchedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -155,8 +165,8 @@ fun SubscriptionsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (!loadedOnce) load(false)
+    LaunchedEffect(refreshEpoch, progressRevision) {
+        if (!loadedOnce || refreshEpoch > 0) load(refreshEpoch > 0)
         loadProfilesAndHistory()
     }
     LaunchedEffect(hideShorts) {
@@ -282,6 +292,34 @@ fun SubscriptionsScreen(
                         onClick = { durationFilter = if (durationFilter == dIdx) 0 else dIdx }
                     )
                 }
+                item(key = "sub_sort_chip") {
+                    Box {
+                        YouTubeCategoryChip(
+                            label = tr("mobile.sort"),
+                            selected = sortMode != 0,
+                            onClick = { sortMenuOpen = true }
+                        )
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false }
+                        ) {
+                            listOf(
+                                0 to tr("mobile.sort_newest"),
+                                1 to "Oldest",
+                                2 to tr("mobile.filter_long"),
+                                3 to tr("mobile.filter_short")
+                            ).forEach { (m, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(if (sortMode == m) "✓ $label" else label) },
+                                    onClick = {
+                                        sortMode = m
+                                        sortMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
             IconButton(
                 onClick = {
@@ -361,9 +399,9 @@ fun SubscriptionsScreen(
             profiles.firstOrNull { it.id == selectedProfileId }?.channels?.toHashSet()
         }
 
-        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels, hideShorts) {
+        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels, hideShorts, sortMode) {
             val q = feedQuery.trim()
-            feed.filter { v ->
+            val base = feed.filter { v ->
                 val chMatch = selectedChannelId == null || v.channelId == selectedChannelId
                 val grpMatch = selectedGroupChannels == null || (v.channelId != null && selectedGroupChannels.contains(v.channelId))
                 val shortsMatch = !hideShorts || !v.isShort
@@ -385,6 +423,29 @@ fun SubscriptionsScreen(
                     v.title.contains(q, ignoreCase = true) ||
                     v.channelName.contains(q, ignoreCase = true)
                 chMatch && grpMatch && shortsMatch && typeMatch && watchMatch && durMatch && qMatch
+            }
+            when (sortMode) {
+                1 -> base.reversed()
+                2 -> base.sortedByDescending { it.durationSecs ?: 0L }
+                3 -> base.sortedBy { it.durationSecs ?: Long.MAX_VALUE }
+                else -> base
+            }
+        }
+        if (visible.isNotEmpty() && !loading) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { onPlayQueue(visible, 0, false) }
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(tr("mobile.play_all"), fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 

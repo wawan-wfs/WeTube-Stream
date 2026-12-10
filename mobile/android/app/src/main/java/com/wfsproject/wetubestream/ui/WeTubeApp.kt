@@ -212,6 +212,8 @@ fun WeTubeApp(
     var showWebHistorySheet by remember { mutableStateOf(false) }
     var authSyncing by remember { mutableStateOf(false) }
     var accountPlaylists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
+    var feedEpoch by remember { mutableIntStateOf(0) }
+    var libraryEpoch by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(settings) {
         playerController.syncSettings(settings)
@@ -329,6 +331,34 @@ fun WeTubeApp(
         homeVideosByTab.clear()
         homeContByTab.clear()
         subsLoadedOnce = false
+        feedEpoch++
+        libraryEpoch++
+    }
+
+    val feedFilterSignature = remember(
+        settings.hideShorts,
+        settings.hideLive,
+        settings.hideWatchedInFeed,
+        settings.showContinueWatching,
+        settings.incognito,
+        settings.blockedKeywords,
+        settings.blockedChannels,
+        settings.region,
+        settings.contentLanguage
+    ) {
+        Triple(
+            listOf(settings.hideShorts, settings.hideLive, settings.hideWatchedInFeed, settings.showContinueWatching, settings.incognito),
+            settings.blockedKeywords to settings.blockedChannels,
+            settings.region to settings.contentLanguage
+        )
+    }
+    var feedFilterInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(feedFilterSignature) {
+        if (!feedFilterInitialized) {
+            feedFilterInitialized = true
+        } else {
+            refreshAuthAndFeed()
+        }
     }
 
     val triggerAccountSync: () -> Unit = {
@@ -599,7 +629,8 @@ fun WeTubeApp(
             onSyncAccount = triggerAccountSync,
             onSignOut = triggerSignOutGoogle,
             onConnectWebHistory = { showWebHistorySheet = true },
-            onDisconnectWeb = triggerDisconnectWeb
+            onDisconnectWeb = triggerDisconnectWeb,
+            onClearCaches = refreshAuthAndFeed
         )
     } else {
         Scaffold(
@@ -885,7 +916,9 @@ fun WeTubeApp(
                         } else null,
                         hideViewCounts = settings.hideViewCounts,
                         hideShorts = settings.hideShorts,
-                        showContinueWatching = !settings.incognito
+                        showContinueWatching = !settings.incognito && settings.showContinueWatching,
+                        refreshEpoch = feedEpoch,
+                        progressRevision = playerController.progressRevision
                     )
                     1 -> ShortsScreen(
                         controller = playerController,
@@ -932,13 +965,20 @@ fun WeTubeApp(
                             { v -> remoteController.queueAdd(v) }
                         } else null,
                         hideViewCounts = settings.hideViewCounts,
-                        hideShorts = settings.hideShorts
+                        hideShorts = settings.hideShorts,
+                        refreshEpoch = feedEpoch,
+                        progressRevision = playerController.progressRevision,
+                        onPlayQueue = playQueue
                     )
                     3 -> DownloadsScreen(
                         downloadManager = downloadManager,
                         tr = tr,
                         onPlayOffline = { item ->
                             playerController.playOffline(item)
+                            onWatchOpenChange(true)
+                        },
+                        onPlayOfflineQueue = { items, startIdx, shuffle ->
+                            playerController.playOfflineQueue(items, startIdx, shuffle)
                             onWatchOpenChange(true)
                         },
                         onOpenMusicGallery = { musicGalleryOpen = true }
@@ -973,7 +1013,9 @@ fun WeTubeApp(
                         hideViewCounts = settings.hideViewCounts,
                         authStatus = authStatus,
                         accountPlaylists = accountPlaylists,
-                        onOpenAccount = { showAccountQuickSheet = true }
+                        onOpenAccount = { showAccountQuickSheet = true },
+                        refreshEpoch = libraryEpoch,
+                        progressRevision = playerController.progressRevision
                     )
                 }
                 }

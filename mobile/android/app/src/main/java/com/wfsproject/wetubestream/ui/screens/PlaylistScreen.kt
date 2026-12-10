@@ -51,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +66,6 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
-import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -94,12 +92,15 @@ fun PlaylistScreen(
     var isSaved by remember(playlistId) { mutableStateOf(false) }
     var loading by remember(playlistId) { mutableStateOf(true) }
     var loadingMore by remember(playlistId) { mutableStateOf(false) }
+    var loadMoreError by remember(playlistId) { mutableStateOf<String?>(null) }
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
-    fun loadMore() {
+    fun loadMore(manualRetry: Boolean = false) {
         val tok = payload?.continuation ?: return
         if (loadingMore) return
+        if (!manualRetry && loadMoreError != null) return
+        loadMoreError = null
         loadingMore = true
         scope.launch {
             WeTubeRepository.getOnlinePlaylistMore(tok).fold(
@@ -113,7 +114,8 @@ fun PlaylistScreen(
                     }
                     loadingMore = false
                 },
-                onFailure = {
+                onFailure = { e ->
+                    loadMoreError = e.message ?: tr("common.retry")
                     loadingMore = false
                 }
             )
@@ -124,6 +126,7 @@ fun PlaylistScreen(
         scope.launch {
             loading = true
             error = null
+            loadMoreError = null
             WeTubeRepository.getOnlinePlaylist(playlistId).fold(
                 onSuccess = {
                     payload = it
@@ -168,7 +171,7 @@ fun PlaylistScreen(
 
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = YouTubeColors.Red)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
                 error != null || payload == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -184,14 +187,14 @@ fun PlaylistScreen(
                     val pl = payload!!
                     val info = pl.info
                     val listState = rememberLazyListState()
-                    LaunchedEffect(listState, pl.continuation, loadingMore) {
+                    LaunchedEffect(listState, pl.continuation, loadingMore, loadMoreError) {
                         snapshotFlow {
                             val total = listState.layoutInfo.totalItemsCount
                             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                            total > 0 && last >= total - 4
+                            total > 0 && last >= total - 4 && loadMoreError == null
                         }.distinctUntilChanged().collect { nearEnd ->
                             if (nearEnd && !pl.continuation.isNullOrBlank() && !loadingMore) {
-                                loadMore()
+                                loadMore(manualRetry = false)
                             }
                         }
                     }
@@ -423,12 +426,12 @@ fun PlaylistScreen(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        OutlinedButton(onClick = { loadMore() }, enabled = !loadingMore) {
+                                        OutlinedButton(onClick = { loadMore(manualRetry = true) }, enabled = !loadingMore) {
                                             if (loadingMore) {
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                                 Spacer(Modifier.width(8.dp))
                                             }
-                                            Text(tr("common.load_more"))
+                                            Text(if (loadMoreError != null) tr("common.retry") else tr("common.load_more"))
                                         }
                                     }
                                 }

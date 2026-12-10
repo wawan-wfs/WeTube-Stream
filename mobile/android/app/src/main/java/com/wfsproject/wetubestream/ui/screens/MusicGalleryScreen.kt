@@ -230,12 +230,20 @@ fun MusicGalleryScreen(
         }
     }
 
-    val groupItems = remember(categoryIdx, allCombined) {
-        when (categoryIdx) {
+    val groupItems = remember(categoryIdx, allCombined, searchQuery) {
+        val raw = when (categoryIdx) {
             1 -> allCombined.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
             2 -> allCombined.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
             3 -> allCombined.groupBy { it.folderName }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
             else -> emptyList()
+        }
+        val q = searchQuery.trim()
+        if (q.isEmpty()) raw else raw.filter { (name, tracks) ->
+            name.contains(q, ignoreCase = true) || tracks.any { t ->
+                t.title.contains(q, ignoreCase = true) ||
+                    t.artist.contains(q, ignoreCase = true) ||
+                    t.album.contains(q, ignoreCase = true)
+            }
         }
     }
 
@@ -392,7 +400,7 @@ fun MusicGalleryScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = YouTubeColors.Red)
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             tr("mobile.grant_audio_permission"),
@@ -402,7 +410,10 @@ fun MusicGalleryScreen(
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = { permissionLauncher.launch(LocalMusicLibrary.requiredAudioPermission()) },
-                            colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
                         ) {
                             Text(tr("common.ok"), fontSize = 12.sp)
                         }
@@ -1132,7 +1143,7 @@ private fun MusicNowPlayingSheet(
                 IconButton(onClick = { controller.cycleMusicRepeatMode() }) {
                     Icon(
                         if (controller.musicRepeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = tr("player.ab_loop"),
+                        contentDescription = if (controller.musicRepeatMode == 2) "Repeat one" else "Repeat",
                         tint = if (controller.musicRepeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -1289,14 +1300,14 @@ private fun MusicQueueSheet(
                                 )
                                 Text(track.artist, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = tr("mobile.queue") + " +", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = tr("mobile.queue") + " -", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
                             }
                         }
                     }

@@ -437,4 +437,34 @@ object WeTubeRepository {
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.webReportWatch(event, videoId, positionSecs, durationSecs, playing))
         }
+
+    suspend fun clearFeedCache(): Result<RemovedCountDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.clearFeedCache())
+        }
+
+    suspend fun clearStreamCache(): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.clearStreamCache())
+        }
+
+    suspend fun prefetchVideo(videoId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.prefetchVideo(videoId))
+        }
+
+    suspend fun sponsorViewed(uuid: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.sponsorViewed(uuid))
+        }
+
+    suspend fun resolveYouTubeUrl(url: String): Result<ResolvedUrlDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.resolveYouTubeUrl(url))
+        }
+
+    suspend fun getRelatedMore(continuation: String): Result<RelatedMoreDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getRelatedMore(continuation))
+        }
 }

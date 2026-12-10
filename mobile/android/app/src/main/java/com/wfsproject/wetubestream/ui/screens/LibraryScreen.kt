@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -38,7 +41,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WatchLater
@@ -70,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +89,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WatchInsightsDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
@@ -122,8 +129,11 @@ fun LibraryScreen(
     hideViewCounts: Boolean = false,
     authStatus: AuthStatusDto = AuthStatusDto(),
     accountPlaylists: List<PlaylistItem> = emptyList(),
-    onOpenAccount: () -> Unit = {}
+    onOpenAccount: () -> Unit = {},
+    refreshEpoch: Int = 0,
+    progressRevision: Int = 0
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var history by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
     var insights by remember { mutableStateOf(WatchInsightsDto()) }
@@ -134,6 +144,7 @@ fun LibraryScreen(
     var showFullHistory by remember { mutableStateOf(false) }
     var historyQuery by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
+    var notesQuery by remember { mutableStateOf("") }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var newPlName by remember { mutableStateOf("") }
     var showRenamePlaylist by remember { mutableStateOf(false) }
@@ -163,7 +174,7 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(Unit) { refreshAll() }
+    LaunchedEffect(refreshEpoch, progressRevision) { refreshAll() }
 
     val selPlaylist = selectedPlaylist
     BackHandler(enabled = selPlaylist != null) { selectedPlaylist = null }
@@ -237,9 +248,9 @@ fun LibraryScreen(
                                 }
                             },
                             enabled = idx > 0,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.ArrowUpward, contentDescription = tr("mobile.queue") + " +", modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = {
@@ -249,9 +260,9 @@ fun LibraryScreen(
                                 }
                             },
                             enabled = idx in 0 until playlistVideos.lastIndex,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.ArrowDownward, contentDescription = tr("mobile.queue") + " -", modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = {
@@ -261,9 +272,9 @@ fun LibraryScreen(
                                     WeTubeRepository.getPlaylists().onSuccess { playlists = it }
                                 }
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Delete, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
                         }
                     }
                     YouTubeVideoCard(
@@ -521,8 +532,17 @@ fun LibraryScreen(
         return
     }
 
+    val filteredNotes = remember(notes, notesQuery) {
+        val q = notesQuery.trim()
+        if (q.isEmpty()) notes else notes.filter {
+            it.videoTitle.contains(q, ignoreCase = true) ||
+                it.note.contains(q, ignoreCase = true) ||
+                it.channelName.contains(q, ignoreCase = true)
+        }
+    }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxHeight().widthIn(max = 1040.dp).fillMaxWidth(),
         contentPadding = PaddingValues(bottom = 96.dp)
     ) {
         item {
@@ -765,7 +785,7 @@ fun LibraryScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(tr("nav.playlists"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
-                IconButton(onClick = { showCreatePlaylist = true }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { showCreatePlaylist = true }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Default.Add, contentDescription = tr("lib.new_playlist"))
                 }
             }
@@ -963,22 +983,92 @@ fun LibraryScreen(
                             }
                         }
                     }
+                    if (insights.dailyActivity.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                        val recentDays = insights.dailyActivity.takeLast(14)
+                        val maxCount = (recentDays.maxOfOrNull { it.count } ?: 1).coerceAtLeast(1)
+                        Text(
+                            tr("hist.videos"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            recentDays.forEach { entry ->
+                                val barFrac = if (entry.count <= 0) 0.12f else (entry.count.toFloat() / maxCount.toFloat()).coerceIn(0.2f, 1f)
+                                val alpha = if (entry.count <= 0) 0.16f else (0.35f + 0.65f * barFrac)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(barFrac)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha))
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
         if (notes.isNotEmpty()) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("${tr("lib.notes_section")} (${notes.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${tr("lib.notes_section")} (${filteredNotes.size})",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val md = YouTubeUrlHelpers.formatAllNotesMarkdown(notes)
+                                if (md.isNotBlank()) {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, tr("lib.notes_section"))
+                                            putExtra(Intent.EXTRA_TEXT, md)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, tr("lib.notes_section")))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = tr("watch.share"))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = notesQuery,
+                        onValueChange = { notesQuery = it },
+                        placeholder = { Text(tr("topbar.search_placeholder")) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = if (notesQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { notesQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = tr("common.clear"))
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                    )
                 }
             }
-            items(notes, key = { it.id }) { n ->
+            items(filteredNotes, key = { it.id }) { n ->
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(12.dp),
@@ -994,7 +1084,32 @@ fun LibraryScreen(
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(n.videoTitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = YouTubeUrlHelpers.formatTimestampSecs(n.timestampSecs.toLong()),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    n.videoTitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
                             Text(n.note, style = MaterialTheme.typography.bodyMedium)
                         }
                         IconButton(onClick = {
@@ -1009,6 +1124,7 @@ fun LibraryScreen(
                 }
             }
         }
+    }
     }
 
     if (showCreatePlaylist) {

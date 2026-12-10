@@ -2,7 +2,6 @@ package com.wfsproject.wetubestream.ui.screens
 
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -91,6 +91,7 @@ import com.wfsproject.wetubestream.core.ChannelItem
 import com.wfsproject.wetubestream.core.PlaylistItem
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
@@ -99,33 +100,6 @@ import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-
-private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
-
-private fun extractDirectYouTubeVideoId(input: String, depth: Int = 0): String? {
-    if (depth > 1) return null
-    val clean = input.trim()
-    if (YT_ID_REGEX.matches(clean)) return clean
-    if (!clean.contains("youtube.com") && !clean.contains("youtu.be") && !clean.startsWith("wetube-stream://")) {
-        return null
-    }
-    return runCatching {
-        val uri = Uri.parse(if (clean.contains("://")) clean else "https://$clean")
-        if (uri.scheme == "wetube-stream" && depth == 0) {
-            val inner = uri.getQueryParameter("url") ?: uri.getQueryParameter("v")
-            if (!inner.isNullOrBlank()) return extractDirectYouTubeVideoId(inner, depth + 1)
-        }
-        uri.getQueryParameter("v")?.takeIf { YT_ID_REGEX.matches(it) }?.let { return it }
-        if (uri.host?.contains("youtu.be") == true) {
-            uri.pathSegments.firstOrNull()?.takeIf { YT_ID_REGEX.matches(it) }?.let { return it }
-        }
-        val segs = uri.pathSegments
-        val idx = segs.indexOfFirst { it == "shorts" || it == "live" || it == "embed" }
-        if (idx >= 0 && idx + 1 < segs.size) {
-            segs[idx + 1].takeIf { YT_ID_REGEX.matches(it) }
-        } else null
-    }.getOrNull()
-}
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -160,6 +134,7 @@ fun SearchScreen(
     var continuation by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -172,7 +147,7 @@ fun SearchScreen(
     fun submit(q: String) {
         val clean = q.trim()
         if (clean.isEmpty()) return
-        extractDirectYouTubeVideoId(clean)?.let { vid ->
+        YouTubeUrlHelpers.extractVideoId(clean)?.let { vid ->
             onPlayVideo(
                 VideoItem(
                     id = vid,
@@ -182,13 +157,44 @@ fun SearchScreen(
             )
             return
         }
+        YouTubeUrlHelpers.extractPlaylistId(clean)?.let { pid ->
+            onOpenPlaylist(pid)
+            return
+        }
         query = clean
         submitted = clean
         suggestions = emptyList()
         continuation = null
+        loadMoreError = null
         scope.launch {
             loading = true
             error = null
+            if (YouTubeUrlHelpers.isLikelyYouTubeUrl(clean)) {
+                val resolved = WeTubeRepository.resolveYouTubeUrl(clean).getOrNull()
+                when (resolved?.kind) {
+                    "video" -> if (resolved.id.isNotBlank()) {
+                        loading = false
+                        onPlayVideo(
+                            VideoItem(
+                                id = resolved.id,
+                                title = resolved.id,
+                                thumbnail = "https://i.ytimg.com/vi/${resolved.id}/hqdefault.jpg"
+                            )
+                        )
+                        return@launch
+                    }
+                    "playlist" -> if (resolved.id.isNotBlank()) {
+                        loading = false
+                        onOpenPlaylist(resolved.id)
+                        return@launch
+                    }
+                    "channel" -> if (resolved.id.isNotBlank()) {
+                        loading = false
+                        onOpenChannel(resolved.id)
+                        return@launch
+                    }
+                }
+            }
             WeTubeRepository.searchVideosFilteredV2(clean, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask).fold(
                 onSuccess = {
                     channels = it.channels.distinctBy { c -> c.id }
@@ -227,16 +233,23 @@ fun SearchScreen(
         }
     }
 
-    fun loadMore() {
+    fun loadMore(manualRetry: Boolean = false) {
         val tok = continuation ?: return
         if (loadingMore || submitted.isBlank()) return
+        if (!manualRetry && loadMoreError != null) return
+        loadMoreError = null
         scope.launch {
             loadingMore = true
-            WeTubeRepository.searchVideosFilteredV2(submitted, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask, tok).onSuccess { next ->
-                val existingIds = results.map { it.id }.toHashSet()
-                results = results + next.videos.filter { it.id !in existingIds }
-                continuation = next.continuation
-            }
+            WeTubeRepository.searchVideosFilteredV2(submitted, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask, tok).fold(
+                onSuccess = { next ->
+                    val existingIds = results.map { it.id }.toHashSet()
+                    results = results + next.videos.filter { it.id !in existingIds }
+                    continuation = next.continuation
+                },
+                onFailure = { e ->
+                    loadMoreError = e.message ?: tr("common.retry")
+                }
+            )
             loadingMore = false
         }
     }
@@ -334,6 +347,56 @@ fun SearchScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            val activeFilters = buildList<Pair<String, () -> Unit>> {
+                if (filterSort != 0) add(
+                    tr(
+                        when (filterSort) {
+                            1 -> "mobile.sort_date"
+                            2 -> "mobile.sort_views"
+                            else -> "mobile.sort_relevance"
+                        }
+                    ) to { filterSort = 0 }
+                )
+                if (filterDate != 0) add(
+                    tr(
+                        when (filterDate) {
+                            1 -> "mobile.filter_today"
+                            2 -> "mobile.filter_week"
+                            else -> "mobile.filter_month"
+                        }
+                    ) to { filterDate = 0 }
+                )
+                if (filterDuration != 0) add(
+                    tr(
+                        when (filterDuration) {
+                            1 -> "mobile.filter_short"
+                            2 -> "mobile.filter_medium"
+                            else -> "mobile.filter_long"
+                        }
+                    ) to { filterDuration = 0 }
+                )
+                if (filterKind != 0) add(
+                    tr(if (filterKind == 1) "nav.channel" else "nav.playlists") to { filterKind = 0 }
+                )
+                if (filterFeaturesMask != 0) add("HD / 4K / CC" to { filterFeaturesMask = 0 })
+            }
+            if (activeFilters.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    items(activeFilters) { (label, onClearChip) ->
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                onClearChip()
+                                if (submitted.isNotBlank()) submit(submitted)
+                            },
+                            label = { Text("$label ✕", fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
 
             if (query.isEmpty() && submitted.isEmpty() && searchHistory.isNotEmpty()) {
                 LazyColumn(
@@ -443,14 +506,14 @@ fun SearchScreen(
                 ) {
                     val isTabletSearch = maxWidth >= 600.dp
                     val listState = rememberLazyListState()
-                    LaunchedEffect(listState, continuation, loadingMore) {
+                    LaunchedEffect(listState, continuation, loadingMore, loadMoreError) {
                         snapshotFlow {
                             val total = listState.layoutInfo.totalItemsCount
                             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                            total > 0 && last >= total - 4
+                            total > 0 && last >= total - 4 && loadMoreError == null
                         }.distinctUntilChanged().collect { nearEnd ->
                             if (nearEnd && continuation != null && !loadingMore) {
-                                loadMore()
+                                loadMore(manualRetry = false)
                             }
                         }
                     }
@@ -585,8 +648,8 @@ fun SearchScreen(
                                     if (loadingMore) {
                                         CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
                                     } else {
-                                        OutlinedButton(onClick = { loadMore() }) {
-                                            Text(tr("common.load_more"))
+                                        OutlinedButton(onClick = { loadMore(manualRetry = true) }) {
+                                            Text(if (loadMoreError != null) tr("common.retry") else tr("common.load_more"))
                                         }
                                     }
                                 }
