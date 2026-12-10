@@ -1,9 +1,12 @@
 package com.wfsproject.wetubestream
 
+import com.wfsproject.wetubestream.remote.isValidRemoteHost
 import com.wfsproject.wetubestream.remote.parsePairUri
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemotePairUriTest {
@@ -41,5 +44,16 @@ class RemotePairUriTest {
         assertNull(parsePairUri("wetube://pair?port=38422&pin=111111"))
         assertNull(parsePairUri("wetube://pair?host=bad/host&port=38422"))
         assertNull(parsePairUri("wetube://pair?host=bad@host&port=38422"))
+        assertNull(parsePairUri("wetube://pair?host=evil.com&port=80&pin=123456"))
+        assertNull(parsePairUri("wetube://pair?host=8.8.8.8&port=38422&pin=123456"))
+        assertNull(parsePairUri("wetube://pair?host=169.254.169.254&port=80&pin=123456"))
+        assertNull(parsePairUri("wetube://pair?host=127.0.0.1&port=38422&pin=123456"))
+
+        assertTrue(isValidRemoteHost("192.168.1.55"))
+        assertTrue(isValidRemoteHost("10.0.2.2"))
+        assertTrue(isValidRemoteHost("172.16.4.10"))
+        assertTrue(isValidRemoteHost("my-pc.local"))
+        assertFalse(isValidRemoteHost("172.32.0.1"))
+        assertFalse(isValidRemoteHost("localhost"))
     }
 }

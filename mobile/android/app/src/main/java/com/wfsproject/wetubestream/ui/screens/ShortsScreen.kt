@@ -145,21 +145,28 @@ fun ShortsScreen(
     var commentsVideoTitle by remember { mutableStateOf("") }
     var handingOffToWatch by remember { mutableStateOf(false) }
     var loadingMoreShorts by remember { mutableStateOf(false) }
+    var shortsGen by remember { mutableIntStateOf(0) }
 
     fun loadInitial() {
+        val gen = ++shortsGen
         scope.launch {
             loading = true
+            loadingMoreShorts = false
             error = null
             WeTubeRepository.getShortsFeed("").fold(
                 onSuccess = { feed ->
-                    shorts = feed.videos
-                    continuation = feed.continuation
-                    onUpdateShortsCache(feed.videos, feed.continuation)
-                    loading = false
+                    if (gen == shortsGen) {
+                        shorts = feed.videos
+                        continuation = feed.continuation
+                        onUpdateShortsCache(feed.videos, feed.continuation)
+                        loading = false
+                    }
                 },
                 onFailure = { e ->
-                    error = e.message ?: "Could not load Shorts"
-                    loading = false
+                    if (gen == shortsGen) {
+                        error = e.message ?: "Could not load Shorts"
+                        loading = false
+                    }
                 }
             )
         }
@@ -227,18 +234,23 @@ fun ShortsScreen(
                     }
                     if (pagerState.currentPage >= shorts.size - 3 && continuation != null && !loadingMoreShorts) {
                         val tok = continuation ?: return@LaunchedEffect
+                        val gen = shortsGen
                         loadingMoreShorts = true
                         scope.launch {
                             try {
                                 WeTubeRepository.getShortsFeed(tok).onSuccess { more ->
-                                    val seen = shorts.map { it.id }.toHashSet()
-                                    val merged = shorts + more.videos.filter { it.id !in seen }
-                                    shorts = merged
-                                    continuation = more.continuation
-                                    onUpdateShortsCache(merged, more.continuation)
+                                    if (gen == shortsGen) {
+                                        val seen = shorts.map { it.id }.toHashSet()
+                                        val merged = shorts + more.videos.filter { it.id !in seen }
+                                        shorts = merged
+                                        continuation = more.continuation
+                                        onUpdateShortsCache(merged, more.continuation)
+                                    }
                                 }
                             } finally {
-                                loadingMoreShorts = false
+                                if (gen == shortsGen) {
+                                    loadingMoreShorts = false
+                                }
                             }
                         }
                     }

@@ -101,6 +101,7 @@ import com.wfsproject.wetubestream.core.LocaleOptionDto
 import com.wfsproject.wetubestream.core.LocaleOptionsPayload
 import com.wfsproject.wetubestream.core.SponsorStatsDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.WeTubeLogoMark
@@ -228,7 +229,10 @@ fun SettingsScreen(
             scope.launch {
                 val text = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            YouTubeUrlHelpers.readStreamBounded(stream, 32 * 1024 * 1024)
+                                .toString(Charsets.UTF_8)
+                        }
                     }.getOrNull()
                 }
                 if (text.isNullOrBlank()) {

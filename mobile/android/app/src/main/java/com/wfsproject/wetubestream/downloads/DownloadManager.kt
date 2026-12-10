@@ -14,6 +14,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -38,7 +39,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -119,6 +122,9 @@ class DownloadManager(context: Context) {
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val lastNotifyMs = ConcurrentHashMap<String, Long>()
     private val downloadSemaphore = Semaphore(permits = 2)
+    private val stateLock = Any()
+    private val indexWriteMutex = Mutex()
+    private var backingItems: List<DownloadItem> = emptyList()
     @Volatile
     private var lastIndexWriteMs: Long = 0L
     @Volatile
@@ -157,7 +163,7 @@ class DownloadManager(context: Context) {
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    val waiting = items.filter {
+                    val waiting = snapshotItems().filter {
                         (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) &&
                             it.errorMessage?.contains("Wi-Fi", ignoreCase = true) == true
                     }
@@ -188,7 +194,7 @@ class DownloadManager(context: Context) {
     }
 
     private fun syncForegroundService() {
-        val hasActive = items.any {
+        val hasActive = snapshotItems().any {
             it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
         }
         DownloadService.sync(appContext, hasActive)
@@ -351,10 +357,30 @@ class DownloadManager(context: Context) {
         return queued
     }
 
-    @Synchronized
+    private fun snapshotItems(): List<DownloadItem> = synchronized(stateLock) { backingItems }
+
+    private fun publishItems(snapshot: List<DownloadItem>) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            items = snapshot
+        } else {
+            scope.launch(Dispatchers.Main.immediate) {
+                items = snapshot
+            }
+        }
+    }
+
+    private fun scheduleSaveIndex(snapshot: List<DownloadItem>) {
+        scope.launch {
+            indexWriteMutex.withLock {
+                saveIndexDisk(snapshot)
+            }
+        }
+    }
+
     private fun loadIndex() {
         if (!indexFile.exists()) {
-            items = emptyList()
+            synchronized(stateLock) { backingItems = emptyList() }
+            publishItems(emptyList())
             return
         }
         val loaded = runCatching {
@@ -372,41 +398,52 @@ class DownloadManager(context: Context) {
                 item
             }
         }
-        items = normalized.sortedByDescending { it.createdAt }
-        if (changed) saveIndexLocked(items)
+        val sorted = normalized.sortedByDescending { it.createdAt }
+        synchronized(stateLock) { backingItems = sorted }
+        publishItems(sorted)
+        if (changed) saveIndexDisk(sorted)
     }
 
-    @Synchronized
     private fun updateItem(id: String, persistImmediately: Boolean = true, transform: (DownloadItem) -> DownloadItem) {
-        val updated = items.map { if (it.id == id) transform(it) else it }
-        items = updated
+        val updated = synchronized(stateLock) {
+            val next = backingItems.map { if (it.id == id) transform(it) else it }
+            backingItems = next
+            next
+        }
+        publishItems(updated)
         val now = System.currentTimeMillis()
         if (persistImmediately || now - lastIndexWriteMs >= 2000L) {
             lastIndexWriteMs = now
-            saveIndexLocked(updated)
+            scheduleSaveIndex(updated)
             if (persistImmediately) refreshStorageBytes()
         }
     }
 
-    @Synchronized
     private fun insertOrReplace(item: DownloadItem) {
-        val updated = listOf(item) + items.filterNot { it.id == item.id }
-        items = updated.sortedByDescending { it.createdAt }
+        val updated = synchronized(stateLock) {
+            val next = (listOf(item) + backingItems.filterNot { it.id == item.id }).sortedByDescending { it.createdAt }
+            backingItems = next
+            next
+        }
+        publishItems(updated)
         lastIndexWriteMs = System.currentTimeMillis()
-        saveIndexLocked(items)
+        scheduleSaveIndex(updated)
         refreshStorageBytes()
     }
 
-    @Synchronized
     private fun removeFromIndex(id: String) {
-        val updated = items.filterNot { it.id == id }
-        items = updated
+        val updated = synchronized(stateLock) {
+            val next = backingItems.filterNot { it.id == id }
+            backingItems = next
+            next
+        }
+        publishItems(updated)
         lastIndexWriteMs = System.currentTimeMillis()
-        saveIndexLocked(updated)
+        scheduleSaveIndex(updated)
         refreshStorageBytes()
     }
 
-    private fun saveIndexLocked(list: List<DownloadItem>) {
+    private fun saveIndexDisk(list: List<DownloadItem>) {
         runCatching {
             val tmp = File(indexFile.parentFile, "${indexFile.name}.tmp")
             tmp.writeText(json.encodeToString(list))
@@ -421,13 +458,13 @@ class DownloadManager(context: Context) {
         completedByVideoId[videoId]
 
     fun findActiveForVideo(videoId: String): DownloadItem? =
-        items.firstOrNull {
+        snapshotItems().firstOrNull {
             it.videoId == videoId &&
                 (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED)
         }
 
     fun refreshStorageBytes() {
-        val snapshot = items.filter { it.status == DownloadStatus.COMPLETED }
+        val snapshot = snapshotItems().filter { it.status == DownloadStatus.COMPLETED }
         scope.launch {
             val total = snapshot.sumOf { dirSize(File(it.localDir)) }
             val verifiedMap = buildMap {
@@ -614,12 +651,16 @@ class DownloadManager(context: Context) {
 
     fun deleteDownload(id: String) {
         pausedIds.remove(id)
-        jobs.remove(id)?.cancel()
+        val runningJob = jobs.remove(id)
+        runningJob?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
-        val item = items.firstOrNull { it.id == id }
+        val item = snapshotItems().firstOrNull { it.id == id }
         removeFromIndex(id)
         if (item != null && item.localDir.isNotBlank()) {
             scope.launch {
+                if (runningJob != null) {
+                    withTimeoutOrNull(1500L) { runningJob.join() }
+                }
                 runCatching { File(item.localDir).deleteRecursively() }
                 refreshStorageBytes()
             }
@@ -711,7 +752,7 @@ class DownloadManager(context: Context) {
                     } else {
                         downloadProgressive(id, bundle, dir, initial.audioOnly, initial.quality)
                     }
-                    items.firstOrNull { it.id == id }?.let { doneItem ->
+                    snapshotItems().firstOrNull { it.id == id }?.let { doneItem ->
                         postDownloadNotification(doneItem, finished = true)
                     }
                 }
@@ -745,8 +786,8 @@ class DownloadManager(context: Context) {
     private suspend fun downloadProgressive(id: String, bundle: WatchBundle, dir: File, audioOnly: Boolean, requestedQuality: Int) {
         val url = when {
             audioOnly -> bundle.audioUrl ?: bundle.muxedUrl
-            else -> bundle.muxedUrl ?: bundle.videoUrl ?: bundle.audioUrl
-        } ?: error("No downloadable stream URL available")
+            else -> bundle.muxedUrl
+        } ?: error("No downloadable muxed stream URL available")
 
         val actualQuality = if (!audioOnly && url == bundle.muxedUrl) {
             bundle.muxedHeight ?: 360
@@ -994,25 +1035,50 @@ class DownloadManager(context: Context) {
         }
     }
 
-    private fun isSafeDownloadUrl(url: String): Boolean {
-        return url.startsWith("https://") || url.startsWith("http://127.0.0.1:")
+    private fun openValidatedConnection(
+        initialUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        rangeHeader: String? = null
+    ): HttpURLConnection {
+        var cur = initialUrl
+        repeat(6) {
+            require(isSafeDownloadUrl(cur)) { "Unsafe URL scheme or host for download" }
+            val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                if (!rangeHeader.isNullOrBlank()) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) error("Empty redirect location")
+                cur = URI(cur).resolve(loc).toString()
+            } else {
+                return conn
+            }
+        }
+        error("Too many redirects during download")
     }
 
     private suspend fun fetchTextWithRetry(url: String): String = withContext(Dispatchers.IO) {
-        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme for download" }
+        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme or host for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContext.ensureActive()
             val result = try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                }
+                val conn = openValidatedConnection(url, connectTimeoutMs = 15_000, readTimeoutMs = 30_000)
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299) error("HTTP $code")
-                    Result.success(conn.inputStream.bufferedReader().use { it.readText() })
+                    val text = conn.inputStream.use { inp ->
+                        YouTubeUrlHelpers.readStreamBounded(inp, 8 * 1024 * 1024).toString(Charsets.UTF_8)
+                    }
+                    Result.success(text)
                 } finally {
                     conn.disconnect()
                 }
@@ -1034,28 +1100,27 @@ class DownloadManager(context: Context) {
         onBytes: ((Long, Long) -> Unit)? = null,
         preservePartOnCancel: () -> Boolean = { false }
     ) = withContext(Dispatchers.IO) {
-        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme for download" }
+        require(isSafeDownloadUrl(url)) { "Unsafe URL scheme or host for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContext.ensureActive()
             val tmp = File(target.parentFile, "${target.name}.part")
             val existingBytes = if (tmp.exists()) tmp.length() else 0L
             val result = try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 45_000
-                    instanceFollowRedirects = true
-                    if (existingBytes > 0L) {
-                        setRequestProperty("Range", "bytes=$existingBytes-")
-                    }
-                }
+                val range = if (existingBytes > 0L) "bytes=$existingBytes-" else null
+                val conn = openValidatedConnection(
+                    url,
+                    connectTimeoutMs = 15_000,
+                    readTimeoutMs = 45_000,
+                    rangeHeader = range
+                )
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299 && code != 206) error("HTTP $code")
                     val contentRange = conn.getHeaderField("Content-Range")
                     val rangeStartMatches = contentRange?.let { cr ->
                         Regex("""bytes\s+(\d+)-""").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull() == existingBytes
-                    } ?: true
+                    } ?: false
                     val append = (code == 206 && existingBytes > 0L && rangeStartMatches)
                     if (!append && tmp.exists()) {
                         runCatching { tmp.delete() }
@@ -1133,6 +1198,31 @@ class DownloadManager(context: Context) {
 
     companion object {
         private const val CHANNEL_ID = "wetube_downloads"
+        private val ALLOWED_HTTPS_DOMAINS = listOf(
+            "googlevideo.com",
+            "youtube.com",
+            "ytimg.com",
+            "ggpht.com",
+            "googleusercontent.com"
+        )
+
+        internal fun isSafeDownloadUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+            if (uri.userInfo != null) return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.trimEnd('.')?.lowercase() ?: return false
+            if (scheme == "http") {
+                return host == "127.0.0.1" && uri.port in 1..65535
+            }
+            if (scheme == "https") {
+                return ALLOWED_HTTPS_DOMAINS.any { domain ->
+                    host == domain || host.endsWith(".$domain")
+                }
+            }
+            return false
+        }
 
         fun formatBytes(bytes: Long): String {
             if (bytes < 1024) return "$bytes B"

@@ -166,8 +166,9 @@ class AppUpdater(private val appContext: Context) {
     }
 
     private fun openPage(url: String) {
+        val safeUrl = if (url == REPO_URL || url.startsWith("$REPO_URL/")) url else RELEASES_URL
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
@@ -394,10 +395,45 @@ class AppUpdater(private val appContext: Context) {
         return selectBestApk(parsed, supportedAbis)
     }
 
+    private fun isTrustedDownloadUrl(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+        val host = uri.host?.trimEnd('.')?.lowercase() ?: return false
+        return host == "github.com" ||
+            host == "githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+    }
+
+    private fun openTrustedDownloadConnection(initialUrl: String): HttpURLConnection {
+        var cur = initialUrl
+        repeat(6) {
+            require(isTrustedDownloadUrl(cur)) { "Untrusted update download URL host" }
+            val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "WeTubeStream-Android")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) error("Empty redirect location")
+                cur = URL(URL(cur), loc).toString()
+            } else {
+                return conn
+            }
+        }
+        error("Too many redirects while downloading update")
+    }
+
     private fun downloadVerifiedApk(
         asset: AndroidReleaseAsset,
         onProgress: (Float) -> Unit
     ): Result<File> = runCatching {
+        val wantSha = asset.sha256
+            ?.takeIf { it.length == 64 }
+            ?: error("Missing SHA-256 checksum for release asset")
         val dir = File(appContext.cacheDir, "updates")
         if (dir.exists()) {
             dir.listFiles()?.forEach { it.delete() }
@@ -405,12 +441,7 @@ class AppUpdater(private val appContext: Context) {
             dir.mkdirs()
         }
         val outFile = File(dir, asset.name)
-        val conn = (URL(asset.url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            setRequestProperty("User-Agent", "WeTubeStream-Android")
-        }
+        val conn = openTrustedDownloadConnection(asset.url)
         val code = conn.responseCode
         if (code !in 200..299) {
             conn.disconnect()
@@ -442,13 +473,10 @@ class AppUpdater(private val appContext: Context) {
             outFile.delete()
             error("Incomplete download")
         }
-        val wantSha = asset.sha256
-        if (wantSha != null) {
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (actualSha != wantSha) {
-                outFile.delete()
-                error("Checksum verification failed")
-            }
+        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+        if (actualSha != wantSha) {
+            outFile.delete()
+            error("Checksum verification failed")
         }
         outFile
     }
@@ -493,7 +521,7 @@ class AppUpdater(private val appContext: Context) {
         }.getOrNull()
         val installed = certDigestsFromPackageInfo(installedInfo)
         val archive = certDigestsFromPackageInfo(archiveInfo)
-        if (installed.isEmpty() || archive.isEmpty()) return true
+        if (installed.isEmpty() || archive.isEmpty()) return false
         return installed.any { it in archive }
     }
 

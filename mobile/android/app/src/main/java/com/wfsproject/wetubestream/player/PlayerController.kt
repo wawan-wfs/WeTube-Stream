@@ -1661,13 +1661,15 @@ class PlayerController(context: Context) {
         val nextList = musicQueue.toMutableList()
         if (oldIdx >= 0) {
             nextList.removeAt(oldIdx)
-            if (synced) exo!!.removeMediaItem(oldIdx)
+            if (synced) exo?.removeMediaItem(oldIdx)
         }
         val curIdx = if (current != null) nextList.indexOfFirst { it.contentUri == current.contentUri } else -1
         val insertIdx = if (curIdx >= 0) (curIdx + 1).coerceAtMost(nextList.size) else 0
         nextList.add(insertIdx, track)
         if (synced) {
-            exo!!.addMediaSource(insertIdx.coerceAtMost(exo.mediaItemCount), buildLocalMusicMediaSource(track))
+            exo?.let { p ->
+                p.addMediaSource(insertIdx.coerceAtMost(p.mediaItemCount), buildLocalMusicMediaSource(track))
+            }
         }
         musicQueue = nextList
         if (curIdx >= 0) musicQueueIndex = curIdx
@@ -1682,11 +1684,11 @@ class PlayerController(context: Context) {
         val nextList = musicQueue.toMutableList()
         if (oldIdx >= 0) {
             nextList.removeAt(oldIdx)
-            if (synced) exo!!.removeMediaItem(oldIdx)
+            if (synced) exo?.removeMediaItem(oldIdx)
         }
         nextList.add(track)
         if (synced) {
-            exo!!.addMediaSource(buildLocalMusicMediaSource(track))
+            exo?.addMediaSource(buildLocalMusicMediaSource(track))
         }
         musicQueue = nextList
         if (current != null) {
@@ -1710,10 +1712,11 @@ class PlayerController(context: Context) {
         }
         if (removedActive) {
             if (musicQueueIndex in musicQueue.indices) {
-                if (synced) {
-                    exo!!.removeMediaItem(index)
-                    exo.seekTo(musicQueueIndex, 0L)
-                    exo.playWhenReady = true
+                val p = if (synced) exo else null
+                if (p != null) {
+                    p.removeMediaItem(index)
+                    p.seekTo(musicQueueIndex, 0L)
+                    p.playWhenReady = true
                     loadMusicLyricsFor(musicQueue[musicQueueIndex])
                 } else {
                     playLocalMusicAt(musicQueueIndex)
@@ -1722,7 +1725,7 @@ class PlayerController(context: Context) {
                 stopAndClear()
             }
         } else if (synced) {
-            exo!!.removeMediaItem(index)
+            exo?.removeMediaItem(index)
         }
     }
 
@@ -1739,7 +1742,7 @@ class PlayerController(context: Context) {
             musicQueueIndex = nextList.indexOfFirst { it.contentUri == cur.contentUri }
         }
         if (synced) {
-            exo!!.moveMediaItem(from, to)
+            exo?.moveMediaItem(from, to)
         }
     }
 
@@ -1751,9 +1754,13 @@ class PlayerController(context: Context) {
         if (keep != null) {
             musicQueue = listOf(keep)
             musicQueueIndex = 0
-            if (synced && oldIdx >= 0 && exo!!.mediaItemCount > 1) {
-                if (oldIdx != 0) exo.moveMediaItem(oldIdx, 0)
-                exo.removeMediaItems(1, exo.mediaItemCount)
+            if (synced) {
+                exo?.let { p ->
+                    if (oldIdx >= 0 && p.mediaItemCount > 1) {
+                        if (oldIdx != 0) p.moveMediaItem(oldIdx, 0)
+                        p.removeMediaItems(1, p.mediaItemCount)
+                    }
+                }
             }
         } else {
             musicQueue = emptyList()
@@ -1773,11 +1780,13 @@ class PlayerController(context: Context) {
             musicQueue = if (cur != null) listOf(cur) + rest else rest
             musicQueueIndex = if (cur != null) 0 else -1
             if (synced) {
-                if (oldIdx != 0) exo!!.moveMediaItem(oldIdx, 0)
-                if (exo!!.mediaItemCount > 1) {
-                    exo.removeMediaItems(1, exo.mediaItemCount)
+                exo?.let { p ->
+                    if (oldIdx != 0) p.moveMediaItem(oldIdx, 0)
+                    if (p.mediaItemCount > 1) {
+                        p.removeMediaItems(1, p.mediaItemCount)
+                    }
+                    p.addMediaSources(rest.map { buildLocalMusicMediaSource(it) })
                 }
-                exo.addMediaSources(rest.map { buildLocalMusicMediaSource(it) })
             }
         }
     }

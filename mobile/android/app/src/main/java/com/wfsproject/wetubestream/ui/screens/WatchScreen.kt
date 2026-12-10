@@ -313,8 +313,10 @@ fun WatchScreen(
     var commentsSortTopToken by remember(bundle?.video?.id) { mutableStateOf<String?>(bundle?.commentsSortTop) }
     var commentsSortNewToken by remember(bundle?.video?.id) { mutableStateOf<String?>(bundle?.commentsSortNew) }
     var commentsSortIsNewest by remember(bundle?.video?.id) { mutableStateOf(false) }
-    var commentsLoading by remember { mutableStateOf(false) }
+    var commentsLoading by remember(bundle?.video?.id) { mutableStateOf(false) }
     var commentsLoadedOnce by remember(bundle?.video?.id) { mutableStateOf(false) }
+    var commentsError by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
+    var commentsReqGen by remember(bundle?.video?.id) { mutableIntStateOf(0) }
     var repliesByComment by remember(bundle?.video?.id) { mutableStateOf<Map<String, List<CommentDto>>>(emptyMap()) }
     var loadingRepliesId by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
 
@@ -326,10 +328,11 @@ fun WatchScreen(
     var relatedLoadMoreError by remember(bundle?.video?.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(bundle?.video?.id, bundle?.related) {
-        if (relatedVideos.isEmpty() && !bundle?.related.isNullOrEmpty()) {
-            relatedVideos = bundle!!.related.distinctBy { it.id }
+        val currentBundle = bundle
+        if (relatedVideos.isEmpty() && currentBundle != null && currentBundle.related.isNotEmpty()) {
+            relatedVideos = currentBundle.related.distinctBy { it.id }
             if (relatedCont == null) {
-                relatedCont = bundle.relatedContinuation
+                relatedCont = currentBundle.relatedContinuation
             }
         }
     }
@@ -357,7 +360,9 @@ fun WatchScreen(
                     }
                 }
             )
-            relatedLoadingMore = false
+            if (controller.activeBundle?.video?.id == reqVideoId) {
+                relatedLoadingMore = false
+            }
         }
     }
 
@@ -484,16 +489,30 @@ fun WatchScreen(
     }
 
     fun loadCommentsToken(tok: String) {
+        val reqVideoId = bundle?.video?.id ?: return
+        val gen = ++commentsReqGen
         commentsLoading = true
+        commentsError = null
         scope.launch {
-            WeTubeRepository.getComments(tok).onSuccess { page ->
-                comments = page.comments
-                commentsCont = page.continuation
-                if (!page.sortTopToken.isNullOrBlank()) commentsSortTopToken = page.sortTopToken
-                if (!page.sortNewToken.isNullOrBlank()) commentsSortNewToken = page.sortNewToken
-                commentsLoadedOnce = true
+            WeTubeRepository.getComments(tok).fold(
+                onSuccess = { page ->
+                    if (controller.activeBundle?.video?.id == reqVideoId && gen == commentsReqGen) {
+                        comments = page.comments
+                        commentsCont = page.continuation
+                        if (!page.sortTopToken.isNullOrBlank()) commentsSortTopToken = page.sortTopToken
+                        if (!page.sortNewToken.isNullOrBlank()) commentsSortNewToken = page.sortNewToken
+                        commentsLoadedOnce = true
+                    }
+                },
+                onFailure = { e ->
+                    if (controller.activeBundle?.video?.id == reqVideoId && gen == commentsReqGen) {
+                        commentsError = e.message ?: tr("common.retry")
+                    }
+                }
+            )
+            if (controller.activeBundle?.video?.id == reqVideoId && gen == commentsReqGen) {
+                commentsLoading = false
             }
-            commentsLoading = false
         }
     }
 
@@ -503,8 +522,9 @@ fun WatchScreen(
         } else {
             showCommentsSheet = true
         }
-        if (!commentsLoadedOnce && !bundle?.commentsToken.isNullOrBlank()) {
-            loadCommentsToken(bundle!!.commentsToken!!)
+        val tok = bundle?.commentsToken
+        if (!commentsLoadedOnce && !tok.isNullOrBlank()) {
+            loadCommentsToken(tok)
         }
     }
 
@@ -652,6 +672,18 @@ fun WatchScreen(
             Box(listModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
+        } else if (commentsError != null && comments.isEmpty()) {
+            Box(listModifier, contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(commentsError ?: "", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    bundle?.commentsToken?.takeIf { it.isNotBlank() }?.let { tok ->
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = { loadCommentsToken(tok) }) {
+                            Text(tr("common.retry"))
+                        }
+                    }
+                }
+            }
         } else if (displayedComments.isEmpty() && timedCommentsOnly) {
             Box(listModifier, contentAlignment = Alignment.Center) {
                 Text(
@@ -797,15 +829,21 @@ fun WatchScreen(
                     item {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             OutlinedButton(onClick = {
+                                val reqVideoId = bundle?.video?.id ?: return@OutlinedButton
+                                val gen = commentsReqGen
                                 if (!commentsLoading) {
                                     commentsLoading = true
                                     scope.launch {
                                         WeTubeRepository.getComments(nextTok).onSuccess { p ->
-                                            val existing = comments.map { it.id }.toHashSet()
-                                            comments = comments + p.comments.filter { it.id !in existing }
-                                            commentsCont = p.continuation
+                                            if (controller.activeBundle?.video?.id == reqVideoId && gen == commentsReqGen) {
+                                                val existing = comments.map { it.id }.toHashSet()
+                                                comments = comments + p.comments.filter { it.id !in existing }
+                                                commentsCont = p.continuation
+                                            }
                                         }
-                                        commentsLoading = false
+                                        if (controller.activeBundle?.video?.id == reqVideoId && gen == commentsReqGen) {
+                                            commentsLoading = false
+                                        }
                                     }
                                 }
                             }) {
@@ -943,13 +981,13 @@ fun WatchScreen(
                     )
                 }
 
-                val showArtwork = bundle != null &&
-                    bundle.video.thumbnail.isNotBlank() &&
-                    (controller.audioOnly || !controller.hasRenderedFirstFrame)
-                if (showArtwork) {
+                val artThumb = bundle?.video?.thumbnail?.takeIf {
+                    it.isNotBlank() && (controller.audioOnly || !controller.hasRenderedFirstFrame)
+                }
+                if (artThumb != null) {
                     AsyncImage(
-                        model = bundle!!.video.thumbnail,
-                        contentDescription = bundle.title,
+                        model = artThumb,
+                        contentDescription = bundle?.title.orEmpty(),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1583,9 +1621,10 @@ fun WatchScreen(
                                     )
                                 }
                                 val currentSecs = shownPosMs / 1000L
-                                val activeChapter = if (!settings.hideChapters && !bundle?.chapters.isNullOrEmpty()) {
-                                    bundle!!.chapters.lastOrNull { it.startSecs.toLong() <= currentSecs }
-                                        ?: bundle.chapters.first()
+                                val chapterList = bundle?.chapters.orEmpty()
+                                val activeChapter = if (!settings.hideChapters && chapterList.isNotEmpty()) {
+                                    chapterList.lastOrNull { it.startSecs.toLong() <= currentSecs }
+                                        ?: chapterList.first()
                                 } else null
                                 Box(
                                     modifier = Modifier
@@ -1771,8 +1810,8 @@ fun WatchScreen(
                                             selected = fullscreenDrawerTab == tabId,
                                             onClick = {
                                                 fullscreenDrawerTab = tabId
-                                                if (tabId == 2 && !commentsLoadedOnce && !bundle.commentsToken.isNullOrBlank()) {
-                                                    loadCommentsToken(bundle.commentsToken!!)
+                                                if (tabId == 2 && !commentsLoadedOnce) {
+                                                    bundle.commentsToken?.takeIf { it.isNotBlank() }?.let { loadCommentsToken(it) }
                                                 }
                                             },
                                             label = { Text(tabLabel, fontSize = 11.sp, maxLines = 1) }
@@ -3398,9 +3437,10 @@ fun WatchScreen(
         )
     }
 
-    if (showLiveChatSheet && !bundle?.liveChatToken.isNullOrBlank()) {
+    val chatToken = bundle?.liveChatToken
+    if (showLiveChatSheet && bundle != null && !chatToken.isNullOrBlank()) {
         LiveChatSheet(
-            liveChatToken = bundle!!.liveChatToken!!,
+            liveChatToken = chatToken,
             tr = tr,
             channelId = bundle.channelId,
             videoId = bundle.video.id,

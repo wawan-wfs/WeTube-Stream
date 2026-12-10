@@ -3,11 +3,15 @@ package com.wfsproject.wetubestream
 import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
+import com.wfsproject.wetubestream.downloads.DownloadManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 
 class YouTubeUrlAndNotesTest {
     @Test
@@ -89,5 +93,28 @@ class YouTubeUrlAndNotesTest {
         assertEquals(12.5, parsedShort[0].start, 0.001)
         assertEquals(15.0, parsedShort[0].end, 0.001)
         assertEquals("Short stamp cue", parsedShort[0].text)
+    }
+
+    @Test
+    fun readStreamBoundedRejectsOversizedInputsAndPreservesSmallOnes() {
+        val small = ByteArrayInputStream("hello".toByteArray(Charsets.UTF_8))
+        assertArrayEquals(
+            "hello".toByteArray(Charsets.UTF_8),
+            YouTubeUrlHelpers.readStreamBounded(small, 10)
+        )
+        val tooBig = ByteArrayInputStream(ByteArray(32) { 65 })
+        assertThrows(IllegalStateException::class.java) {
+            YouTubeUrlHelpers.readStreamBounded(tooBig, 16)
+        }
+    }
+
+    @Test
+    fun downloadUrlValidatorBlocksUserinfoSmugglingAndUntrustedHosts() {
+        assertTrue(DownloadManager.isSafeDownloadUrl("https://rr1---sn.googlevideo.com/videoplayback"))
+        assertTrue(DownloadManager.isSafeDownloadUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"))
+        assertTrue(DownloadManager.isSafeDownloadUrl("http://127.0.0.1:45123/h/1.m3u8"))
+        assertFalse(DownloadManager.isSafeDownloadUrl("http://127.0.0.1:80@evil.com/payload.mp4"))
+        assertFalse(DownloadManager.isSafeDownloadUrl("https://evil.com/googlevideo.com"))
+        assertFalse(DownloadManager.isSafeDownloadUrl("http://192.168.1.1/test.mp4"))
     }
 }

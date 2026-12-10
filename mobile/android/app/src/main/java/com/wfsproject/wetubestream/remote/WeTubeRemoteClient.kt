@@ -40,10 +40,23 @@ data class ParsedPairUri(
     val pin: String
 )
 
+private val MDNS_LOCAL_HOST_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.local$")
+
 internal fun isValidRemoteHost(host: String): Boolean {
     val h = host.trim()
     if (h.isEmpty() || h.length > 253) return false
-    return !h.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' || it == '@' || it.isISOControl() }
+    if (h.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' || it == '@' || it.isISOControl() }) {
+        return false
+    }
+    val parts = h.split('.')
+    if (parts.size == 4 && parts.all { it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) }) {
+        val octets = parts.mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
+        if (octets.size != 4) return false
+        val a = octets[0]
+        val b = octets[1]
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+    }
+    return MDNS_LOCAL_HOST_REGEX.matches(h)
 }
 
 fun parsePairUri(raw: String): ParsedPairUri? {
@@ -475,8 +488,10 @@ class RemoteController(context: Context) {
         fetchInfoResult(host, port, timeoutMs).getOrNull()
 
     private fun fetchInfoResult(host: String, port: Int, timeoutMs: Int): Result<DiscoveredDesktop> {
+        if (!isValidHost(host)) return Result.failure(IllegalArgumentException("Invalid LAN host"))
         return runCatching {
             val conn = (URL("http://$host:$port/api/info").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 requestMethod = "GET"
@@ -500,11 +515,13 @@ class RemoteController(context: Context) {
     }
 
     private fun pairWithDesktop(host: String, port: Int, pin: String): Result<PairResponseDto> = runCatching {
+        require(isValidHost(host)) { "Invalid LAN host" }
         val bytes = buildJsonObject {
             put("pin", pin)
             put("device_name", Build.MODEL ?: "Android")
         }.toString().toByteArray(Charsets.UTF_8)
         val conn = (URL("http://$host:$port/api/pair").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             connectTimeout = 2500
             readTimeout = 2500
             requestMethod = "POST"
@@ -529,8 +546,10 @@ class RemoteController(context: Context) {
     }
 
     private fun verifyToken(host: String, port: Int, token: String): Boolean {
+        if (!isValidHost(host)) return false
         return runCatching {
             val conn = (URL("http://$host:$port/api/state").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 1800
                 readTimeout = 1800
                 requestMethod = "GET"
@@ -546,8 +565,10 @@ class RemoteController(context: Context) {
     }
 
     private fun fetchState(host: String, port: Int): RemoteDesktopState? {
+        if (!isValidHost(host)) return null
         return runCatching {
             val conn = (URL("http://$host:$port/api/state").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 1800
                 readTimeout = 1800
                 requestMethod = "GET"
@@ -569,9 +590,11 @@ class RemoteController(context: Context) {
     }
 
     private fun postJson(host: String, port: Int, path: String, jsonBody: String, timeoutMs: Int): Boolean {
+        if (!isValidHost(host)) return false
         return runCatching {
             val bytes = jsonBody.toByteArray(Charsets.UTF_8)
             val conn = (URL("http://$host:$port$path").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 requestMethod = "POST"

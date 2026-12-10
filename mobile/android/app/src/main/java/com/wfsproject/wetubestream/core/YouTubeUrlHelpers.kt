@@ -262,6 +262,22 @@ object YouTubeUrlHelpers {
         return out
     }
 
+    fun readStreamBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val baos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes.toLong()) {
+                error("File exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
+    }
+
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrBlank()) return emptyMap()
         val out = LinkedHashMap<String, String>()

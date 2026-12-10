@@ -287,10 +287,8 @@ fun WebWatchHistoryLoginSheet(
                 val text = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val bytes = stream.readBytes()
-                            if (bytes.size > 4 * 1024 * 1024) {
-                                error("File too large (max 4 MiB)")
-                            }
+                            val bytes = com.wfsproject.wetubestream.core.YouTubeUrlHelpers
+                                .readStreamBounded(stream, 4 * 1024 * 1024)
                             bytes.toString(Charsets.UTF_8)
                         }
                     }.getOrNull()

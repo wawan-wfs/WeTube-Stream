@@ -112,7 +112,7 @@ fun HomeScreen(
     val continuation = cachedContByTab[selectedTab]
     var loading by remember(selectedTab) { mutableStateOf(videos.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
+    var loadingMore by remember(selectedTab) { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var loadGen by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -209,7 +209,9 @@ fun HomeScreen(
                     }
                 )
             } finally {
-                loadingMore = false
+                if (reqTab == selectedTab && gen == loadGen) {
+                    loadingMore = false
+                }
             }
         }
     }
