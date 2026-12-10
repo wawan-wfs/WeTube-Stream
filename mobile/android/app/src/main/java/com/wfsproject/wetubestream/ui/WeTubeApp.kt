@@ -1084,7 +1084,7 @@ fun WeTubeApp(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             FloatingGlassBottomNav(
@@ -1127,7 +1127,7 @@ fun WeTubeApp(
             modifier = Modifier.fillMaxSize()
         )
     }
-    val baseBarClearance = if (hasFloatingBottomBar) 94.dp else 12.dp
+    val baseBarClearance = if (hasFloatingBottomBar) 76.dp else 12.dp
     val overlayClearance = when {
         !miniVisible -> 0.dp
         activeMini != null -> (if (isTablet) 232.dp else 128.dp) + if (remoteController.isConnected) 56.dp else 0.dp
@@ -1535,7 +1535,7 @@ private fun PersistentMiniPlayerOverlay(
     val activeMusic = playerController.activeMusicTrack
     val density = LocalDensity.current
     val cfg = LocalConfiguration.current
-    val bottomClearance = if (hasFloatingBottomBar) 92.dp else 10.dp
+    val bottomClearance = if (hasFloatingBottomBar) 74.dp else 10.dp
     val remoteOffsetDp = if (remoteController.isConnected) 62.dp else 0.dp
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val horizDismissPx = with(density) { 112.dp.toPx() }
@@ -1941,7 +1941,7 @@ private fun FloatingGlassBottomNav(
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val capsuleShape = RoundedCornerShape(34.dp)
+    val capsuleShape = RoundedCornerShape(28.dp)
     val selectedPos = items.indexOfFirst { it.index == selectedTabIndex }
     val activeFraction = if (selectedPos >= 0 && items.isNotEmpty()) {
         (selectedPos + 0.5f) / items.size.toFloat()
@@ -1953,7 +1953,7 @@ private fun FloatingGlassBottomNav(
             .widthIn(max = maxWidthDp)
             .fillMaxWidth()
             .drawBehind {
-                val corner = 34.dp.toPx()
+                val corner = 28.dp.toPx()
                 if (selectedPos >= 0) {
                     drawCircle(
                         brush = Brush.radialGradient(
@@ -2029,7 +2029,7 @@ private fun FloatingGlassBottomNav(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { pos, entry ->
@@ -2037,7 +2037,7 @@ private fun FloatingGlassBottomNav(
                     Box(
                         modifier = Modifier
                             .width(1.dp)
-                            .height(34.dp)
+                            .height(26.dp)
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
@@ -2073,11 +2073,11 @@ private fun YouTubeNavItem(
     modifier: Modifier = Modifier,
     badgeCount: Int = 0
 ) {
-    val pillShape = RoundedCornerShape(20.dp)
+    val pillShape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 58.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(20.dp))
             .semantics {
                 role = Role.Tab
                 this.selected = selected
@@ -2086,14 +2086,14 @@ private fun YouTubeNavItem(
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+            modifier = Modifier.padding(top = 2.dp, bottom = 5.dp, start = 1.dp, end = 1.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(min = 52.dp)
-                    .height(32.dp)
+                    .widthIn(min = 46.dp)
+                    .height(26.dp)
                     .then(
                         if (selected) {
                             Modifier
@@ -2136,7 +2136,7 @@ private fun YouTubeNavItem(
                         imageVector = if (selected) selectedIcon else unselectedIcon,
                         contentDescription = label,
                         tint = if (selected) Color.White else Color(0xFFE2E8F0),
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 if (badgeCount > 0) {
@@ -2153,10 +2153,12 @@ private fun YouTubeNavItem(
                     iconContent()
                 }
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(1.dp))
             Text(
                 text = label,
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                letterSpacing = (-0.2).sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) Color.White else Color(0xB8CBD5E1),
                 maxLines = 1,
@@ -2167,17 +2169,17 @@ private fun YouTubeNavItem(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .width(34.dp)
-                    .height(3.dp)
+                    .width(28.dp)
+                    .height(2.5.dp)
                     .drawBehind {
                         drawRoundRect(
                             color = Color(0xAAFF1E3D),
-                            topLeft = Offset(-4.dp.toPx(), -1.dp.toPx()),
+                            topLeft = Offset(-3.dp.toPx(), -1.dp.toPx()),
                             size = size.copy(
-                                width = size.width + 8.dp.toPx(),
+                                width = size.width + 6.dp.toPx(),
                                 height = size.height + 2.dp.toPx()
                             ),
-                            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
                         )
                     }
                     .clip(RoundedCornerShape(50))
