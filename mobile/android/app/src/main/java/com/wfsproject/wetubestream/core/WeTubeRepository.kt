@@ -487,4 +487,29 @@ object WeTubeRepository {
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.dedupPlaylist(id))
         }
+
+    suspend fun encodePcmFileToMp3(
+        pcmPath: String,
+        mp3Path: String,
+        sampleRate: Int,
+        channels: Int,
+        bitrateKbps: Int = 192,
+        title: String = "",
+        artist: String = "",
+        album: String = "WeTube Stream"
+    ): Result<Long> =
+        withContext(Dispatchers.IO) {
+            unwrap(
+                NativeBridge.encodePcmFileToMp3(
+                    pcmPath,
+                    mp3Path,
+                    sampleRate,
+                    channels,
+                    bitrateKbps,
+                    title,
+                    artist,
+                    album
+                )
+            )
+        }
 }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -289,14 +290,40 @@ fun DownloadsScreen(
     }
 
     pendingDelete?.let { target ->
+        var deleteLocalFile by remember(target.id) { mutableStateOf(false) }
+        val hasPublicFile = !target.publicUri.isNullOrBlank() || target.localPlayPath.startsWith("content://")
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(tr("common.delete")) },
-            text = { Text("${target.title}\n\n${tr("mobile.delete_download_confirm")}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${target.title}\n\n${tr("mobile.delete_download_confirm")}")
+                    if (hasPublicFile) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { deleteLocalFile = !deleteLocalFile }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(
+                                checked = deleteLocalFile,
+                                onCheckedChange = { deleteLocalFile = it }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tr("mobile.delete_local_file"),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
-                        downloadManager.deleteDownload(target.id)
+                        downloadManager.deleteDownload(target.id, deleteDeviceFile = deleteLocalFile)
                         pendingDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -438,7 +465,18 @@ private fun DownloadRowCard(
                         Text(
                             text = "${tr("mobile.offline_ready")} • ${DownloadManager.formatBytes(item.downloadedBytes)}",
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    item.publicDisplayPath?.takeIf { it.isNotBlank() }?.let { pubPath ->
+                        Text(
+                            text = pubPath,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

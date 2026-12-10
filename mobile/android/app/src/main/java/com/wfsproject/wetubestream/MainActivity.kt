@@ -58,6 +58,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.CategoryDto
 import com.wfsproject.wetubestream.core.LanguageOption
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.player.PlayerController
@@ -138,6 +139,7 @@ class MainActivity : ComponentActivity() {
             var categories by remember { mutableStateOf<List<CategoryDto>>(emptyList()) }
             val uiPrefs = remember { getSharedPreferences("wetube_bootstrap", MODE_PRIVATE) }
             var dynamicColor by remember { mutableStateOf(uiPrefs.getBoolean("dynamic_color", false)) }
+            var tabletConfig by remember { mutableStateOf(TabletUiPrefs.load(uiPrefs)) }
 
             fun loadCore() {
                 scope.launch {
@@ -306,6 +308,11 @@ class MainActivity : ComponentActivity() {
                         onDynamicColorChange = { enabled ->
                             dynamicColor = enabled
                             uiPrefs.edit().putBoolean("dynamic_color", enabled).apply()
+                        },
+                        tabletConfig = tabletConfig,
+                        onTabletConfigChange = { next ->
+                            tabletConfig = next
+                            TabletUiPrefs.save(uiPrefs, next)
                         },
                         watchOpen = watchOpenState,
                         onWatchOpenChange = { watchOpenState = it },

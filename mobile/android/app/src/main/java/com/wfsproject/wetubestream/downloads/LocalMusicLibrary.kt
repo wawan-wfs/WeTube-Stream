@@ -140,12 +140,22 @@ object LocalMusicLibrary {
     fun fromOfflineDownloads(items: List<DownloadItem>): List<LocalAudioTrack> {
         return items.filter {
             it.status == DownloadStatus.COMPLETED &&
-                (it.audioOnly || it.localPlayPath.endsWith(".m4a", ignoreCase = true) ||
+                (it.audioOnly || it.audioFormat.equals("mp3", ignoreCase = true) ||
+                    it.localPlayPath.endsWith(".m4a", ignoreCase = true) ||
                     it.localPlayPath.endsWith(".mp3", ignoreCase = true)) &&
                 it.localPlayPath.isNotBlank() &&
-                File(it.localPlayPath).exists()
+                (it.localPlayPath.startsWith("content://") || File(it.localPlayPath).exists())
         }.map { item ->
-            val file = File(item.localPlayPath)
+            val playUri = if (item.localPlayPath.startsWith("content://") || item.localPlayPath.startsWith("file://")) {
+                item.localPlayPath
+            } else {
+                Uri.fromFile(File(item.localPlayPath)).toString()
+            }
+            val fileSize = if (item.localPlayPath.startsWith("content://")) {
+                item.downloadedBytes
+            } else {
+                item.downloadedBytes.coerceAtLeast(File(item.localPlayPath).length())
+            }
             val art = item.localThumbPath?.let { tp ->
                 val tf = File(tp)
                 if (tf.exists()) Uri.fromFile(tf).toString() else null
@@ -153,14 +163,14 @@ object LocalMusicLibrary {
             val stableId = -((item.id.hashCode().toLong() and 0x7FFFFFFFL) + 1L)
             LocalAudioTrack(
                 id = stableId,
-                contentUri = Uri.fromFile(file).toString(),
-                title = item.title.ifBlank { file.nameWithoutExtension },
+                contentUri = playUri,
+                title = item.title.ifBlank { item.videoId.ifBlank { "Audio" } },
                 artist = item.channelName.ifBlank { "WeTube Downloads" },
                 album = "WeTube Downloads",
                 albumId = 0L,
                 albumArtUri = art,
                 durationMs = (item.durationSecs * 1000L).coerceAtLeast(0L),
-                sizeBytes = item.downloadedBytes.coerceAtLeast(file.length()),
+                sizeBytes = fileSize,
                 folderName = "WeTube Downloads",
                 dateAdded = item.createdAt / 1000L,
                 isFromDownloads = true

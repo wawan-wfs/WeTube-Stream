@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -101,6 +102,8 @@ import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.LocaleOptionDto
 import com.wfsproject.wetubestream.core.LocaleOptionsPayload
 import com.wfsproject.wetubestream.core.SponsorStatsDto
+import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -123,6 +126,7 @@ private enum class SettingsCategory(
     val group: Int
 ) {
     General("sec.general", Icons.Default.Tune, 0),
+    TabletMode("mobile.tablet_mode", Icons.Default.TabletAndroid, 0),
     Playback("sec.player", Icons.Default.PlayCircle, 1),
     Captions("mobile.caption_styling", Icons.Default.ClosedCaption, 1),
     Downloads("sec.downloads", Icons.Default.Download, 1),
@@ -141,6 +145,8 @@ fun SettingsScreen(
     appUpdater: AppUpdater,
     dynamicColor: Boolean = false,
     onDynamicColorChange: (Boolean) -> Unit = {},
+    tabletConfig: TabletUiConfig = TabletUiConfig(),
+    onTabletConfigChange: (TabletUiConfig) -> Unit = {},
     tr: (String) -> String,
     onBack: (() -> Unit)? = null,
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
@@ -159,7 +165,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cfg = LocalConfiguration.current
-    val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
+    val isTablet = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletConfig)
 
     var selectedTabletCategory by rememberSaveable { mutableStateOf(SettingsCategory.General) }
     var selectedPhoneCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
@@ -256,6 +262,19 @@ fun SettingsScreen(
         SettingsCategory.General -> {
             val langName = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
             "$langName • ${settings.region} • ${settings.theme}"
+        }
+        SettingsCategory.TabletMode -> {
+            val layoutLbl = when (tabletConfig.layoutMode) {
+                "tablet" -> tr("mobile.tablet_layout_force_tablet")
+                "phone" -> tr("mobile.tablet_layout_force_phone")
+                else -> tr("mobile.tablet_layout_auto")
+            }
+            val navLbl = when (tabletConfig.navStyle) {
+                "bottom" -> tr("mobile.tablet_nav_bottom")
+                "rail" -> tr("mobile.tablet_nav_rail")
+                else -> tr("mobile.tablet_nav_auto")
+            }
+            "$layoutLbl • $navLbl"
         }
         SettingsCategory.Playback -> {
             val q = if (settings.defaultQuality == 0) tr("player.quality_auto") else "${settings.defaultQuality}p"
@@ -538,6 +557,103 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                SettingsCategory.TabletMode -> {
+                    item {
+                        Text(tr("mobile.tablet_layout_mode"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "auto" to tr("mobile.tablet_layout_auto"),
+                                "tablet" to tr("mobile.tablet_layout_force_tablet"),
+                                "phone" to tr("mobile.tablet_layout_force_phone")
+                            ).forEach { (key, label) ->
+                                YouTubeCategoryChip(
+                                    label = label,
+                                    selected = tabletConfig.layoutMode == key,
+                                    onClick = { onTabletConfigChange(tabletConfig.copy(layoutMode = key)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text(tr("mobile.tablet_nav_style"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "auto" to tr("mobile.tablet_nav_auto"),
+                                "bottom" to tr("mobile.tablet_nav_bottom"),
+                                "rail" to tr("mobile.tablet_nav_rail")
+                            ).forEach { (key, label) ->
+                                YouTubeCategoryChip(
+                                    label = label,
+                                    selected = tabletConfig.navStyle == key,
+                                    onClick = { onTabletConfigChange(tabletConfig.copy(navStyle = key)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text(tr("mobile.tablet_grid_columns"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to tr("player.quality_auto"),
+                                2 to "2",
+                                3 to "3",
+                                4 to "4"
+                            ).forEach { (cols, label) ->
+                                YouTubeCategoryChip(
+                                    label = label,
+                                    selected = tabletConfig.gridColumns == cols,
+                                    onClick = { onTabletConfigChange(tabletConfig.copy(gridColumns = cols)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text(tr("mobile.tablet_watch_layout"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "auto" to tr("player.quality_auto"),
+                                "two_pane" to tr("mobile.tablet_watch_two_pane"),
+                                "single" to tr("mobile.tablet_watch_single")
+                            ).forEach { (key, label) ->
+                                YouTubeCategoryChip(
+                                    label = label,
+                                    selected = tabletConfig.watchLayout == key,
+                                    onClick = { onTabletConfigChange(tabletConfig.copy(watchLayout = key)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text(tr("mobile.tablet_pip_size"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "compact" to "240dp",
+                                "standard" to "308dp",
+                                "large" to "364dp"
+                            ).forEach { (key, label) ->
+                                YouTubeCategoryChip(
+                                    label = label,
+                                    selected = tabletConfig.pipSize == key,
+                                    onClick = { onTabletConfigChange(tabletConfig.copy(pipSize = key)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        ToggleSettingRow(
+                            title = tr("mobile.tablet_top_search"),
+                            checked = tabletConfig.topSearchBar
+                        ) { checked ->
+                            onTabletConfigChange(tabletConfig.copy(topSearchBar = checked))
                         }
                     }
                 }
@@ -1237,6 +1353,13 @@ fun SettingsScreen(
                     "theme.high_contrast" to SettingsCategory.General,
                     "mobile.dynamic_color" to SettingsCategory.General,
                     "set.accent" to SettingsCategory.General,
+                    "mobile.tablet_mode" to SettingsCategory.TabletMode,
+                    "mobile.tablet_layout_mode" to SettingsCategory.TabletMode,
+                    "mobile.tablet_nav_style" to SettingsCategory.TabletMode,
+                    "mobile.tablet_grid_columns" to SettingsCategory.TabletMode,
+                    "mobile.tablet_watch_layout" to SettingsCategory.TabletMode,
+                    "mobile.tablet_pip_size" to SettingsCategory.TabletMode,
+                    "mobile.tablet_top_search" to SettingsCategory.TabletMode,
                     "player.quality" to SettingsCategory.Playback,
                     "mobile.default_speed" to SettingsCategory.Playback,
                     "mobile.remember_channel_speed" to SettingsCategory.Playback,

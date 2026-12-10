@@ -44,6 +44,7 @@ import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.LocalAudioTrack
 import com.wfsproject.wetubestream.downloads.LrcParser
 import com.wfsproject.wetubestream.downloads.LyricLine
+import com.wfsproject.wetubestream.downloads.MediaStorageExporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -618,8 +619,7 @@ class PlayerController(context: Context) {
     }
 
     fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true) {
-        val file = File(item.localPlayPath)
-        if (!file.exists()) {
+        if (item.localPlayPath.isBlank() || !MediaStorageExporter.existsUriOrFile(appContext, item.localPlayPath)) {
             error = "Downloaded file not found on device"
             return
         }
@@ -693,7 +693,11 @@ class PlayerController(context: Context) {
             .setTitle(item.title)
             .setArtist(item.channelName)
             .build()
-        val uri = Uri.fromFile(file)
+        val uri = if (item.localPlayPath.startsWith("content://") || item.localPlayPath.startsWith("file://")) {
+            Uri.parse(item.localPlayPath)
+        } else {
+            Uri.fromFile(File(item.localPlayPath))
+        }
         if (item.isHlsLocal) {
             val mediaItem = MediaItem.Builder()
                 .setUri(uri)
@@ -722,7 +726,11 @@ class PlayerController(context: Context) {
     }
 
     fun playOfflineQueue(items: List<DownloadItem>, startIndex: Int = 0, shuffle: Boolean = false) {
-        val valid = items.filter { it.videoId.isNotBlank() && File(it.localPlayPath).exists() }.distinctBy { it.videoId }
+        val valid = items.filter {
+            it.videoId.isNotBlank() &&
+                it.localPlayPath.isNotBlank() &&
+                MediaStorageExporter.existsUriOrFile(appContext, it.localPlayPath)
+        }.distinctBy { it.videoId }
         if (valid.isEmpty()) return
         val list = if (shuffle) valid.shuffled() else valid
         val idx = startIndex.coerceIn(0, list.lastIndex)

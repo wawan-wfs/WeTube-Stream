@@ -82,6 +82,7 @@ data class DownloadItem(
     val quality: Int = 720,
     val qualityLabel: String = "720p",
     val audioOnly: Boolean = false,
+    val audioFormat: String = "m4a",
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val progress: Float = 0f,
     val downloadedBytes: Long = 0L,
@@ -89,6 +90,8 @@ data class DownloadItem(
     val downloadedSegments: Int = 0,
     val localDir: String = "",
     val localPlayPath: String = "",
+    val publicUri: String? = null,
+    val publicDisplayPath: String? = null,
     val isHlsLocal: Boolean = false,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
@@ -334,8 +337,8 @@ class DownloadManager(context: Context) {
         }.getOrDefault(false)
     }
 
-    fun enqueueDownload(video: VideoItem, quality: Int = 720, audioOnly: Boolean = false) {
-        startDownload(video, quality, audioOnly)
+    fun enqueueDownload(video: VideoItem, quality: Int = 720, audioOnly: Boolean = false, audioFormat: String = "m4a") {
+        startDownload(video, quality, audioOnly, audioFormat)
     }
 
     fun runSmartDownloads(candidates: List<VideoItem>, quality: Int = 720): Int {
@@ -402,6 +405,36 @@ class DownloadManager(context: Context) {
         synchronized(stateLock) { backingItems = sorted }
         publishItems(sorted)
         if (changed) saveIndexDisk(sorted)
+        mergeDiscoveredPublicMedia()
+    }
+
+    private fun mergeDiscoveredPublicMedia() {
+        scope.launch {
+            val discovered = MediaStorageExporter.discoverPublicWeTubeMedia(appContext)
+            if (discovered.isEmpty()) return@launch
+            val merged = synchronized(stateLock) {
+                val existingPaths = backingItems.flatMapTo(HashSet()) { item ->
+                    listOfNotNull(
+                        item.publicUri?.takeIf { it.isNotBlank() },
+                        item.localPlayPath.takeIf { it.isNotBlank() },
+                        item.publicDisplayPath?.takeIf { it.isNotBlank() }
+                    )
+                }
+                val additions = discovered.filter { pub ->
+                    pub.localPlayPath !in existingPaths &&
+                        (pub.publicDisplayPath == null || pub.publicDisplayPath !in existingPaths)
+                }
+                if (additions.isEmpty()) return@synchronized null
+                val next = (backingItems + additions).sortedByDescending { it.createdAt }
+                backingItems = next
+                next
+            }
+            if (merged != null) {
+                publishItems(merged)
+                scheduleSaveIndex(merged)
+                refreshStorageBytes()
+            }
+        }
     }
 
     private fun updateItem(id: String, persistImmediately: Boolean = true, transform: (DownloadItem) -> DownloadItem) {
@@ -466,10 +499,16 @@ class DownloadManager(context: Context) {
     fun refreshStorageBytes() {
         val snapshot = snapshotItems().filter { it.status == DownloadStatus.COMPLETED }
         scope.launch {
-            val total = snapshot.sumOf { dirSize(File(it.localDir)) }
+            val total = snapshot.sumOf { item ->
+                val priv = if (item.localDir.isNotBlank()) dirSize(File(item.localDir)) else 0L
+                val pub = item.publicUri?.takeIf { it.isNotBlank() }?.let {
+                    MediaStorageExporter.querySizeUriOrFile(appContext, it)
+                } ?: 0L
+                priv + pub
+            }
             val verifiedMap = buildMap {
                 snapshot.forEach { item ->
-                    if (item.localPlayPath.isNotBlank() && File(item.localPlayPath).exists()) {
+                    if (item.localPlayPath.isNotBlank() && MediaStorageExporter.existsUriOrFile(appContext, item.localPlayPath)) {
                         putIfAbsent(item.videoId, item)
                     }
                 }
@@ -489,13 +528,14 @@ class DownloadManager(context: Context) {
         return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
     }
 
-    fun startDownload(video: VideoItem, quality: Int, audioOnly: Boolean) {
+    fun startDownload(video: VideoItem, quality: Int, audioOnly: Boolean, audioFormat: String = "m4a") {
         if (video.id.isBlank()) return
         val existingActive = findActiveForVideo(video.id)
         if (existingActive != null) return
 
+        val normAudioFmt = if (audioFormat.equals("mp3", ignoreCase = true)) "mp3" else "m4a"
         val safeVid = video.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32).ifBlank { "video" }
-        val label = if (audioOnly) "Audio" else "${if (quality > 0) quality else 720}p"
+        val label = if (audioOnly) normAudioFmt.uppercase() else "${if (quality > 0) quality else 720}p"
         val id = "${safeVid}_${UUID.randomUUID().toString().take(8)}"
         val candidateDir = File(rootDir, id)
         val safeDir = runCatching {
@@ -515,6 +555,7 @@ class DownloadManager(context: Context) {
                 quality = if (quality > 0) quality else 720,
                 qualityLabel = label,
                 audioOnly = audioOnly,
+                audioFormat = if (audioOnly) normAudioFmt else "mp4",
                 status = DownloadStatus.PAUSED,
                 progress = 0f,
                 localDir = safeDir.absolutePath,
@@ -535,6 +576,7 @@ class DownloadManager(context: Context) {
             quality = if (quality > 0) quality else 720,
             qualityLabel = label,
             audioOnly = audioOnly,
+            audioFormat = if (audioOnly) normAudioFmt else "mp4",
             status = DownloadStatus.QUEUED,
             progress = 0f,
             localDir = safeDir.absolutePath
@@ -649,19 +691,28 @@ class DownloadManager(context: Context) {
         syncForegroundService()
     }
 
-    fun deleteDownload(id: String) {
+    fun deleteDownload(id: String, deleteDeviceFile: Boolean = false) {
         pausedIds.remove(id)
         val runningJob = jobs.remove(id)
         runningJob?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val item = snapshotItems().firstOrNull { it.id == id }
         removeFromIndex(id)
-        if (item != null && item.localDir.isNotBlank()) {
+        if (item != null) {
             scope.launch {
                 if (runningJob != null) {
                     withTimeoutOrNull(1500L) { runningJob.join() }
                 }
-                runCatching { File(item.localDir).deleteRecursively() }
+                if (item.localDir.isNotBlank()) {
+                    runCatching { File(item.localDir).deleteRecursively() }
+                }
+                if (deleteDeviceFile) {
+                    val pub = item.publicUri?.takeIf { it.isNotBlank() }
+                        ?: item.localPlayPath.takeIf { it.startsWith("content://") }
+                    if (!pub.isNullOrBlank()) {
+                        MediaStorageExporter.deletePublicUri(appContext, pub)
+                    }
+                }
                 refreshStorageBytes()
             }
         }
@@ -743,14 +794,27 @@ class DownloadManager(context: Context) {
                         )
                     }
 
-                    val muxedH = bundle.muxedHeight ?: 360
-                    val preferHls = !bundle.hlsUrl.isNullOrBlank() &&
-                        (bundle.hlsOnly || bundle.muxedUrl.isNullOrBlank() || (!initial.audioOnly && initial.quality > muxedH))
-
-                    if (preferHls) {
-                        downloadHls(id, bundle, dir, initial.audioOnly, initial.quality)
+                    if (initial.audioOnly) {
+                        downloadAudioWithExport(initial, bundle, dir)
                     } else {
-                        downloadProgressive(id, bundle, dir, initial.audioOnly, initial.quality)
+                        val muxedH = bundle.muxedHeight ?: 360
+                        val canDashMux = !bundle.videoUrl.isNullOrBlank() &&
+                            !bundle.audioUrl.isNullOrBlank() &&
+                            (bundle.muxedUrl.isNullOrBlank() || initial.quality > muxedH)
+                        val dashOk = if (canDashMux) {
+                            downloadDashMuxToMp4(id, bundle, dir, initial.quality)
+                        } else {
+                            false
+                        }
+                        if (!dashOk) {
+                            val preferHls = !bundle.hlsUrl.isNullOrBlank() &&
+                                (bundle.hlsOnly || bundle.muxedUrl.isNullOrBlank() || initial.quality > muxedH)
+                            if (preferHls) {
+                                downloadHls(id, bundle, dir, false, initial.quality)
+                            } else {
+                                downloadProgressive(id, bundle, dir, false, initial.quality)
+                            }
+                        }
                     }
                     snapshotItems().firstOrNull { it.id == id }?.let { doneItem ->
                         postDownloadNotification(doneItem, finished = true)
@@ -783,6 +847,240 @@ class DownloadManager(context: Context) {
         jobs[initial.id] = job
     }
 
+    private suspend fun exportCompletedMedia(
+        id: String,
+        dir: File,
+        mediaFile: File,
+        ext: String,
+        mimeType: String,
+        audioOnly: Boolean,
+        actualQuality: Int,
+        qualityLabel: String
+    ) {
+        val snap = snapshotItems().firstOrNull { it.id == id }
+        val title = snap?.title.orEmpty().ifBlank { id }
+        val artist = snap?.channelName.orEmpty().ifBlank { MediaStorageExporter.SUBDIR_NAME }
+        val durMs = (snap?.durationSecs ?: 0L) * 1000L
+        val vidId = snap?.videoId.orEmpty().ifBlank { id }
+        val displayName = MediaStorageExporter.buildPublicDisplayName(
+            title = title,
+            videoId = vidId,
+            ext = ext,
+            audioOnly = audioOnly,
+            quality = actualQuality
+        )
+        val exported = withContext(Dispatchers.IO) {
+            MediaStorageExporter.exportToPublicStorage(
+                context = appContext,
+                sourceFile = mediaFile,
+                displayName = displayName,
+                mimeType = mimeType,
+                isAudio = audioOnly,
+                title = title,
+                artist = artist,
+                durationMs = durMs
+            )
+        }
+        val finalSize = mediaFile.length()
+        if (exported != null) {
+            val (pubUri, pubDisplay) = exported
+            runCatching { mediaFile.delete() }
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    progress = 1f,
+                    quality = actualQuality,
+                    qualityLabel = qualityLabel,
+                    audioFormat = ext,
+                    downloadedBytes = finalSize,
+                    localPlayPath = pubUri,
+                    publicUri = pubUri,
+                    publicDisplayPath = pubDisplay,
+                    isHlsLocal = false,
+                    errorMessage = null
+                )
+            }
+        } else {
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED,
+                    progress = 1f,
+                    quality = actualQuality,
+                    qualityLabel = qualityLabel,
+                    audioFormat = ext,
+                    downloadedBytes = finalSize,
+                    localPlayPath = mediaFile.absolutePath,
+                    isHlsLocal = false,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    private suspend fun downloadDashMuxToMp4(id: String, bundle: WatchBundle, dir: File, targetQuality: Int): Boolean {
+        val vUrl = bundle.videoUrl ?: return false
+        val aUrl = bundle.audioUrl ?: return false
+        val vTmp = File(dir, "dash_video.tmp")
+        val aTmp = File(dir, "dash_audio.tmp")
+        val mp4Out = File(dir, "media.mp4")
+        return try {
+            downloadSingleFile(
+                url = vUrl,
+                target = vTmp,
+                onBytes = { downloaded, total ->
+                    val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.65f else 0.1f
+                    updateItem(id, persistImmediately = false) {
+                        val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = targetQuality, qualityLabel = "${targetQuality}p MP4")
+                        postDownloadNotification(updated)
+                        updated
+                    }
+                },
+                preservePartOnCancel = { pausedIds.contains(id) }
+            )
+            downloadSingleFile(
+                url = aUrl,
+                target = aTmp,
+                onBytes = { downloaded, total ->
+                    val p = 0.65f + (if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.25f else 0.1f)
+                    updateItem(id, persistImmediately = false) {
+                        val updated = it.copy(downloadedBytes = vTmp.length() + downloaded, progress = p)
+                        postDownloadNotification(updated)
+                        updated
+                    }
+                },
+                preservePartOnCancel = { pausedIds.contains(id) }
+            )
+            updateItem(id, persistImmediately = false) {
+                it.copy(progress = 0.94f, qualityLabel = "${targetQuality}p MP4")
+            }
+            val muxed = withContext(Dispatchers.IO) {
+                MediaStorageExporter.remuxToMp4(vTmp, aTmp, mp4Out)
+            }
+            if (muxed) {
+                runCatching { vTmp.delete() }
+                runCatching { aTmp.delete() }
+                exportCompletedMedia(
+                    id = id,
+                    dir = dir,
+                    mediaFile = mp4Out,
+                    ext = "mp4",
+                    mimeType = "video/mp4",
+                    audioOnly = false,
+                    actualQuality = targetQuality,
+                    qualityLabel = "${targetQuality}p MP4"
+                )
+                true
+            } else {
+                runCatching { vTmp.delete() }
+                runCatching { aTmp.delete() }
+                runCatching { mp4Out.delete() }
+                false
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            runCatching { mp4Out.delete() }
+            false
+        }
+    }
+
+    private suspend fun downloadAudioWithExport(initial: DownloadItem, bundle: WatchBundle, dir: File) {
+        val id = initial.id
+        val wantMp3 = initial.audioFormat.equals("mp3", ignoreCase = true)
+        val rawSource = File(dir, "raw_audio.tmp")
+        val directUrl = bundle.audioUrl ?: bundle.muxedUrl
+        if (directUrl != null) {
+            val scale = if (wantMp3) 0.72f else 0.90f
+            downloadSingleFile(
+                url = directUrl,
+                target = rawSource,
+                onBytes = { downloaded, total ->
+                    val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * scale else 0.1f
+                    updateItem(id, persistImmediately = false) {
+                        val updated = it.copy(downloadedBytes = downloaded, progress = p)
+                        postDownloadNotification(updated)
+                        updated
+                    }
+                },
+                preservePartOnCancel = { pausedIds.contains(id) }
+            )
+        } else {
+            // Fallback to HLS audio stream concatenation when direct progressive audio isn't exposed
+            val masterUrl = bundle.hlsUrl ?: error("No downloadable audio stream URL available")
+            val masterText = fetchTextWithRetry(masterUrl)
+            val lines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val audioEntry = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA") && it.contains("TYPE=AUDIO") }
+            val audioUri = audioEntry?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
+                ?: masterUrl
+            val plText = if (audioUri == masterUrl) masterText else fetchTextWithRetry(audioUri)
+            val (localLines, segTasks) = rewriteMediaPlaylist(plText, audioUri, "a")
+            executeSegmentTasks(id, dir, segTasks)
+            val okConcat = withContext(Dispatchers.IO) {
+                MediaStorageExporter.concatSegmentsToFile(dir, localLines, rawSource)
+            }
+            if (!okConcat) error("Failed to assemble HLS audio segments")
+        }
+
+        val snap = snapshotItems().firstOrNull { it.id == id }
+        val title = snap?.title.orEmpty().ifBlank { bundle.title }
+        val artist = snap?.channelName.orEmpty().ifBlank { bundle.channelName }
+
+        var finalFile: File? = null
+        var finalExt = "m4a"
+        var finalMime = "audio/mp4"
+
+        if (wantMp3) {
+            updateItem(id, persistImmediately = false) {
+                it.copy(progress = 0.80f, qualityLabel = "MP3...")
+            }
+            val mp3Out = File(dir, "media.mp3")
+            val okMp3 = withContext(Dispatchers.IO) {
+                MediaStorageExporter.transcodeAudioToMp3(
+                    sourceFile = rawSource,
+                    outMp3 = mp3Out,
+                    title = title,
+                    artist = artist
+                )
+            }
+            if (okMp3) {
+                finalFile = mp3Out
+                finalExt = "mp3"
+                finalMime = "audio/mpeg"
+            }
+        }
+
+        if (finalFile == null) {
+            val m4aOut = File(dir, "media.m4a")
+            val remuxedM4a = withContext(Dispatchers.IO) {
+                MediaStorageExporter.remuxToM4a(rawSource, m4aOut)
+            }
+            if (!remuxedM4a) {
+                if (!rawSource.renameTo(m4aOut)) {
+                    rawSource.copyTo(m4aOut, overwrite = true)
+                }
+            }
+            finalFile = m4aOut
+            finalExt = "m4a"
+            finalMime = "audio/mp4"
+        }
+
+        runCatching { rawSource.delete() }
+        dir.listFiles()?.filter {
+            it.name.startsWith("a_seg_") || it.name.startsWith("a_init_") || it.name.endsWith(".part")
+        }?.forEach { runCatching { it.delete() } }
+
+        exportCompletedMedia(
+            id = id,
+            dir = dir,
+            mediaFile = finalFile,
+            ext = finalExt,
+            mimeType = finalMime,
+            audioOnly = true,
+            actualQuality = 0,
+            qualityLabel = finalExt.uppercase()
+        )
+    }
+
     private suspend fun downloadProgressive(id: String, bundle: WatchBundle, dir: File, audioOnly: Boolean, requestedQuality: Int) {
         val url = when {
             audioOnly -> bundle.audioUrl ?: bundle.muxedUrl
@@ -794,9 +1092,10 @@ class DownloadManager(context: Context) {
         } else {
             requestedQuality
         }
-        val actualLabel = if (audioOnly) "Audio" else "${actualQuality}p"
+        val actualLabel = if (audioOnly) "M4A" else "${actualQuality}p MP4"
 
         val ext = if (audioOnly) "m4a" else "mp4"
+        val mime = if (audioOnly) "audio/mp4" else "video/mp4"
         val outFile = File(dir, "media.$ext")
         downloadSingleFile(
             url = url,
@@ -811,18 +1110,16 @@ class DownloadManager(context: Context) {
             },
             preservePartOnCancel = { pausedIds.contains(id) }
         )
-        updateItem(id) {
-            it.copy(
-                status = DownloadStatus.COMPLETED,
-                progress = 1f,
-                quality = actualQuality,
-                qualityLabel = actualLabel,
-                downloadedBytes = outFile.length(),
-                localPlayPath = outFile.absolutePath,
-                isHlsLocal = false,
-                errorMessage = null
-            )
-        }
+        exportCompletedMedia(
+            id = id,
+            dir = dir,
+            mediaFile = outFile,
+            ext = ext,
+            mimeType = mime,
+            audioOnly = audioOnly,
+            actualQuality = actualQuality,
+            qualityLabel = actualLabel
+        )
     }
 
     private fun parseHlsHeightClass(streamInfLine: String): Int {
@@ -928,16 +1225,47 @@ class DownloadManager(context: Context) {
             val masterFile = File(dir, "master.m3u8")
             masterFile.writeText(masterOut.toString())
 
-            updateItem(id) {
-                it.copy(
-                    status = DownloadStatus.COMPLETED,
-                    progress = 1f,
-                    quality = chosenHeight,
-                    qualityLabel = "${chosenHeight}p",
-                    localPlayPath = masterFile.absolutePath,
-                    isHlsLocal = true,
-                    errorMessage = null
+            val vRaw = File(dir, "hls_v.tmp")
+            val aRaw = if (audioPair != null) File(dir, "hls_a.tmp") else null
+            val mp4Out = File(dir, "media.mp4")
+            val remuxed = withContext(Dispatchers.IO) {
+                val okV = MediaStorageExporter.concatSegmentsToFile(dir, localVideoLines, vRaw)
+                val okA = if (audioPair != null && aRaw != null) {
+                    MediaStorageExporter.concatSegmentsToFile(dir, audioPair.first, aRaw)
+                } else true
+                okV && okA && MediaStorageExporter.remuxToMp4(vRaw, aRaw, mp4Out)
+            }
+            runCatching { vRaw.delete() }
+            if (aRaw != null) runCatching { aRaw.delete() }
+            if (remuxed) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".ts") || f.name.endsWith(".m3u8") || f.name.startsWith("v_init_") || f.name.startsWith("a_init_")) {
+                        runCatching { f.delete() }
+                    }
+                }
+                exportCompletedMedia(
+                    id = id,
+                    dir = dir,
+                    mediaFile = mp4Out,
+                    ext = "mp4",
+                    mimeType = "video/mp4",
+                    audioOnly = false,
+                    actualQuality = chosenHeight,
+                    qualityLabel = "${chosenHeight}p MP4"
                 )
+            } else {
+                runCatching { mp4Out.delete() }
+                updateItem(id) {
+                    it.copy(
+                        status = DownloadStatus.COMPLETED,
+                        progress = 1f,
+                        quality = chosenHeight,
+                        qualityLabel = "${chosenHeight}p",
+                        localPlayPath = masterFile.absolutePath,
+                        isHlsLocal = true,
+                        errorMessage = null
+                    )
+                }
             }
         } else {
             val (localLines, tasks) = rewriteMediaPlaylist(masterText, masterUrl, "m")

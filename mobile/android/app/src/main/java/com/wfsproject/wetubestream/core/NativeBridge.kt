@@ -119,4 +119,14 @@ object NativeBridge {
     external fun getSponsorStats(): String?
     external fun getDiagnosticReport(): String?
     external fun dedupPlaylist(id: Long): String?
+    external fun encodePcmFileToMp3(
+        pcmPath: String,
+        mp3Path: String,
+        sampleRate: Int,
+        channels: Int,
+        bitrateKbps: Int,
+        title: String,
+        artist: String,
+        album: String
+    ): String?
 }

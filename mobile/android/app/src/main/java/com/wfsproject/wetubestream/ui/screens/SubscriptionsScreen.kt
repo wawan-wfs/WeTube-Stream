@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wfsproject.wetubestream.core.ProfileDto
 import com.wfsproject.wetubestream.core.SubscriptionItem
+import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -99,7 +101,9 @@ fun SubscriptionsScreen(
     progressRevision: Int = 0,
     onPlayQueue: (videos: List<VideoItem>, startIdx: Int, shuffle: Boolean) -> Unit = { vids, i, _ ->
         vids.getOrNull(i)?.let(onPlayVideo)
-    }
+    },
+    isTabletMode: Boolean = false,
+    tabletGridColumns: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     var selectedChannelId by remember { mutableStateOf<String?>(null) }
@@ -451,12 +455,11 @@ fun SubscriptionsScreen(
 
         when {
             loading -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val skelCols = when {
-                    maxWidth >= 1200.dp -> 4
-                    maxWidth >= 840.dp -> 3
-                    maxWidth >= 600.dp -> 2
-                    else -> 1
-                }
+                val skelCols = TabletUiPrefs.resolveFeedColumns(
+                    maxWidthDp = maxWidth.value.toInt(),
+                    isTablet = isTabletMode,
+                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                )
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -494,12 +497,11 @@ fun SubscriptionsScreen(
                 )
             }
             else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val cols = when {
-                    maxWidth >= 1200.dp -> 4
-                    maxWidth >= 840.dp -> 3
-                    maxWidth >= 600.dp -> 2
-                    else -> 1
-                }
+                val cols = TabletUiPrefs.resolveFeedColumns(
+                    maxWidthDp = maxWidth.value.toInt(),
+                    isTablet = isTabletMode,
+                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                )
                 PullToRefreshBox(
                     state = pullRefreshState,
                     isRefreshing = refreshing,

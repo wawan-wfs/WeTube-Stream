@@ -1152,10 +1152,11 @@ fun DownloadQualitySheet(
     defaultQuality: Int,
     tr: (String) -> String,
     onDismiss: () -> Unit,
-    onStartDownload: (quality: Int, audioOnly: Boolean) -> Unit
+    onStartDownload: (quality: Int, audioOnly: Boolean, audioFormat: String) -> Unit
 ) {
     var selectedQuality by remember { mutableIntStateOf(if (defaultQuality in listOf(1080, 720, 480, 360)) defaultQuality else 720) }
     var audioOnly by remember { mutableStateOf(false) }
+    var audioFormat by remember { mutableStateOf("mp3") }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1182,21 +1183,31 @@ fun DownloadQualitySheet(
             Spacer(Modifier.height(14.dp))
 
             val options = listOf(
-                Triple(1080, "Full HD (1080p)", false),
-                Triple(720, "HD (720p)", false),
-                Triple(480, "Standard (480p)", false),
-                Triple(360, "Data Saver (360p)", false),
-                Triple(0, "${tr("player.audio_only")} (M4A / HLS)", true)
+                Triple(1080, "Full HD (1080p • MP4)", "mp4"),
+                Triple(720, "HD (720p • MP4)", "mp4"),
+                Triple(480, "Standard (480p • MP4)", "mp4"),
+                Triple(360, "Data Saver (360p • MP4)", "mp4"),
+                Triple(0, "${tr("player.audio_only")} (MP3)", "mp3"),
+                Triple(0, "${tr("player.audio_only")} (M4A)", "m4a")
             )
-            options.forEach { (q, title, isAudio) ->
-                val isSelected = if (isAudio) audioOnly else (!audioOnly && selectedQuality == q)
+            options.forEach { (q, title, fmt) ->
+                val isAudio = fmt != "mp4"
+                val isSelected = if (isAudio) {
+                    audioOnly && audioFormat == fmt
+                } else {
+                    !audioOnly && selectedQuality == q
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             audioOnly = isAudio
-                            if (!isAudio) selectedQuality = q
+                            if (isAudio) {
+                                audioFormat = fmt
+                            } else {
+                                selectedQuality = q
+                            }
                         }
                         .padding(vertical = 11.dp, horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1239,7 +1250,7 @@ fun DownloadQualitySheet(
                 Button(
                     onClick = {
                         onDismiss()
-                        onStartDownload(selectedQuality, audioOnly)
+                        onStartDownload(selectedQuality, audioOnly, if (audioOnly) audioFormat else "mp4")
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,

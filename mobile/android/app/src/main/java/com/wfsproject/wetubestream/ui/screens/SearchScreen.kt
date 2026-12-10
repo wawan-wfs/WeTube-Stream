@@ -290,10 +290,10 @@ fun SearchScreen(
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .height(44.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -328,7 +328,8 @@ fun SearchScreen(
                                     playlists = emptyList()
                                     results = emptyList()
                                     continuation = null
-                                }
+                                },
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Default.Clear, contentDescription = tr("common.clear"))
                             }

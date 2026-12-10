@@ -137,6 +137,8 @@ import com.wfsproject.wetubestream.core.LanguageOption
 import com.wfsproject.wetubestream.core.LocalPlaylistSummary
 import com.wfsproject.wetubestream.core.PlaylistItem
 import com.wfsproject.wetubestream.core.SubscriptionItem
+import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -181,6 +183,8 @@ fun WeTubeApp(
     appUpdater: AppUpdater,
     dynamicColor: Boolean = false,
     onDynamicColorChange: (Boolean) -> Unit = {},
+    tabletConfig: TabletUiConfig = TabletUiConfig(),
+    onTabletConfigChange: (TabletUiConfig) -> Unit = {},
     watchOpen: Boolean,
     onWatchOpenChange: (Boolean) -> Unit,
     isInPip: Boolean,
@@ -506,9 +510,10 @@ fun WeTubeApp(
     }
 
     val cfg = LocalConfiguration.current
-    val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
+    val isTablet = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletConfig)
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
-    val useNavRail = isTablet && isLandscape
+    val useNavRail = TabletUiPrefs.resolveUseNavRail(isTablet, isLandscape, tabletConfig)
+    val showTopSearchPill = isTablet && tabletConfig.topSearchBar
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
@@ -529,6 +534,7 @@ fun WeTubeApp(
             controller = playerController,
             downloadManager = downloadManager,
             settings = settings,
+            tabletConfig = tabletConfig,
             isInPip = isInPip,
             isFullscreen = isFullscreen,
             tr = tr,
@@ -642,6 +648,8 @@ fun WeTubeApp(
             appUpdater = appUpdater,
             dynamicColor = dynamicColor,
             onDynamicColorChange = onDynamicColorChange,
+            tabletConfig = tabletConfig,
+            onTabletConfigChange = onTabletConfigChange,
             tr = tr,
             onBack = { settingsOpen = false },
             onPatchSettings = onPatchSettings,
@@ -675,7 +683,7 @@ fun WeTubeApp(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             YouTubeBrandLogo(accentHex = settings.accent, compact = !isTablet)
-                            if (isTablet) {
+                            if (showTopSearchPill) {
                                 Spacer(Modifier.width(16.dp))
                                 Box(
                                     modifier = Modifier.weight(1f),
@@ -738,14 +746,15 @@ fun WeTubeApp(
                                     tint = if (remoteController.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                                 )
                             }
-                            if (!isTablet) {
+                            if (!showTopSearchPill) {
                                 IconButton(
                                     onClick = { searchOpen = true },
                                     modifier = Modifier.testTag("top_search_btn")
                                 ) {
                                     Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                                 }
-                            } else {
+                            }
+                            if (isTablet) {
                                 Box {
                                     IconButton(onClick = { langMenuOpen = true }) {
                                         Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
@@ -906,7 +915,9 @@ fun WeTubeApp(
                         refreshEpoch = feedEpoch,
                         progressRevision = playerController.progressRevision,
                         scrollToTopSeq = homeScrollTopSeq,
-                        reducedMotion = reduceMotion
+                        reducedMotion = reduceMotion,
+                        isTabletMode = isTablet,
+                        tabletGridColumns = tabletConfig.gridColumns
                     )
                     1 -> ShortsScreen(
                         controller = playerController,
@@ -957,7 +968,9 @@ fun WeTubeApp(
                         hideShorts = settings.hideShorts,
                         refreshEpoch = feedEpoch,
                         progressRevision = playerController.progressRevision,
-                        onPlayQueue = playQueue
+                        onPlayQueue = playQueue,
+                        isTabletMode = isTablet,
+                        tabletGridColumns = tabletConfig.gridColumns
                     )
                     3 -> DownloadsScreen(
                         downloadManager = downloadManager,
@@ -1109,14 +1122,14 @@ fun WeTubeApp(
             remoteController = remoteController,
             isTablet = isTablet,
             useNavRail = useNavRail,
+            tabletPipWidthDp = TabletUiPrefs.resolveTabletPipWidthDp(tabletConfig).dp,
             inMainTabsShell = inMainTabsShell,
             reduceMotion = reduceMotion,
             tr = tr,
             onOpenWatch = { onWatchOpenChange(true) },
             onOpenMusicGallery = { musicGalleryOpen = true },
             onOpenRemote = { showRemoteControlSheet = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
+            modifier = Modifier.fillMaxSize()
         )
     }
     val baseBarClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 88.dp else 12.dp
@@ -1145,8 +1158,8 @@ fun WeTubeApp(
             defaultQuality = settings.defaultQuality,
             tr = tr,
             onDismiss = { downloadTargetVideo = null },
-            onStartDownload = { quality, audioOnly ->
-                downloadManager.startDownload(vid, quality, audioOnly)
+            onStartDownload = { quality, audioOnly, audioFormat ->
+                downloadManager.startDownload(vid, quality, audioOnly, audioFormat)
             }
         )
     }
@@ -1513,6 +1526,7 @@ private fun PersistentMiniPlayerOverlay(
     remoteController: RemoteController,
     isTablet: Boolean,
     useNavRail: Boolean,
+    tabletPipWidthDp: Dp,
     inMainTabsShell: Boolean,
     reduceMotion: Boolean,
     tr: (String) -> String,
@@ -1527,11 +1541,12 @@ private fun PersistentMiniPlayerOverlay(
     val cfg = LocalConfiguration.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val bottomClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 86.dp else 10.dp
+    val remoteOffsetDp = if (remoteController.isConnected) 62.dp else 0.dp
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val horizDismissPx = with(density) { 112.dp.toPx() }
     val railPx = if (useNavRail && inMainTabsShell) with(density) { 96.dp.toPx() } else 0f
-    val pipWidthDp = if (isTablet) 308.dp else 192.dp
-    val pipVideoHeightDp = if (isTablet) 173.dp else 108.dp
+    val pipWidthDp = if (isTablet) tabletPipWidthDp else 192.dp
+    val pipVideoHeightDp = if (isTablet) (pipWidthDp * 9f / 16f) else 108.dp
     val horizPadDp = if (isTablet) 16.dp else 8.dp
     val pipWidthPx = with(density) { pipWidthDp.toPx() }
     val edgePeekPx = with(density) { 28.dp.toPx() }
@@ -1540,12 +1555,13 @@ private fun PersistentMiniPlayerOverlay(
     val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
     val tuckLeftX = -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
     val maxUpDragPx = with(density) {
-        (cfg.screenHeightDp.dp - pipVideoHeightDp - (if (isTablet) 96.dp else 88.dp)).toPx().coerceAtLeast(100f)
+        (cfg.screenHeightDp.dp - pipVideoHeightDp - bottomClearance - remoteOffsetDp - 84.dp).toPx().coerceAtLeast(80f)
     }
     val pipDismissDownPx = with(density) { 64.dp.toPx() }
 
-    Column(
+    Box(
         modifier = modifier
+            .fillMaxSize()
             .navigationBarsPadding()
             .imePadding()
             .padding(
@@ -1553,8 +1569,7 @@ private fun PersistentMiniPlayerOverlay(
                 end = horizPadDp,
                 bottom = bottomClearance
             ),
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        contentAlignment = Alignment.BottomEnd
     ) {
         if (remoteController.isConnected) {
             val rDev = remoteController.connectedDevice
@@ -1603,7 +1618,10 @@ private fun PersistentMiniPlayerOverlay(
                 shadowElevation = 10.dp,
                 tonalElevation = 6.dp,
                 modifier = Modifier
+                    .padding(bottom = remoteOffsetDp)
+                    .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
                     .then(if (isTablet) Modifier.width(336.dp) else Modifier.fillMaxWidth())
+                    .clip(RoundedCornerShape(14.dp))
                     .pointerInput(activeMusic.contentUri) {
                         detectDragGestures(
                             onDragStart = {
@@ -1629,8 +1647,6 @@ private fun PersistentMiniPlayerOverlay(
                             }
                         )
                     }
-                    .offset { IntOffset(dragDx.roundToInt(), dragDy.roundToInt()) }
-                    .clip(RoundedCornerShape(14.dp))
                     .clickable(onClick = onOpenMusicGallery)
             ) {
                 Column {
@@ -1695,7 +1711,10 @@ private fun PersistentMiniPlayerOverlay(
                 shadowElevation = 14.dp,
                 tonalElevation = 6.dp,
                 modifier = Modifier
+                    .padding(bottom = remoteOffsetDp)
+                    .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
                     .width(pipWidthDp)
+                    .clip(RoundedCornerShape(if (isTablet) 16.dp else 14.dp))
                     .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx, tuckLeftX, tuckRightX) {
                         detectDragGestures(
                             onDrag = { change, amount ->
@@ -1764,8 +1783,6 @@ private fun PersistentMiniPlayerOverlay(
                             }
                         )
                     }
-                    .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
-                    .clip(RoundedCornerShape(if (isTablet) 16.dp else 14.dp))
                     .clickable {
                         if (tuckedSide != 0) {
                             val returnX = if (tuckedSide < 0) -maxLeftDragPx else 0f
@@ -1797,6 +1814,8 @@ private fun PersistentMiniPlayerOverlay(
                                         useController = false
                                         subtitleView?.visibility = View.GONE
                                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        isClickable = false
+                                        isFocusable = false
                                         player = playerController.exoPlayer
                                     }
                                 },

@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.CategoryDto
 import com.wfsproject.wetubestream.core.ContinueWatchingItemDto
+import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -104,7 +106,9 @@ fun HomeScreen(
     refreshEpoch: Int = 0,
     progressRevision: Int = 0,
     scrollToTopSeq: Int = 0,
-    reducedMotion: Boolean = false
+    reducedMotion: Boolean = false,
+    isTabletMode: Boolean = false,
+    tabletGridColumns: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -322,12 +326,11 @@ fun HomeScreen(
 
         when {
             loading && videos.isEmpty() -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val skelCols = when {
-                    maxWidth >= 1200.dp -> 4
-                    maxWidth >= 840.dp -> 3
-                    maxWidth >= 600.dp -> 2
-                    else -> 1
-                }
+                val skelCols = TabletUiPrefs.resolveFeedColumns(
+                    maxWidthDp = maxWidth.value.toInt(),
+                    isTablet = isTabletMode,
+                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                )
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -357,12 +360,11 @@ fun HomeScreen(
                 }
             }
             else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val cols = when {
-                    maxWidth >= 1200.dp -> 4
-                    maxWidth >= 840.dp -> 3
-                    maxWidth >= 600.dp -> 2
-                    else -> 1
-                }
+                val cols = TabletUiPrefs.resolveFeedColumns(
+                    maxWidthDp = maxWidth.value.toInt(),
+                    isTablet = isTabletMode,
+                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                )
                 val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
                 val shortVideos = remember(videos, hideShorts) {
                     if (hideShorts) emptyList() else videos.filter { it.isShort }

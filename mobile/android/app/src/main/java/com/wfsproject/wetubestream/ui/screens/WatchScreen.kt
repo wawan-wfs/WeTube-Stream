@@ -182,6 +182,8 @@ import com.wfsproject.wetubestream.core.CommentDto
 import com.wfsproject.wetubestream.core.HeatmapPointDto
 import com.wfsproject.wetubestream.core.SponsorSegmentDto
 import com.wfsproject.wetubestream.core.StoryboardDto
+import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
@@ -257,7 +259,8 @@ fun WatchScreen(
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
     onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {},
-    signedIn: Boolean = false
+    signedIn: Boolean = false,
+    tabletConfig: TabletUiConfig = TabletUiConfig()
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -268,11 +271,12 @@ fun WatchScreen(
     val scope = rememberCoroutineScope()
     val bundle = controller.activeBundle
     val foldState = rememberFoldState()
-    val isTabletWatch = !isFullscreen && !isInPip && (
-        (cfg.screenWidthDp >= 840 && cfg.screenHeightDp >= 480) ||
-            (cfg.screenWidthDp >= 640 && cfg.screenWidthDp > cfg.screenHeightDp) ||
-            foldState.posture == DevicePosture.Book
-        )
+    val isTabletWatch = !isFullscreen && !isInPip && TabletUiPrefs.resolveIsTabletWatch(
+        screenWidthDp = cfg.screenWidthDp,
+        screenHeightDp = cfg.screenHeightDp,
+        isBookPosture = foldState.posture == DevicePosture.Book,
+        cfg = tabletConfig
+    )
     var tabletRightPane by remember(bundle?.video?.id) { mutableStateOf("related") }
     var subscribed by remember(bundle?.channelId, bundle?.video?.id) { mutableStateOf(bundle?.isSubscribed ?: false) }
     var notes by remember(bundle?.video?.id) { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
