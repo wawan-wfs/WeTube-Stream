@@ -362,7 +362,26 @@ fun WebWatchHistoryLoginSheet(
                                 cm.setAcceptThirdPartyCookies(this, true)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                settings.userAgentString = settings.userAgentString.replace("; wv", "")
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        val uri = request?.url ?: return true
+                                        if (!uri.scheme.equals("https", ignoreCase = true)) return true
+                                        val host = uri.host.orEmpty().lowercase()
+                                        val allowed = listOf(
+                                            "accounts.google.com",
+                                            "google.com",
+                                            "youtube.com",
+                                            "gstatic.com",
+                                            "googleapis.com",
+                                            "googleusercontent.com"
+                                        ).any { host == it || host.endsWith(".$it") }
+                                        return !allowed
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         if (verifying) return
