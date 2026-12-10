@@ -2156,9 +2156,9 @@ private fun YouTubeNavItem(
             Spacer(Modifier.height(1.dp))
             Text(
                 text = label,
-                fontSize = 9.5.sp,
+                fontSize = 9.sp,
                 lineHeight = 11.sp,
-                letterSpacing = (-0.2).sp,
+                letterSpacing = (-0.25).sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) Color.White else Color(0xB8CBD5E1),
                 maxLines = 1,

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -44,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -181,276 +183,307 @@ fun SubscriptionsScreen(
         feedQuery = ""
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (subs.isNotEmpty()) {
+    val selectedGroupChannels = remember(profiles, selectedProfileId) {
+        profiles.firstOrNull { it.id == selectedProfileId }?.channels?.toHashSet()
+    }
+
+    val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels, hideShorts, sortMode) {
+        val q = feedQuery.trim()
+        val base = feed.filter { v ->
+            val chMatch = selectedChannelId == null || v.channelId == selectedChannelId
+            val grpMatch = selectedGroupChannels == null || (v.channelId != null && selectedGroupChannels.contains(v.channelId))
+            val shortsMatch = !hideShorts || !v.isShort
+            val typeMatch = when (typeFilter) {
+                1 -> !v.isShort && !v.isLive
+                2 -> v.isShort
+                3 -> v.isLive
+                else -> true
+            }
+            val watchMatch = !unwatchedOnly || !watchedIds.contains(v.id)
+            val durSecs = v.durationSecs ?: -1L
+            val durMatch = when (durationFilter) {
+                1 -> durSecs in 1L..299L
+                2 -> durSecs in 300L..1200L
+                3 -> durSecs > 1200L
+                else -> true
+            }
+            val qMatch = q.isEmpty() ||
+                v.title.contains(q, ignoreCase = true) ||
+                v.channelName.contains(q, ignoreCase = true)
+            chMatch && grpMatch && shortsMatch && typeMatch && watchMatch && durMatch && qMatch
+        }
+        when (sortMode) {
+            1 -> base.reversed()
+            2 -> base.sortedByDescending { it.durationSecs ?: 0L }
+            3 -> base.sortedBy { it.durationSecs ?: Long.MAX_VALUE }
+            else -> base
+        }
+    }
+
+    val filters = remember(hideShorts, tr) {
+        buildList {
+            add(0 to tr("subs.all"))
+            add(1 to tr("mobile.videos"))
+            if (!hideShorts) add(2 to tr("nav.shorts"))
+            add(3 to tr("mobile.live"))
+        }
+    }
+
+    val headerContent: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (subs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(end = 6.dp)
+                    ) {
+                        itemsIndexed(subs, key = { idx, s -> "sub_${s.channelId}_$idx" }) { _, sub ->
+                            val active = selectedChannelId == sub.channelId
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .clickable {
+                                        selectedChannelId = if (active) null else sub.channelId
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .then(
+                                            if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(2.dp)
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ChannelAvatar(
+                                        name = sub.name,
+                                        avatarUrl = sub.avatar,
+                                        size = if (active) 40.dp else 42.dp
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = sub.name,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (selectedChannelId != null) {
+                        TextButton(
+                            onClick = { selectedChannelId = null },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(tr("subs.all"), fontSize = 11.5.sp)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { load(true) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        tr("nav.subscriptions"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { load(true) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LazyRow(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(end = 8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(subs, key = { idx, s -> "sub_${s.channelId}_$idx" }) { _, sub ->
-                        val active = selectedChannelId == sub.channelId
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(64.dp)
-                                .clickable {
-                                    selectedChannelId = if (active) null else sub.channelId
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .then(
-                                        if (active) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(3.dp)
-                                        else Modifier
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ChannelAvatar(
-                                    name = sub.name,
-                                    avatarUrl = sub.avatar,
-                                    size = if (active) 48.dp else 54.dp
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = sub.name,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (selectedChannelId != null) {
-                        TextButton(onClick = { selectedChannelId = null }) {
-                            Text(tr("subs.all"), fontSize = 12.sp)
-                        }
-                    } else {
-                        IconButton(onClick = { load(true) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
-                        }
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    tr("nav.subscriptions"),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { load(true) }) {
-                    Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
-                }
-            }
-        }
-
-        val filters = remember(hideShorts, tr) {
-            buildList {
-                add(0 to tr("subs.all"))
-                add(1 to tr("mobile.videos"))
-                if (!hideShorts) add(2 to tr("nav.shorts"))
-                add(3 to tr("mobile.live"))
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(filters, key = { "t_${it.first}" }) { (idx, label) ->
-                    YouTubeCategoryChip(
-                        label = label,
-                        selected = typeFilter == idx,
-                        onClick = { typeFilter = idx }
-                    )
-                }
-                item {
-                    YouTubeCategoryChip(
-                        label = tr("mobile.unwatched"),
-                        selected = unwatchedOnly,
-                        onClick = { unwatchedOnly = !unwatchedOnly }
-                    )
-                }
-                val durFilters = listOf(1 to "<5m", 2 to "5–20m", 3 to ">20m")
-                items(durFilters, key = { "d_${it.first}" }) { (dIdx, dLabel) ->
-                    YouTubeCategoryChip(
-                        label = dLabel,
-                        selected = durationFilter == dIdx,
-                        onClick = { durationFilter = if (durationFilter == dIdx) 0 else dIdx }
-                    )
-                }
-                item(key = "sub_sort_chip") {
-                    Box {
+                    items(filters, key = { "t_${it.first}" }) { (idx, label) ->
                         YouTubeCategoryChip(
-                            label = tr("mobile.sort"),
-                            selected = sortMode != 0,
-                            onClick = { sortMenuOpen = true }
+                            label = label,
+                            selected = typeFilter == idx,
+                            onClick = { typeFilter = idx }
                         )
-                        DropdownMenu(
-                            expanded = sortMenuOpen,
-                            onDismissRequest = { sortMenuOpen = false }
-                        ) {
-                            listOf(
-                                0 to tr("mobile.sort_newest"),
-                                1 to tr("mobile.sort_oldest"),
-                                2 to tr("mobile.filter_long"),
-                                3 to tr("mobile.filter_short")
-                            ).forEach { (m, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(if (sortMode == m) "✓ $label" else label) },
+                    }
+                    item(key = "unwatched_chip") {
+                        YouTubeCategoryChip(
+                            label = tr("mobile.unwatched"),
+                            selected = unwatchedOnly,
+                            onClick = { unwatchedOnly = !unwatchedOnly }
+                        )
+                    }
+                    if (visible.isNotEmpty() && !loading) {
+                        item(key = "play_all_inline") {
+                            Surface(
+                                onClick = { onPlayQueue(visible, 0, false) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = tr("mobile.play_all"),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(profiles, key = { "prof_${it.id}" }) { prof ->
+                        YouTubeCategoryChip(
+                            label = prof.name,
+                            selected = selectedProfileId == prof.id,
+                            onClick = {
+                                selectedProfileId = if (selectedProfileId == prof.id) null else prof.id
+                            }
+                        )
+                    }
+                    if (selectedProfileId != null) {
+                        val activeProf = profiles.firstOrNull { it.id == selectedProfileId }
+                        if (activeProf != null) {
+                            item(key = "edit_group_inline") {
+                                IconButton(
                                     onClick = {
-                                        sortMode = m
-                                        sortMenuOpen = false
-                                    }
-                                )
+                                        editingGroup = activeProf
+                                        editGroupName = activeProf.name
+                                        editGroupChannels = activeProf.channels.toSet()
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = tr("mobile.edit_group"), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    if (subs.isNotEmpty()) {
+                        item(key = "add_group_inline") {
+                            Surface(
+                                onClick = {
+                                    newGroupName = ""
+                                    newGroupChannels = emptySet()
+                                    showCreateGroupDialog = true
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = tr("mobile.channel_groups"),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val durFilters = listOf(1 to "<5m", 2 to "5–20m", 3 to ">20m")
+                    items(durFilters, key = { "d_${it.first}" }) { (dIdx, dLabel) ->
+                        YouTubeCategoryChip(
+                            label = dLabel,
+                            selected = durationFilter == dIdx,
+                            onClick = { durationFilter = if (durationFilter == dIdx) 0 else dIdx }
+                        )
+                    }
+                    item(key = "sub_sort_chip") {
+                        Box {
+                            YouTubeCategoryChip(
+                                label = tr("mobile.sort"),
+                                selected = sortMode != 0,
+                                onClick = { sortMenuOpen = true }
+                            )
+                            DropdownMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false }
+                            ) {
+                                listOf(
+                                    0 to tr("mobile.sort_newest"),
+                                    1 to tr("mobile.sort_oldest"),
+                                    2 to tr("mobile.filter_long"),
+                                    3 to tr("mobile.filter_short")
+                                ).forEach { (m, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (sortMode == m) "✓ $label" else label) },
+                                        onClick = {
+                                            sortMode = m
+                                            sortMenuOpen = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            IconButton(
-                onClick = {
-                    searchOpen = !searchOpen
-                    if (!searchOpen) feedQuery = ""
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    if (searchOpen) Icons.Default.Close else Icons.Default.Search,
-                    contentDescription = tr("topbar.search_placeholder"),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-        if (searchOpen) {
-            OutlinedTextField(
-                value = feedQuery,
-                onValueChange = { feedQuery = it },
-                placeholder = { Text(tr("topbar.search_placeholder")) },
-                singleLine = true,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items(profiles, key = { "prof_${it.id}" }) { prof ->
-                YouTubeCategoryChip(
-                    label = prof.name,
-                    selected = selectedProfileId == prof.id,
+                IconButton(
                     onClick = {
-                        selectedProfileId = if (selectedProfileId == prof.id) null else prof.id
-                    }
+                        searchOpen = !searchOpen
+                        if (!searchOpen) feedQuery = ""
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = tr("topbar.search_placeholder"),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = feedQuery,
+                    onValueChange = { feedQuery = it },
+                    placeholder = { Text(tr("topbar.search_placeholder")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
-            if (selectedProfileId != null) {
-                val activeProf = profiles.firstOrNull { it.id == selectedProfileId }
-                if (activeProf != null) {
-                    item {
-                        IconButton(
-                            onClick = {
-                                editingGroup = activeProf
-                                editGroupName = activeProf.name
-                                editGroupChannels = activeProf.channels.toSet()
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Edit, contentDescription = tr("mobile.edit_group"), modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-            if (subs.isNotEmpty()) {
-                item {
-                    IconButton(
-                        onClick = {
-                            newGroupName = ""
-                            newGroupChannels = emptySet()
-                            showCreateGroupDialog = true
-                        },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = tr("mobile.channel_groups"), modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+    }
 
-        val selectedGroupChannels = remember(profiles, selectedProfileId) {
-            profiles.firstOrNull { it.id == selectedProfileId }?.channels?.toHashSet()
-        }
-
-        val visible = remember(feed, selectedChannelId, typeFilter, unwatchedOnly, durationFilter, feedQuery, watchedIds, selectedGroupChannels, hideShorts, sortMode) {
-            val q = feedQuery.trim()
-            val base = feed.filter { v ->
-                val chMatch = selectedChannelId == null || v.channelId == selectedChannelId
-                val grpMatch = selectedGroupChannels == null || (v.channelId != null && selectedGroupChannels.contains(v.channelId))
-                val shortsMatch = !hideShorts || !v.isShort
-                val typeMatch = when (typeFilter) {
-                    1 -> !v.isShort && !v.isLive
-                    2 -> v.isShort
-                    3 -> v.isLive
-                    else -> true
-                }
-                val watchMatch = !unwatchedOnly || !watchedIds.contains(v.id)
-                val durSecs = v.durationSecs ?: -1L
-                val durMatch = when (durationFilter) {
-                    1 -> durSecs in 1L..299L
-                    2 -> durSecs in 300L..1200L
-                    3 -> durSecs > 1200L
-                    else -> true
-                }
-                val qMatch = q.isEmpty() ||
-                    v.title.contains(q, ignoreCase = true) ||
-                    v.channelName.contains(q, ignoreCase = true)
-                chMatch && grpMatch && shortsMatch && typeMatch && watchMatch && durMatch && qMatch
-            }
-            when (sortMode) {
-                1 -> base.reversed()
-                2 -> base.sortedByDescending { it.durationSecs ?: 0L }
-                3 -> base.sortedBy { it.durationSecs ?: Long.MAX_VALUE }
-                else -> base
-            }
-        }
-        if (visible.isNotEmpty() && !loading) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = { onPlayQueue(visible, 0, false) }
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(tr("mobile.play_all"), fontWeight = FontWeight.SemiBold)
-                }
-            }
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (loading || visible.isEmpty()) {
+            headerContent()
         }
 
         when {
@@ -511,8 +544,11 @@ fun SubscriptionsScreen(
                     if (cols == 1) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 132.dp)
+                            contentPadding = PaddingValues(top = 0.dp, bottom = 132.dp)
                         ) {
+                            item(key = "subs_header") {
+                                headerContent()
+                            }
                             itemsIndexed(visible, key = { idx, v -> "sf_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
@@ -539,10 +575,13 @@ fun SubscriptionsScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 132.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            item(key = "subs_header", span = { GridItemSpan(maxLineSpan) }) {
+                                headerContent()
+                            }
                             gridItemsIndexed(visible, key = { idx, v -> "sg_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
                                     video = v,
