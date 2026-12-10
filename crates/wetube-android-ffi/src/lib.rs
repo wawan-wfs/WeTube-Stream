@@ -1016,3 +1016,41 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getRel
         Err(e) => service::err_json(e),
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponsorVote(
+    mut env: JNIEnv,
+    _cls: JClass,
+    uuid: JString,
+    upvote: jboolean,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, uuid) {
+        Ok(id) => service::sponsor_vote(&id, upvote != 0),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSponsorStats(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_sponsor_stats())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDiagnosticReport(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::get_diagnostic_report())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dedupPlaylist(
+    mut env: JNIEnv,
+    _cls: JClass,
+    id: jlong,
+) -> jstring {
+    guarded(&mut env, |_| service::dedup_playlist(id))
+}

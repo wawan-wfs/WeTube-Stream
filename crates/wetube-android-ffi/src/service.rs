@@ -302,6 +302,16 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.session_expired",
     "mobile.original_title",
     "mobile.sort",
+    "mobile.shuffle_queue",
+    "mobile.reverse_queue",
+    "mobile.dedup_queue",
+    "mobile.save_queue_playlist",
+    "mobile.timed_comments",
+    "mobile.dynamic_color",
+    "mobile.diagnostic_report",
+    "mobile.sb_stats",
+    "mobile.vote_helpful",
+    "mobile.vote_wrong",
 ];
 
 #[derive(Serialize)]
@@ -2547,6 +2557,88 @@ pub fn resolve_youtube_url(url: &str) -> String {
     }
 }
 
+#[derive(Serialize)]
+struct SponsorStatsDto {
+    configured: bool,
+    user_name: String,
+    segments: u64,
+    views: u64,
+    minutes_saved: f64,
+    saved_formatted: String,
+    reputation: f64,
+    warnings: u64,
+    vip: bool,
+}
+
+/// Submits a SponsorBlock helpfulness vote (true = upvote, false = downvote),
+/// auto-generating a local private SponsorBlock user ID if none exists yet.
+pub fn sponsor_vote(uuid: &str, upvote: bool) -> String {
+    let clean = uuid.trim();
+    if clean.is_empty() {
+        return err_json("Segment UUID is required");
+    }
+    let s = store::settings_snapshot();
+    let server = s.sponsorblock_server.clone();
+    let user_id = if s.sb_user_id.trim().is_empty() {
+        let generated = services::new_sb_user_id();
+        store::update_settings(|st| {
+            if st.sb_user_id.trim().is_empty() {
+                st.sb_user_id = generated.clone();
+            }
+        });
+        store::settings_snapshot().sb_user_id.clone()
+    } else {
+        s.sb_user_id.clone()
+    };
+    match services::sponsor_vote(&server, clean, &user_id, upvote) {
+        Ok(()) => ok_json(json!({ "voted": true, "upvote": upvote })),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+/// Returns the user's SponsorBlock contribution statistics from `/api/userInfo`.
+pub fn get_sponsor_stats() -> String {
+    let s = store::settings_snapshot();
+    if s.sb_user_id.trim().is_empty() {
+        return ok_json(SponsorStatsDto {
+            configured: false,
+            user_name: String::new(),
+            segments: 0,
+            views: 0,
+            minutes_saved: 0.0,
+            saved_formatted: "0s".into(),
+            reputation: 0.0,
+            warnings: 0,
+            vip: false,
+        });
+    }
+    match services::sponsor_user_info(&s.sponsorblock_server, &s.sb_user_id) {
+        Ok(info) => ok_json(SponsorStatsDto {
+            configured: true,
+            user_name: info.user_name,
+            segments: info.segments,
+            views: info.views,
+            minutes_saved: info.minutes_saved,
+            saved_formatted: services::format_saved_minutes(info.minutes_saved),
+            reputation: info.reputation,
+            warnings: info.warnings,
+            vip: info.vip,
+        }),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+/// Builds a sanitized local diagnostic summary suitable for support / clipboard copy.
+pub fn get_diagnostic_report() -> String {
+    ok_json(store::build_diagnostic_report(None, false, false))
+}
+
+/// Removes duplicate tracks or recompacts positions inside a local playlist and returns removed count.
+pub fn dedup_playlist(id: i64) -> String {
+    let removed = store::playlist_recompact_or_dedup(id);
+    ok_json(json!({ "removed": removed }))
+}
+
 pub fn get_related_more(continuation: &str) -> String {
     let tok = continuation.trim();
     if tok.is_empty() {
@@ -3145,5 +3237,18 @@ mod tests {
         );
         let _ = remove_history_item("cwFfiTest01");
         store::continue_watching_undismiss("cwFfiTest01");
+
+        // Wave 14 guards & offline store endpoints.
+        let sv_bad: Value = serde_json::from_str(&sponsor_vote("  ", true)).unwrap();
+        assert_eq!(sv_bad["ok"], false);
+        let stats: Value = serde_json::from_str(&get_sponsor_stats()).unwrap();
+        assert_eq!(stats["ok"], true);
+        assert_eq!(stats["data"]["configured"], false);
+        let diag: Value = serde_json::from_str(&get_diagnostic_report()).unwrap();
+        assert_eq!(diag["ok"], true);
+        assert!(diag["data"].as_str().unwrap_or("").len() > 20);
+        let dedup_res: Value = serde_json::from_str(&dedup_playlist(0)).unwrap();
+        assert_eq!(dedup_res["ok"], true);
+        assert_eq!(dedup_res["data"]["removed"], 0);
     }
 }
