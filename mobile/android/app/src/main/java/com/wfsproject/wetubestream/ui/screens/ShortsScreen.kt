@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -129,7 +130,8 @@ fun ShortsScreen(
     onShareVideo: (VideoItem) -> Unit,
     onOpenChannel: (String) -> Unit = {},
     onSubscriptionChanged: () -> Unit = {},
-    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {}
+    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {},
+    bottomOverlayPadding: Dp = 0.dp
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -419,7 +421,7 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .height(220.dp + bottomOverlayPadding)
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(Color.Transparent, Color(0xCC000000))
@@ -430,9 +432,9 @@ fun ShortsScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .then(if (isTabletShort) Modifier.navigationBarsPadding() else Modifier)
+                                .navigationBarsPadding()
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 76.dp, bottom = 22.dp)
+                                .padding(start = 14.dp, end = 76.dp, bottom = 22.dp + bottomOverlayPadding)
                         ) {
                             val chId = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
                             val chName = activeBundle?.channelName?.ifBlank { shortItem.channelName } ?: shortItem.channelName
@@ -513,8 +515,8 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .statusBarsPadding()
-                                .then(if (isTabletShort) Modifier.navigationBarsPadding() else Modifier)
-                                .padding(top = 56.dp, end = 8.dp, bottom = 18.dp)
+                                .navigationBarsPadding()
+                                .padding(top = 56.dp, end = 8.dp, bottom = 18.dp + bottomOverlayPadding)
                                 .width(60.dp)
                                 .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -662,7 +664,8 @@ fun ShortsScreen(
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(start = 18.dp, end = 78.dp, bottom = 110.dp)
+                                    .navigationBarsPadding()
+                                    .padding(start = 18.dp, end = 78.dp, bottom = 110.dp + bottomOverlayPadding)
                             ) {
                                 Text(
                                     text = activeSub,
@@ -682,6 +685,8 @@ fun ShortsScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(bottom = bottomOverlayPadding)
                                     .height(32.dp)
                                     .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                                     .pointerInput(Unit) {

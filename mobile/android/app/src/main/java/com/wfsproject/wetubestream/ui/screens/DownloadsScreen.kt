@@ -238,7 +238,7 @@ fun DownloadsScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(cols),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp, start = 12.dp, end = 12.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 136.dp, start = 12.dp, end = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -262,7 +262,7 @@ fun DownloadsScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 136.dp, start = 12.dp, end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(filtered, key = { it.id }) { item ->

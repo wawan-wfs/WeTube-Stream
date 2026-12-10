@@ -331,7 +331,7 @@ fun HomeScreen(
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)
                     ) {
                         items(3) { YouTubeVideoSkeletonCard(reducedMotion = reducedMotion) }
                     }
@@ -339,7 +339,7 @@ fun HomeScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(skelCols),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -390,7 +390,7 @@ fun HomeScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 132.dp)
                         ) {
                             if (cwVisible) {
                                 item(key = "home_continue_watching") {
@@ -480,7 +480,7 @@ fun HomeScreen(
                             columns = GridCells.Fixed(cols),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {

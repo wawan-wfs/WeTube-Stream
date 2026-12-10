@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -81,7 +82,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -507,6 +507,10 @@ fun WeTubeApp(
 
     val cfg = LocalConfiguration.current
     val isTablet = cfg.screenWidthDp >= 600 && cfg.screenHeightDp >= 480
+    val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
+    val useNavRail = isTablet && isLandscape
+    val density = LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
     val reduceMotion = runCatching {
@@ -657,6 +661,7 @@ fun WeTubeApp(
         )
     } else {
         Scaffold(
+            containerColor = if (navIndex == 1) Color.Black else MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (navIndex != 1) {
@@ -784,82 +789,12 @@ fun WeTubeApp(
                         }
                     }
                 }
-            },
-            bottomBar = {
-                if (!isTablet) {
-                    Column(
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surface)
-                            .navigationBarsPadding()
-                    ) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 60.dp)
-                                .background(MaterialTheme.colorScheme.surface),
-                            horizontalArrangement = Arrangement.SpaceAround,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            YouTubeNavItem(
-                                selected = navIndex == 0,
-                                selectedIcon = Icons.Default.Home,
-                                unselectedIcon = Icons.Outlined.Home,
-                                label = tr("nav.home"),
-                                onClick = {
-                                    if (navIndex == 0) homeScrollTopSeq++ else navIndex = 0
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (!settings.hideShorts) {
-                                YouTubeNavItem(
-                                    selected = navIndex == 1,
-                                    selectedIcon = Icons.Default.PlayCircle,
-                                    unselectedIcon = Icons.Outlined.PlayCircle,
-                                    label = tr("nav.shorts"),
-                                    onClick = { navIndex = 1 },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            YouTubeNavItem(
-                                selected = navIndex == 2,
-                                selectedIcon = Icons.Default.Subscriptions,
-                                unselectedIcon = Icons.Outlined.Subscriptions,
-                                label = tr("nav.subscriptions"),
-                                onClick = { navIndex = 2 },
-                                modifier = Modifier.weight(1f)
-                            )
-                            YouTubeNavItem(
-                                selected = navIndex == 3,
-                                selectedIcon = Icons.Default.Download,
-                                unselectedIcon = Icons.Outlined.Download,
-                                label = tr("nav.downloads"),
-                                badgeCount = activeDownloadCount,
-                                onClick = { navIndex = 3 },
-                                modifier = Modifier.weight(1f)
-                            )
-                            YouTubeNavItem(
-                                selected = navIndex == 4,
-                                selectedIcon = Icons.Default.AccountCircle,
-                                unselectedIcon = Icons.Outlined.AccountCircle,
-                                label = tr("nav.you"),
-                                onClick = { navIndex = 4 },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
             }
         ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (isTablet) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
-                            .navigationBarsPadding()
-                    ) {
-                        val navItems = buildList {
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useNavRail) {
+                        val railItems = buildList {
                             add(Triple(0, Icons.Default.Home to Icons.Outlined.Home, tr("nav.home")))
                             if (!settings.hideShorts) {
                                 add(Triple(1, Icons.Default.PlayCircle to Icons.Outlined.PlayCircle, tr("nav.shorts")))
@@ -868,56 +803,77 @@ fun WeTubeApp(
                             add(Triple(3, Icons.Default.Download to Icons.Outlined.Download, tr("nav.downloads")))
                             add(Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")))
                         }
-                        Spacer(Modifier.height(8.dp))
-                        navItems.forEach { (idx, icons, lbl) ->
-                            val sel = navIndex == idx
-                            NavigationRailItem(
-                                selected = sel,
-                                onClick = {
-                                    if (idx == 0 && navIndex == 0) homeScrollTopSeq++ else navIndex = idx
-                                },
-                                icon = {
-                                    if (idx == 3 && activeDownloadCount > 0) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text(if (activeDownloadCount > 99) "99+" else activeDownloadCount.toString())
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = if (navIndex == 1) Color(0xEB18181C) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                            tonalElevation = if (navIndex == 1) 0.dp else 4.dp,
+                            shadowElevation = 8.dp,
+                            border = BorderStroke(
+                                1.dp,
+                                if (navIndex == 1) Color(0x33FFFFFF) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
+                                .navigationBarsPadding()
+                                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
+                                .fillMaxHeight()
+                        ) {
+                            NavigationRail(
+                                containerColor = Color.Transparent,
+                                windowInsets = WindowInsets(0, 0, 0, 0)
+                            ) {
+                                Spacer(Modifier.height(8.dp))
+                                railItems.forEach { (idx, icons, lbl) ->
+                                    val sel = navIndex == idx
+                                    NavigationRailItem(
+                                        selected = sel,
+                                        onClick = {
+                                            if (idx == 0 && navIndex == 0) homeScrollTopSeq++ else navIndex = idx
+                                        },
+                                        icon = {
+                                            if (idx == 3 && activeDownloadCount > 0) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge {
+                                                            Text(if (activeDownloadCount > 99) "99+" else activeDownloadCount.toString())
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (sel) icons.first else icons.second,
+                                                        contentDescription = lbl
+                                                    )
                                                 }
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (sel) icons.first else icons.second,
+                                                    contentDescription = lbl
+                                                )
                                             }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (sel) icons.first else icons.second,
-                                                contentDescription = lbl
-                                            )
-                                        }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (sel) icons.first else icons.second,
-                                            contentDescription = lbl
+                                        },
+                                        label = {
+                                            Text(lbl, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = if (navIndex == 1) Color.White else MaterialTheme.colorScheme.onBackground,
+                                            unselectedIconColor = if (navIndex == 1) Color(0xB8FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = if (navIndex == 1) Color(0xB8FFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                         )
-                                    }
-                                },
-                                label = {
-                                    Text(lbl, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                )
-                            )
+                                    )
+                                }
+                            }
                         }
                     }
-                    VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Crossfade(
-                    targetState = navIndex,
-                    animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160),
-                    label = "mainTabCrossfade"
-                ) { targetIdx ->
-                tabStateHolder.SaveableStateProvider("main_tab_$targetIdx") {
-                when (targetIdx) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Crossfade(
+                            targetState = navIndex,
+                            animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160),
+                            label = "mainTabCrossfade"
+                        ) { targetIdx ->
+                            tabStateHolder.SaveableStateProvider("main_tab_$targetIdx") {
+                                when (targetIdx) {
                     0 -> HomeScreen(
                         categories = categories,
                         selectedTab = homeSelectedTab,
@@ -969,7 +925,8 @@ fun WeTubeApp(
                         onShareVideo = { shareVideoLink(context, it.id, it.title) },
                         onOpenChannel = openChannel,
                         onSubscriptionChanged = { subsLoadedOnce = false },
-                        onPatchSettings = onPatchSettings
+                        onPatchSettings = onPatchSettings,
+                        bottomOverlayPadding = if (useNavRail) 0.dp else 84.dp
                     )
                     2 -> SubscriptionsScreen(
                         subs = subsList,
@@ -1053,6 +1010,92 @@ fun WeTubeApp(
                 }
                 }
                 }
+                }
+                if (!useNavRail && !imeOpen) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val onDarkNav = navIndex == 1
+                        Surface(
+                            shape = RoundedCornerShape(30.dp),
+                            color = if (onDarkNav) Color(0xEB18181C) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                            tonalElevation = if (onDarkNav) 0.dp else 6.dp,
+                            shadowElevation = 12.dp,
+                            border = BorderStroke(
+                                1.dp,
+                                if (onDarkNav) Color(0x33FFFFFF) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 520.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 62.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                YouTubeNavItem(
+                                    selected = navIndex == 0,
+                                    selectedIcon = Icons.Default.Home,
+                                    unselectedIcon = Icons.Outlined.Home,
+                                    label = tr("nav.home"),
+                                    onClick = {
+                                        if (navIndex == 0) homeScrollTopSeq++ else navIndex = 0
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    onDarkSurface = onDarkNav
+                                )
+                                if (!settings.hideShorts) {
+                                    YouTubeNavItem(
+                                        selected = navIndex == 1,
+                                        selectedIcon = Icons.Default.PlayCircle,
+                                        unselectedIcon = Icons.Outlined.PlayCircle,
+                                        label = tr("nav.shorts"),
+                                        onClick = { navIndex = 1 },
+                                        modifier = Modifier.weight(1f),
+                                        onDarkSurface = onDarkNav
+                                    )
+                                }
+                                YouTubeNavItem(
+                                    selected = navIndex == 2,
+                                    selectedIcon = Icons.Default.Subscriptions,
+                                    unselectedIcon = Icons.Outlined.Subscriptions,
+                                    label = tr("nav.subscriptions"),
+                                    onClick = { navIndex = 2 },
+                                    modifier = Modifier.weight(1f),
+                                    onDarkSurface = onDarkNav
+                                )
+                                YouTubeNavItem(
+                                    selected = navIndex == 3,
+                                    selectedIcon = Icons.Default.Download,
+                                    unselectedIcon = Icons.Outlined.Download,
+                                    label = tr("nav.downloads"),
+                                    onClick = { navIndex = 3 },
+                                    modifier = Modifier.weight(1f),
+                                    badgeCount = activeDownloadCount,
+                                    onDarkSurface = onDarkNav
+                                )
+                                YouTubeNavItem(
+                                    selected = navIndex == 4,
+                                    selectedIcon = Icons.Default.AccountCircle,
+                                    unselectedIcon = Icons.Outlined.AccountCircle,
+                                    label = tr("nav.you"),
+                                    onClick = { navIndex = 4 },
+                                    modifier = Modifier.weight(1f),
+                                    onDarkSurface = onDarkNav
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1065,6 +1108,7 @@ fun WeTubeApp(
             playerController = playerController,
             remoteController = remoteController,
             isTablet = isTablet,
+            useNavRail = useNavRail,
             inMainTabsShell = inMainTabsShell,
             reduceMotion = reduceMotion,
             tr = tr,
@@ -1075,9 +1119,7 @@ fun WeTubeApp(
                 .align(Alignment.BottomEnd)
         )
     }
-    val density = LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val baseBarClearance = if (inMainTabsShell && !isTablet && !imeOpen) 68.dp else 12.dp
+    val baseBarClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 88.dp else 12.dp
     val overlayClearance = when {
         !miniVisible -> 0.dp
         activeMini != null -> (if (isTablet) 232.dp else 128.dp) + if (remoteController.isConnected) 56.dp else 0.dp
@@ -1470,6 +1512,7 @@ private fun PersistentMiniPlayerOverlay(
     playerController: PlayerController,
     remoteController: RemoteController,
     isTablet: Boolean,
+    useNavRail: Boolean,
     inMainTabsShell: Boolean,
     reduceMotion: Boolean,
     tr: (String) -> String,
@@ -1483,10 +1526,10 @@ private fun PersistentMiniPlayerOverlay(
     val density = LocalDensity.current
     val cfg = LocalConfiguration.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val bottomClearance = if (inMainTabsShell && !isTablet && !imeOpen) 64.dp else 10.dp
+    val bottomClearance = if (inMainTabsShell && !useNavRail && !imeOpen) 86.dp else 10.dp
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val horizDismissPx = with(density) { 112.dp.toPx() }
-    val railPx = if (isTablet && inMainTabsShell) with(density) { 80.dp.toPx() } else 0f
+    val railPx = if (useNavRail && inMainTabsShell) with(density) { 96.dp.toPx() } else 0f
     val pipWidthDp = if (isTablet) 308.dp else 192.dp
     val pipVideoHeightDp = if (isTablet) 173.dp else 108.dp
     val horizPadDp = if (isTablet) 16.dp else 8.dp
@@ -1876,33 +1919,39 @@ private fun YouTubeNavItem(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    badgeCount: Int = 0
+    badgeCount: Int = 0,
+    onDarkSurface: Boolean = false
 ) {
     Column(
         modifier = modifier
-            .heightIn(min = 60.dp)
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(22.dp))
             .semantics {
                 role = Role.Tab
                 this.selected = selected
             }
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 4.dp),
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+                .padding(horizontal = 14.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             val iconContent: @Composable () -> Unit = {
                 Icon(
                     imageVector = if (selected) selectedIcon else unselectedIcon,
                     contentDescription = label,
-                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+                    tint = when {
+                        selected -> MaterialTheme.colorScheme.primary
+                        onDarkSurface -> Color(0xB8FFFFFF)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(21.dp)
                 )
             }
             if (badgeCount > 0) {
@@ -1924,7 +1973,12 @@ private fun YouTubeNavItem(
             text = label,
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = when {
+                selected && onDarkSurface -> Color.White
+                selected -> MaterialTheme.colorScheme.onBackground
+                onDarkSurface -> Color(0xB8FFFFFF)
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

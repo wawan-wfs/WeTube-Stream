@@ -328,7 +328,7 @@ fun LibraryScreen(
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val cols = if (maxWidth >= 600.dp) 2 else 1
                 val chunks = remember(playlistVideos, cols) { playlistVideos.withIndex().toList().chunked(cols) }
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)) {
                     if (cols == 1) {
                         itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
                             LocalPlaylistItemBlock(idx = idx, v = v, rounded = false)
@@ -525,7 +525,7 @@ fun LibraryScreen(
                         }
                     }
                 }
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)) {
                     if (cols == 1) {
                         itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
                             HistoryRowItem(entry = entry, rounded = false, modifier = Modifier.fillMaxWidth())
@@ -570,7 +570,7 @@ fun LibraryScreen(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         modifier = Modifier.fillMaxHeight().widthIn(max = 1040.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = 96.dp)
+        contentPadding = PaddingValues(bottom = 132.dp)
     ) {
         item {
             val acc = authStatus.account
