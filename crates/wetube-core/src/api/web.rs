@@ -30,6 +30,8 @@ struct Session {
     account: Option<String>,
 }
 
+static SESSION_EXPIRED: AtomicBool = AtomicBool::new(false);
+
 fn session() -> &'static Mutex<Option<Session>> {
     static S: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
     S.get_or_init(|| {
@@ -49,13 +51,23 @@ fn save(s: &Option<Session>) {
 }
 
 fn has_login(c: &BTreeMap<String, String>) -> bool {
-    (c.contains_key("SAPISID") || c.contains_key("__Secure-3PAPISID"))
-        && (c.contains_key("SID") || c.contains_key("__Secure-3PSID"))
+    let has_papisid = c.contains_key("SAPISID")
+        || c.contains_key("__Secure-3PAPISID")
+        || c.contains_key("__Secure-1PAPISID");
+    let has_sid = c.contains_key("SID")
+        || c.contains_key("__Secure-3PSID")
+        || c.contains_key("__Secure-1PSID");
+    has_papisid && has_sid
 }
 
 /// Whether the browser sign-in is connected.
 pub fn connected() -> bool {
     session().lock().is_some()
+}
+
+/// Whether the active browser session recently received an HTTP 401/403 from YouTube.
+pub fn session_expired() -> bool {
+    connected() && SESSION_EXPIRED.load(Ordering::Relaxed)
 }
 
 /// The account name the browser session belongs to.
@@ -64,50 +76,46 @@ pub fn account_name() -> Option<String> {
 }
 
 pub fn disconnect() {
-    let mut s = session().lock();
-    *s = None;
-    save(&s);
+    {
+        let mut s = session().lock();
+        *s = None;
+        save(&s);
+    }
+    SESSION_EXPIRED.store(false, Ordering::Relaxed);
+    let _ = reporter().lock().send(Event::Reset);
 }
 
-/// Stores a set of youtube.com cookies and checks they belong to a signed-in account.
+/// Stores a set of youtube.com cookies and checks they belong to a signed-in account
+/// without overwriting any currently valid session until verification succeeds.
 fn connect(cookies: BTreeMap<String, String>) -> Result<String> {
     if !has_login(&cookies) {
         return Err(anyhow!(
             "These cookies aren't from a signed-in YouTube session."
         ));
     }
-    {
-        let mut s = session().lock();
-        *s = Some(Session {
-            cookies,
-            account: None,
-        });
-    }
-    let name = match fetch_account_name() {
-        Ok(n) => n,
-        Err(e) => {
-            *session().lock() = None;
-            return Err(e.context("YouTube didn't accept the session"));
-        }
-    };
+    let name = fetch_account_name_with(&cookies)
+        .map_err(|e| e.context("YouTube didn't accept the session"))?;
     let mut s = session().lock();
-    if let Some(st) = s.as_mut() {
-        st.account = Some(name.clone());
-    }
+    *s = Some(Session {
+        cookies,
+        account: Some(name.clone()),
+    });
     save(&s);
+    SESSION_EXPIRED.store(false, Ordering::Relaxed);
     Ok(name)
+}
+
+fn format_cookie_header(c: &BTreeMap<String, String>) -> String {
+    c.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn cookie_header() -> Option<String> {
     let s = session().lock();
     let s = s.as_ref()?;
-    Some(
-        s.cookies
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+    Some(format_cookie_header(&s.cookies))
 }
 
 fn sha1_hex(s: &str) -> String {
@@ -118,11 +126,7 @@ fn sha1_hex(s: &str) -> String {
         .collect()
 }
 
-/// The `Authorization` header youtube.com sends with its API calls.
-fn sapisid_auth() -> Option<String> {
-    let s = session().lock();
-    let c = &s.as_ref()?.cookies;
-    let ts = chrono::Utc::now().timestamp();
+fn sapisid_auth_at(c: &BTreeMap<String, String>, ts: i64) -> Option<String> {
     let parts: Vec<String> = [
         ("SAPISIDHASH", "SAPISID"),
         ("SAPISID1PHASH", "__Secure-1PAPISID"),
@@ -133,6 +137,7 @@ fn sapisid_auth() -> Option<String> {
         let v = c.get(*name).or_else(|| {
             if *name == "SAPISID" {
                 c.get("__Secure-3PAPISID")
+                    .or_else(|| c.get("__Secure-1PAPISID"))
             } else {
                 None
             }
@@ -146,13 +151,18 @@ fn sapisid_auth() -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// A call to the YouTube website's API as the signed-in user.
-pub fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
-    let cookie = cookie_header().ok_or_else(|| anyhow!("browser sign-in not connected"))?;
-    let auth = sapisid_auth().ok_or_else(|| anyhow!("browser sign-in not connected"))?;
+/// Generates `Authorization` headers for youtube.com API calls.
+fn web_call_with(
+    cookies: &BTreeMap<String, String>,
+    endpoint: &str,
+    mut body: Value,
+) -> Result<(u16, Value)> {
+    let cookie = format_cookie_header(cookies);
+    let auth = sapisid_auth_at(cookies, chrono::Utc::now().timestamp())
+        .ok_or_else(|| anyhow!("browser sign-in not connected"))?;
     let st = crate::store::settings_snapshot();
     body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": st.language, "gl": st.region } });
-    let (status, v) = http::post_json_status(
+    http::post_json_status(
         &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
         &body,
         &[
@@ -166,8 +176,19 @@ pub fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
             ("X-Youtube-Client-Name", "1"),
             ("X-Youtube-Client-Version", WEB_VERSION),
         ],
-    )?;
+    )
+}
+
+/// A call to the YouTube website's API as the signed-in user.
+pub fn web_call(endpoint: &str, body: Value) -> Result<Value> {
+    let cookies = session()
+        .lock()
+        .as_ref()
+        .map(|s| s.cookies.clone())
+        .ok_or_else(|| anyhow!("browser sign-in not connected"))?;
+    let (status, v) = web_call_with(&cookies, endpoint, body)?;
     if status == 401 || status == 403 {
+        SESSION_EXPIRED.store(true, Ordering::Relaxed);
         return Err(anyhow!(
             "YouTube refused the browser session (HTTP {status}). Connect it again."
         ));
@@ -175,12 +196,12 @@ pub fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
     if status >= 400 {
         return Err(anyhow!("HTTP {status}"));
     }
+    SESSION_EXPIRED.store(false, Ordering::Relaxed);
     Ok(v)
 }
 
-fn fetch_account_name() -> Result<String> {
-    let r = web_call("account/account_menu", json!({}))?;
-    let header = crate::api::json::find(&r, "activeAccountHeaderRenderer")
+fn parse_account_name_from_menu(r: &Value) -> Result<String> {
+    let header = crate::api::json::find(r, "activeAccountHeaderRenderer")
         .ok_or_else(|| anyhow!("not signed in"))?;
     let name = header
         .get("accountName")
@@ -191,6 +212,14 @@ fn fetch_account_name() -> Result<String> {
         .map(crate::api::json::text)
         .filter(|s| !s.is_empty());
     name.or(handle).ok_or_else(|| anyhow!("not signed in"))
+}
+
+fn fetch_account_name_with(cookies: &BTreeMap<String, String>) -> Result<String> {
+    let (status, r) = web_call_with(cookies, "account/account_menu", json!({}))?;
+    if status >= 400 {
+        return Err(anyhow!("HTTP {status}"));
+    }
+    parse_account_name_from_menu(&r)
 }
 
 /// Regular videos of a page, without the Shorts shelf (its items carry no channel or length).
@@ -263,6 +292,44 @@ fn find_browser() -> Option<(String, PathBuf)> {
             .into_iter()
             .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
             .find(|(_, p)| p.is_file())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mac_apps = [
+            (
+                "Google Chrome",
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            ),
+            (
+                "Microsoft Edge",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ),
+            (
+                "Brave",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            ),
+            (
+                "Chromium",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            ),
+            (
+                "Vivaldi",
+                "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+            ),
+        ];
+        for (name, abs) in mac_apps {
+            let p = PathBuf::from(abs);
+            if p.is_file() {
+                return Some((name.to_string(), p));
+            }
+            if !home.is_empty() {
+                let user_p = PathBuf::from(format!("{home}{abs}"));
+                if user_p.is_file() {
+                    return Some((name.to_string(), user_p));
+                }
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -454,9 +521,28 @@ pub fn import_cookies_txt(path: &std::path::Path) -> Result<String> {
     import_cookies_text(&text)
 }
 
+fn is_valid_cookie_token(s: &str, is_name: bool) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b > 0x20 && b != 0x7f && b != b';' && (!is_name || b != b'='))
+}
+
+fn is_valid_cookie_value(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b >= 0x20 && b != 0x7f && b != b';')
+}
+
 /// Parses Netscape cookies.txt text directly and connects with youtube.com cookies.
 pub fn import_cookies_text(text: &str) -> Result<String> {
-    let mut cookies = BTreeMap::new();
+    let cookies = parse_netscape_cookies(text, crate::api::json::now().max(0) as u64);
+    if cookies.is_empty() {
+        return Err(anyhow!("No youtube.com cookies in that file."));
+    }
+    connect(cookies)
+}
+
+fn parse_netscape_cookies(text: &str, now_secs: u64) -> BTreeMap<String, String> {
+    let mut root_cookies = BTreeMap::new();
+    let mut sub_cookies = BTreeMap::new();
     for line in text.lines() {
         let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
         if line.starts_with('#') || line.trim().is_empty() {
@@ -466,15 +552,29 @@ pub fn import_cookies_text(text: &str) -> Result<String> {
         if f.len() < 7 {
             continue;
         }
-        let domain = f[0].trim_start_matches('.');
-        if domain == "youtube.com" || domain.ends_with(".youtube.com") {
-            cookies.insert(f[5].to_string(), f[6].trim_end_matches('\r').to_string());
+        let domain = f[0].trim().trim_start_matches('.').to_ascii_lowercase();
+        if domain != "youtube.com" && !domain.ends_with(".youtube.com") {
+            continue;
+        }
+        if let Ok(exp) = f[4].trim().parse::<u64>()
+            && exp > 0
+            && exp < now_secs
+        {
+            continue;
+        }
+        let name = f[5].trim();
+        let val = f[6].trim_end_matches('\r').trim();
+        if !is_valid_cookie_token(name, true) || !is_valid_cookie_value(val) {
+            continue;
+        }
+        if f[2].trim() == "/" {
+            root_cookies.insert(name.to_string(), val.to_string());
+        } else {
+            sub_cookies.insert(name.to_string(), val.to_string());
         }
     }
-    if cookies.is_empty() {
-        return Err(anyhow!("No youtube.com cookies in that file."));
-    }
-    connect(cookies)
+    sub_cookies.extend(root_cookies);
+    sub_cookies
 }
 
 /// Connects using a raw `Cookie` header string (e.g. from Android WebView CookieManager).
@@ -488,13 +588,16 @@ pub fn connect_cookie_header(cookie_header: &str) -> Result<String> {
 
 fn parse_cookie_header(header: &str) -> BTreeMap<String, String> {
     let mut cookies = BTreeMap::new();
+    if header.bytes().any(|b| b == b'\r' || b == b'\n') {
+        return cookies;
+    }
     for pair in header.split(';') {
         let Some((k, v)) = pair.trim().split_once('=') else {
             continue;
         };
         let key = k.trim();
         let val = v.trim();
-        if !key.is_empty() && !val.is_empty() {
+        if is_valid_cookie_token(key, true) && is_valid_cookie_value(val) {
             cookies.insert(key.to_string(), val.to_string());
         }
     }
@@ -554,7 +657,17 @@ struct Watch {
 }
 
 impl Watch {
-    fn begin(id: &str, len: f64) -> Result<Self> {
+    fn begin(id: &str, len: f64, initial_pos: f64) -> Result<Self> {
+        let safe_len = if len.is_finite() && len > 0.0 {
+            len
+        } else {
+            0.0
+        };
+        let safe_init = if initial_pos.is_finite() && initial_pos > 0.0 {
+            initial_pos
+        } else {
+            0.0
+        };
         let mut body = json!({ "videoId": id, "racyCheckOk": true, "contentCheckOk": true });
         if let Some(sts) = sts() {
             body["playbackContext"] = json!({ "contentPlaybackContext": { "signatureTimestamp": sts, "html5Preference": "HTML5_PREF_WANTS" } });
@@ -573,8 +686,8 @@ impl Watch {
             .pointer("/videoDetails/lengthSeconds")
             .and_then(Value::as_str)
             .and_then(|s| s.parse().ok())
-            .filter(|l: &f64| *l > 0.0)
-            .unwrap_or(len);
+            .filter(|l: &f64| l.is_finite() && *l > 0.0)
+            .unwrap_or(safe_len);
         let cpn: String = {
             use rand::Rng;
             const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -591,14 +704,14 @@ impl Watch {
             len,
             started: Instant::now(),
             last_ping: Instant::now(),
-            last_cmt: 0.0,
+            last_cmt: safe_init,
             pings: 0,
             playing: true,
         };
         w.get(
             &w.playback,
             &[
-                ("cmt", "0".into()),
+                ("cmt", format!("{safe_init:.3}")),
                 ("rtn", "0".into()),
                 ("state", "playing".into()),
             ],
@@ -657,9 +770,9 @@ impl Watch {
                 .collect::<Vec<_>>()
                 .join("&")
         );
-        let cookie = cookie_header().unwrap_or_default();
+        let cookie = cookie_header().ok_or_else(|| anyhow!("browser sign-in not connected"))?;
         let referer = format!("https://www.youtube.com/watch?v={}", self.id);
-        http::get_bytes(
+        http::get_bytes_no_redirect(
             &url,
             &[
                 ("Cookie", &cookie),
@@ -713,9 +826,26 @@ impl Watch {
 }
 
 enum Event {
-    Start { id: String, len: f64 },
-    Progress { id: String, t: f64, playing: bool },
-    Stop { id: String, t: f64 },
+    Start {
+        id: String,
+        len: f64,
+        initial_pos: f64,
+    },
+    Progress {
+        id: String,
+        t: f64,
+        playing: bool,
+    },
+    Stop {
+        id: String,
+        t: f64,
+    },
+    FlushStop {
+        id: String,
+        t: f64,
+        ack: mpsc::Sender<()>,
+    },
+    Reset,
 }
 
 fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
@@ -728,28 +858,48 @@ fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
                 let mut cur: Option<Watch> = None;
                 while let Ok(ev) = rx.recv() {
                     match ev {
-                        Event::Start { id, len } => {
+                        Event::Start {
+                            id,
+                            len,
+                            initial_pos,
+                        } => {
                             if let Some(mut w) = cur.take() {
                                 let t = w.last_cmt;
                                 w.report(t, false, true);
                             }
-                            cur = Watch::begin(&id, len).ok();
+                            cur = Watch::begin(&id, len, initial_pos).ok();
                         }
                         Event::Progress { id, t, playing } => {
+                            let safe_t = if t.is_finite() { t.max(0.0) } else { 0.0 };
                             if let Some(w) = cur.as_mut().filter(|w| w.id == id)
                                 && (w.due() || playing != w.playing)
                             {
-                                w.report(t, playing, false);
+                                w.report(safe_t, playing, false);
                             }
                         }
                         Event::Stop { id, t } => {
+                            let safe_t = if t.is_finite() { t.max(0.0) } else { 0.0 };
                             if let Some(mut w) = cur.take() {
                                 if w.id == id {
-                                    w.report(t, false, true);
+                                    w.report(safe_t, false, true);
                                 } else {
                                     cur = Some(w);
                                 }
                             }
+                        }
+                        Event::FlushStop { id, t, ack } => {
+                            let safe_t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+                            if let Some(mut w) = cur.take() {
+                                if id.is_empty() || w.id == id {
+                                    w.report(safe_t, false, true);
+                                } else {
+                                    cur = Some(w);
+                                }
+                            }
+                            let _ = ack.send(());
+                        }
+                        Event::Reset => {
+                            cur = None;
                         }
                     }
                 }
@@ -759,15 +909,25 @@ fn reporter() -> &'static Mutex<mpsc::Sender<Event>> {
     })
 }
 
-/// A video started playing.
+/// A video started playing (from `0.0`).
 pub fn report_start(id: &str, len: f64) {
+    report_start_at(id, len, 0.0);
+}
+
+/// A video started playing at `initial_pos` seconds.
+pub fn report_start_at(id: &str, len: f64, initial_pos: f64) {
     if connected()
         && !crate::store::incognito()
         && crate::store::settings_snapshot().history_enabled
     {
         let _ = reporter().lock().send(Event::Start {
             id: id.to_string(),
-            len,
+            len: if len.is_finite() { len.max(0.0) } else { 0.0 },
+            initial_pos: if initial_pos.is_finite() {
+                initial_pos.max(0.0)
+            } else {
+                0.0
+            },
         });
     }
 }
@@ -780,7 +940,7 @@ pub fn report_progress(id: &str, t: f64, playing: bool) {
     {
         let _ = reporter().lock().send(Event::Progress {
             id: id.to_string(),
-            t,
+            t: if t.is_finite() { t.max(0.0) } else { 0.0 },
             playing,
         });
     }
@@ -794,24 +954,69 @@ pub fn report_stop(id: &str, t: f64) {
     {
         let _ = reporter().lock().send(Event::Stop {
             id: id.to_string(),
-            t,
+            t: if t.is_finite() { t.max(0.0) } else { 0.0 },
         });
     }
 }
 
-/// `https://youtube.com/...` or `https://<anything>.youtube.com/...`, nothing else.
+/// Synchronously flushes a final stop report during shutdown (best effort, bounded timeout).
+pub fn flush_stop(id: &str, t: f64) {
+    if connected()
+        && !crate::store::incognito()
+        && crate::store::settings_snapshot().history_enabled
+    {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if reporter()
+            .lock()
+            .send(Event::FlushStop {
+                id: id.to_string(),
+                t: if t.is_finite() { t.max(0.0) } else { 0.0 },
+                ack: ack_tx,
+            })
+            .is_ok()
+        {
+            let _ = ack_rx.recv_timeout(Duration::from_millis(800));
+        }
+    }
+}
+
+/// Clears any pending active watch-report tracking state (e.g. when incognito turns on).
+pub fn reset_reporter() {
+    let _ = reporter().lock().send(Event::Reset);
+}
+
+/// `https://youtube.com/...` or `https://<subdomain>.youtube.com/...`, strictly validated.
 fn is_youtube_https(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
+    let trimmed = url.trim();
+    if trimmed != url
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b == b'\\' || b == b' ')
+    {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
         return false;
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    // no user info or port tricks ("youtube.com@evil.example")
-    !host.contains(['@', ':']) && (host == "youtube.com" || host.ends_with(".youtube.com"))
+    if host.is_empty()
+        || host.contains(['@', ':', '\\'])
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'))
+    {
+        return false;
+    }
+    host == "youtube.com" || host.ends_with(".youtube.com")
 }
 
 #[cfg(test)]
 mod host_tests {
     use super::is_youtube_https;
+    use std::collections::BTreeMap;
 
     #[::core::prelude::v1::test]
     fn only_youtube() {
@@ -821,11 +1026,16 @@ mod host_tests {
         assert!(is_youtube_https(
             "https://www.youtube.com/api/stats/watchtime"
         ));
+        assert!(is_youtube_https("https://youtube.com/api/stats/playback"));
         assert!(!is_youtube_https("http://s.youtube.com/api"));
         assert!(!is_youtube_https("https://youtube.com.evil.example/api"));
         assert!(!is_youtube_https(
             "https://www.youtube.com@evil.example/api"
         ));
+        assert!(!is_youtube_https("https://evil.com\\.youtube.com/api"));
+        assert!(!is_youtube_https("https://.youtube.com/api"));
+        assert!(!is_youtube_https("https://a..youtube.com/api"));
+        assert!(!is_youtube_https("https://s.youtube.com:8443/api"));
         assert!(!is_youtube_https("https://evilyoutube.com/api"));
     }
 
@@ -836,6 +1046,34 @@ mod host_tests {
         assert_eq!(parsed.get("SID").map(String::as_str), Some("xyz"));
         assert!(!parsed.contains_key("empty"));
 
+        // Rejects CRLF injection and control characters
+        assert!(super::parse_cookie_header("SAPISID=abc\r\nEvil: 1; SID=xyz").is_empty());
+
+        // Accepts 1P cookies as well as 3P cookies
+        let mut p1 = BTreeMap::new();
+        p1.insert("__Secure-1PAPISID".into(), "a1".into());
+        p1.insert("__Secure-1PSID".into(), "s1".into());
+        assert!(super::has_login(&p1));
+        let auth = super::sapisid_auth_at(&p1, 1_700_000_000).expect("1P auth header");
+        assert!(auth.contains("SAPISIDHASH 1700000000_"));
+        assert!(auth.contains("SAPISID1PHASH 1700000000_"));
+
+        // Netscape parser: case-insensitive host, expiry filtering, root path priority
+        let netscape = "\
+#HttpOnly_.YouTube.COM\tTRUE\t/\tTRUE\t0\t__Secure-1PSID\troot_sid\n\
+.youtube.com\tTRUE\t/watch\tTRUE\t0\tSAPISID\tsubpath_sapi\n\
+.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\troot_sapi\n\
+.youtube.com\tTRUE\t/\tTRUE\t1000\tEXPIRED\tdead\n\
+.evilyoutube.com\tTRUE\t/\tTRUE\t0\tEVIL\tbad\n";
+        let ns_map = super::parse_netscape_cookies(netscape, 2_000);
+        assert_eq!(
+            ns_map.get("__Secure-1PSID").map(String::as_str),
+            Some("root_sid")
+        );
+        assert_eq!(ns_map.get("SAPISID").map(String::as_str), Some("root_sapi"));
+        assert!(!ns_map.contains_key("EXPIRED"));
+        assert!(!ns_map.contains_key("EVIL"));
+
         let err_hdr = super::connect_cookie_header("PREF=tz=UTC; VISITOR_INFO1_LIVE=foo")
             .unwrap_err()
             .to_string();
@@ -845,5 +1083,26 @@ mod host_tests {
             .unwrap_err()
             .to_string();
         assert!(err_txt.contains("signed-in YouTube session"));
+    }
+
+    #[test]
+    fn failed_connect_does_not_overwrite_existing_session() {
+        let mut s = super::session().lock();
+        let prev = s.clone();
+        let mut cookies = BTreeMap::new();
+        cookies.insert("SAPISID".into(), "good_sapi".into());
+        cookies.insert("SID".into(), "good_sid".into());
+        *s = Some(super::Session {
+            cookies,
+            account: Some("Existing Account".into()),
+        });
+        drop(s);
+
+        let err = super::connect_cookie_header("PREF=tz=UTC").unwrap_err();
+        assert!(err.to_string().contains("signed-in YouTube session"));
+        assert!(super::connected());
+        assert_eq!(super::account_name().as_deref(), Some("Existing Account"));
+
+        *super::session().lock() = prev;
     }
 }

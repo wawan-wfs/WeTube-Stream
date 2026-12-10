@@ -6,11 +6,12 @@ use std::time::Duration;
 
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
-fn build_agent_with(
+fn build_agent_with_redirects(
     global_timeout: Option<Duration>,
     recv_body_timeout: Option<Duration>,
     ipv4_only: bool,
     proxy: &str,
+    max_redirects: u32,
 ) -> ureq::Agent {
     let ip_family = if ipv4_only {
         ureq::config::IpFamily::Ipv4Only
@@ -21,6 +22,7 @@ fn build_agent_with(
         .timeout_global(global_timeout)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_body(recv_body_timeout)
+        .max_redirects(max_redirects)
         .http_status_as_error(false)
         .ip_family(ip_family)
         .user_agent(BROWSER_UA);
@@ -30,6 +32,15 @@ fn build_agent_with(
         b = b.proxy(Some(parsed));
     }
     b.build().into()
+}
+
+fn build_agent_with(
+    global_timeout: Option<Duration>,
+    recv_body_timeout: Option<Duration>,
+    ipv4_only: bool,
+    proxy: &str,
+) -> ureq::Agent {
+    build_agent_with_redirects(global_timeout, recv_body_timeout, ipv4_only, proxy, 10)
 }
 
 fn build_agent_for(ipv4_only: bool, proxy: &str) -> ureq::Agent {
@@ -75,9 +86,31 @@ fn is_transient_transport_err(err: &ureq::Error) -> bool {
 }
 
 pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    get_bytes_inner(url, headers, true)
+}
+
+/// Performs an HTTP GET without following redirects (safe for credentialed pings).
+pub fn get_bytes_no_redirect(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
+    get_bytes_inner(url, headers, false)
+}
+
+fn get_bytes_inner(url: &str, headers: &[(&str, &str)], follow_redirects: bool) -> Result<Vec<u8>> {
     let mut last_err = None;
     for attempt in 0..3 {
-        let client = if attempt == 0 {
+        let client = if !follow_redirects {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(400 * attempt));
+            }
+            let ipv4 = crate::store::settings_snapshot().ipv4_only;
+            let proxy = crate::store::proxy_setting().unwrap_or_default();
+            Some(build_agent_with_redirects(
+                Some(Duration::from_secs(30)),
+                Some(Duration::from_secs(60)),
+                ipv4,
+                &proxy,
+                0,
+            ))
+        } else if attempt == 0 {
             None
         } else {
             std::thread::sleep(Duration::from_millis(400 * attempt));
@@ -132,7 +165,11 @@ pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
         .header("Accept", "application/json")
         .call()?;
     let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_string()?;
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
@@ -185,16 +222,44 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
 
 /// POST returning the status code and JSON body even for error statuses.
 pub fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
-    let mut req = agent().post(url).header("Content-Type", "application/json");
-    for (k, v) in headers {
-        req = req.header(*k, *v);
+    let payload = serde_json::to_vec(body)?;
+    let mut last_err = None;
+    for attempt in 0..3 {
+        let client = if attempt == 0 {
+            None
+        } else {
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+            Some(build_agent())
+        };
+        let active_agent = client.unwrap_or_else(agent);
+        let mut req = active_agent
+            .post(url)
+            .header("Content-Type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        match req.send(&payload) {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let text = resp
+                    .body_mut()
+                    .with_config()
+                    .limit(64 * 1024 * 1024)
+                    .read_to_string()?;
+                return Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)));
+            }
+            Err(e) if is_transient_transport_err(&e) && attempt < 2 => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("POST {url}"))),
+        }
     }
-    let mut resp = req
-        .send(serde_json::to_vec(body)?)
-        .with_context(|| format!("POST {url}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
-    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    Err(anyhow!(
+        "POST {url}: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "network error".into())
+    ))
 }
 
 /// Streaming download to a writer with progress callback (downloaded, total).

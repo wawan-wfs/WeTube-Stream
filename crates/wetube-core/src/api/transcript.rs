@@ -35,7 +35,11 @@ fn with_fmt_param(url: &str, fmt: &str) -> String {
 
 pub fn is_safe_caption_url(url: &str) -> bool {
     let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
         return false;
     }
     let Some(rest) = trimmed.strip_prefix("https://") else {

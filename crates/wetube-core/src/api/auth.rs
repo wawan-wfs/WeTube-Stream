@@ -71,6 +71,12 @@ pub fn sign_out() {
     let mut s = state().lock();
     *s = None;
     persist(&s);
+    removal_tokens().lock().clear();
+}
+
+fn refresh_lock() -> &'static Mutex<()> {
+    static L: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    L.get_or_init(|| Mutex::new(()))
 }
 
 fn oauth_post(url: &str, body: Value) -> Result<(u16, Value)> {
@@ -86,10 +92,13 @@ pub fn start_login() -> Result<DeviceCode> {
             .map(|_| format!("{:x}", r.random_range(0..16u8)))
             .collect()
     };
-    let (_, v) = oauth_post(
+    let (status, v) = oauth_post(
         "https://www.youtube.com/o/oauth2/device/code",
         json!({ "client_id": CLIENT_ID, "scope": SCOPE, "device_id": device_id, "device_model": "ytlr::" }),
     )?;
+    if status >= 400 && v.get("device_code").is_none() {
+        return Err(anyhow!("OAuth device code HTTP {status}"));
+    }
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Ok(DeviceCode {
         device_code: s("device_code").ok_or_else(|| anyhow!("no device code"))?,
@@ -109,7 +118,7 @@ pub enum PollResult {
 
 /// Step 2: poll until the user has approved the code.
 pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
-    let (_, v) = oauth_post(
+    let (status, v) = oauth_post(
         "https://www.youtube.com/o/oauth2/token",
         json!({
             "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "code": dc.device_code,
@@ -125,11 +134,19 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
             e => Err(anyhow!("Sign-in failed: {e}")),
         };
     }
+    if status >= 400 {
+        return Err(anyhow!("OAuth token poll HTTP {status}"));
+    }
     let access = v
         .get("access_token")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("no access token"))?;
-    let refresh = v.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+    let refresh = v
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("Sign-in failed: missing refresh token"))?;
     let expires = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
     {
         let mut s = state().lock();
@@ -157,8 +174,22 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
 
 /// A valid access token, refreshed when needed.
 pub fn access_token() -> Option<String> {
+    access_token_inner(false)
+}
+
+fn access_token_inner(force_refresh: bool) -> Option<String> {
+    if !force_refresh {
+        let cur = state().lock().clone()?;
+        if cur.expires_at > crate::api::json::now() && !cur.access_token.is_empty() {
+            return Some(cur.access_token);
+        }
+    }
+    let _refresh_guard = refresh_lock().lock();
     let cur = state().lock().clone()?;
-    if cur.expires_at > crate::api::json::now() && !cur.access_token.is_empty() {
+    if cur.refresh_token.trim().is_empty() {
+        return None;
+    }
+    if !force_refresh && cur.expires_at > crate::api::json::now() && !cur.access_token.is_empty() {
         return Some(cur.access_token);
     }
     let (status, v) = oauth_post(
@@ -171,17 +202,33 @@ pub fn access_token() -> Option<String> {
     .ok()?;
     if let Some(tok) = v.get("access_token").and_then(Value::as_str) {
         let exp = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
+        let rotated_refresh = v
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
         let mut s = state().lock();
-        if let Some(st) = s.as_mut() {
+        if let Some(st) = s.as_mut()
+            && st.refresh_token == cur.refresh_token
+        {
             st.access_token = tok.to_string();
             st.expires_at = crate::api::json::now() + exp - 60;
+            if let Some(new_rt) = rotated_refresh {
+                st.refresh_token = new_rt.to_string();
+            }
+            persist(&s);
         }
-        persist(&s);
         return Some(tok.to_string());
     }
-    // the grant was revoked from the Google account page
+    // the grant was revoked from the Google account page (only clear if still same refresh_token)
     if status == 400 || status == 401 {
-        sign_out();
+        let still_same = state()
+            .lock()
+            .as_ref()
+            .map(|st| st.refresh_token == cur.refresh_token)
+            .unwrap_or(false);
+        if still_same {
+            sign_out();
+        }
     }
     None
 }
@@ -193,20 +240,34 @@ fn tv_context() -> Value {
 
 /// Authorized call to the TV Innertube client.
 pub fn tv_call(endpoint: &str, mut body: Value) -> Result<Value> {
-    let token = access_token().ok_or_else(|| anyhow!("not signed in"))?;
     body["context"] = tv_context();
-    let auth = format!("Bearer {token}");
-    http::post_json(
-        &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
-        &body,
-        &[
-            ("User-Agent", TV_UA),
-            ("Authorization", &auth),
-            ("X-YouTube-Client-Name", "7"),
-            ("X-YouTube-Client-Version", TV_VERSION),
-            ("Origin", "https://www.youtube.com"),
-        ],
-    )
+    let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+    for force_refresh in [false, true] {
+        let token = access_token_inner(force_refresh).ok_or_else(|| anyhow!("not signed in"))?;
+        let auth = format!("Bearer {token}");
+        let (status, v) = http::post_json_status(
+            &url,
+            &body,
+            &[
+                ("User-Agent", TV_UA),
+                ("Authorization", &auth),
+                ("X-YouTube-Client-Name", "7"),
+                ("X-YouTube-Client-Version", TV_VERSION),
+                ("Origin", "https://www.youtube.com"),
+            ],
+        )?;
+        if status == 401 && !force_refresh {
+            continue;
+        }
+        if status >= 400 {
+            return Err(anyhow!(
+                "HTTP {status}: {}",
+                v.to_string().chars().take(300).collect::<String>()
+            ));
+        }
+        return Ok(v);
+    }
+    Err(anyhow!("not signed in"))
 }
 
 fn fetch_account() -> Result<Account> {
@@ -292,29 +353,50 @@ fn fill_avatars(page: &mut Page) {
         (by_id, by_name)
     };
     if !by_id.is_empty() || !by_name.is_empty() {
+        enum LookupTask<'a> {
+            ById(&'a str),
+            ByName(&'a str),
+        }
+        let tasks: Vec<LookupTask<'_>> = by_id
+            .iter()
+            .map(|id| LookupTask::ById(id.as_str()))
+            .chain(by_name.iter().map(|n| LookupTask::ByName(n.as_str())))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let worker_count = tasks.len().min(6);
         let found: Vec<(String, String)> = std::thread::scope(|s| {
-            let mut handles = Vec::new();
-            for id in &by_id {
-                handles.push(s.spawn(move || {
-                    crate::api::innertube::channel_avatar(id)
-                        .ok()
-                        .flatten()
-                        .map(|a| vec![(format!("id:{id}"), a)])
-                        .unwrap_or_default()
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(s.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(task) = tasks.get(idx) else {
+                            break;
+                        };
+                        match task {
+                            LookupTask::ById(id) => {
+                                if let Some(a) =
+                                    crate::api::innertube::channel_avatar(id).ok().flatten()
+                                {
+                                    local.push((format!("id:{id}"), a));
+                                }
+                            }
+                            LookupTask::ByName(name) => {
+                                match crate::api::innertube::channel_by_name(name) {
+                                    Ok(Some((id, Some(a)))) => {
+                                        local.push((name_key(name), format!("{id}|{a}")));
+                                        local.push((format!("id:{id}"), a));
+                                    }
+                                    // remember misses too, so the same name isn't searched on every load
+                                    Ok(_) => local.push((name_key(name), String::new())),
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    local
                 }));
-            }
-            for name in &by_name {
-                handles.push(
-                    s.spawn(move || match crate::api::innertube::channel_by_name(name) {
-                        Ok(Some((id, Some(a)))) => vec![
-                            (name_key(name), format!("{id}|{a}")),
-                            (format!("id:{id}"), a),
-                        ],
-                        // remember misses too, so the same name isn't searched on every load
-                        Ok(_) => vec![(name_key(name), String::new())],
-                        Err(_) => vec![],
-                    }),
-                );
             }
             handles
                 .into_iter()
@@ -411,15 +493,21 @@ fn harvest_removal_tokens(r: &Value) {
         match v {
             Value::Object(m) => {
                 if let Some(item) = m.get("menuServiceItemRenderer") {
+                    let icon = item
+                        .pointer("/icon/iconType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let text = item
                         .pointer("/text/runs/0/text")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_lowercase();
+                    let is_remove_icon =
+                        matches!(icon, "DELETE" | "REMOVE" | "REMOVE_FROM_HISTORY");
                     if let Some(t) = item
                         .pointer("/serviceEndpoint/feedbackEndpoint/feedbackToken")
                         .and_then(Value::as_str)
-                        && (text.contains("history") || text.contains("remove"))
+                        && (is_remove_icon || text.contains("history") || text.contains("remove"))
                     {
                         return Some(t.to_string());
                     }
@@ -451,7 +539,11 @@ fn harvest_removal_tokens(r: &Value) {
     let mut out = Vec::new();
     walk(r, &mut out);
     if !out.is_empty() {
-        removal_tokens().lock().extend(out);
+        let mut guard = removal_tokens().lock();
+        if guard.len() > 2000 {
+            guard.clear();
+        }
+        guard.extend(out);
     }
 }
 
@@ -526,13 +618,17 @@ fn channel_id_from_params(params: &str) -> Option<String> {
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(p))
         .ok()?;
     let s = String::from_utf8_lossy(&bytes);
-    let i = s.find("UC")?;
-    let id: String = s[i..].chars().take(24).collect();
-    (id.len() == 24
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-    .then_some(id)
+    for (idx, _) in s.match_indices("UC") {
+        let id: String = s[idx..].chars().take(24).collect();
+        if id.len() == 24
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Channels the account is subscribed to (the per-channel tabs of the TV subscriptions page).
@@ -614,7 +710,9 @@ pub fn sync_subscriptions() -> Result<usize> {
 }
 
 pub fn like(video_id: &str, kind: &str) -> Result<()> {
-    // kind: "like" | "dislike" | "removelike"
+    if !matches!(kind, "like" | "dislike" | "removelike") {
+        return Err(anyhow!("invalid rating kind: {kind}"));
+    }
     tv_call(
         &format!("like/{kind}"),
         json!({ "target": { "videoId": video_id } }),
@@ -706,13 +804,15 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
             .filter_map(|l| crate::api::json::opt_text(l.get("text")))
             .filter(|s| s.trim() != "•")
             .collect();
-        if let Some(c) = parts.iter().find(|p| p.to_lowercase().contains("video")) {
+        let count_part = parts
+            .iter()
+            .rev()
+            .find(|p| p.chars().any(|c| c.is_ascii_digit()))
+            .or_else(|| parts.iter().find(|p| p.to_lowercase().contains("video")));
+        if let Some(c) = count_part {
             info.video_count_text = Some(c.clone());
         }
-        if let Some(o) = parts
-            .first()
-            .filter(|p| !p.to_lowercase().contains("video"))
-        {
+        if let Some(o) = parts.first().filter(|p| Some(*p) != count_part) {
             info.channel_name = Some(o.clone());
         }
     }
@@ -734,8 +834,11 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
     })
 }
 
-/// Posts a message to a live stream's chat as the signed-in account.
-pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result<()> {
+fn build_live_chat_params(channel_id: &str, video_id: &str) -> Result<String> {
+    anyhow::ensure!(
+        !channel_id.trim().is_empty() && !video_id.trim().is_empty(),
+        "missing live chat target"
+    );
     // protobuf { 1: { 5: { 1: channel, 2: video } }, 2: 1, 3: 4 }
     fn field(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
         out.push(tag);
@@ -757,7 +860,18 @@ pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result
     field(&mut buf, 0x0a, &inner);
     buf.extend_from_slice(&[0x10, 0x01, 0x18, 0x04]);
     let b64 = base64::engine::general_purpose::STANDARD;
-    let params = b64.encode(crate::api::http::urlencode(&b64.encode(&buf)));
+    Ok(b64.encode(crate::api::http::urlencode(&b64.encode(&buf))))
+}
+
+/// Posts a message to a live stream's chat as the signed-in account.
+pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result<()> {
+    let trimmed = message.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "Message cannot be empty");
+    anyhow::ensure!(
+        trimmed.chars().count() <= 200,
+        "Live chat message exceeds 200 characters"
+    );
+    let params = build_live_chat_params(channel_id, video_id)?;
     let client_id = format!(
         "st{:x}",
         std::time::SystemTime::now()
@@ -843,6 +957,96 @@ pub fn sync_history(max_pages: usize) -> Result<usize> {
         r = tv_call("browse", json!({ "continuation": tok }))?;
     }
     Ok(added)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use base64::Engine;
+
+    #[test]
+    fn channel_id_from_params_scans_past_decoy_uc() {
+        let mut raw = b"\x08\x01UCbad\x12\x1a".to_vec();
+        raw.extend_from_slice(b"UC_x5-1234567890abcdef12");
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        assert_eq!(
+            channel_id_from_params(&encoded).as_deref(),
+            Some("UC_x5-1234567890abcdef12")
+        );
+        assert!(channel_id_from_params("!!!not-base64!!!").is_none());
+    }
+
+    #[test]
+    fn harvest_removal_tokens_supports_non_english_icons_and_sign_out_clears() {
+        let payload = json!({
+            "contents": [{
+                "tileRenderer": {
+                    "onSelectCommand": { "watchEndpoint": { "videoId": "vidNonEn001" } },
+                    "menu": {
+                        "menuRenderer": {
+                            "items": [{
+                                "menuServiceItemRenderer": {
+                                    "icon": { "iconType": "DELETE" },
+                                    "text": { "runs": [{ "text": "Hapus dari histori tontonan" }] },
+                                    "serviceEndpoint": {
+                                        "feedbackEndpoint": { "feedbackToken": "tok_non_en_1" }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        });
+        harvest_removal_tokens(&payload);
+        assert_eq!(
+            removal_tokens()
+                .lock()
+                .get("vidNonEn001")
+                .map(String::as_str),
+            Some("tok_non_en_1")
+        );
+        sign_out();
+        assert!(!removal_tokens().lock().contains_key("vidNonEn001"));
+    }
+
+    #[test]
+    fn videos_only_deduplicates_and_like_validates_kind() {
+        let err = like("dQw4w9WgXcQ", "../evil").unwrap_err();
+        assert!(err.to_string().contains("invalid rating kind"));
+
+        let page = Page {
+            items: vec![
+                Item::Video(VideoItem {
+                    id: "vidDup00001".into(),
+                    title: "A".into(),
+                    ..Default::default()
+                }),
+                Item::Video(VideoItem {
+                    id: "vidDup00001".into(),
+                    title: "A dup".into(),
+                    ..Default::default()
+                }),
+            ],
+            continuation: Some("c1".into()),
+        };
+        let cleaned = videos_only(page);
+        assert_eq!(cleaned.items.len(), 1);
+        assert_eq!(cleaned.continuation.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn live_chat_params_encodes_and_validates_length() {
+        let params = build_live_chat_params("UC1234567890123456789012", "dQw4w9WgXcQ").unwrap();
+        assert!(!params.is_empty());
+        assert!(build_live_chat_params("", "dQw4w9WgXcQ").is_err());
+
+        let long_msg = "a".repeat(201);
+        let err = send_live_chat("UC1234567890123456789012", "dQw4w9WgXcQ", &long_msg)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("200"));
+    }
 }
 
 #[cfg(test)]

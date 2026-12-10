@@ -1014,6 +1014,7 @@ pub fn history_add(v: &VideoItem) {
              ON CONFLICT(video_id) DO UPDATE SET json=excluded.json, watched_at=excluded.watched_at",
             params![v.id, j, crate::api::json::now()],
         );
+        continue_watching_undismiss(&v.id);
     }
 }
 
@@ -1021,10 +1022,23 @@ pub fn history_progress(video_id: &str, progress: f64, duration: f64) {
     if incognito() || !settings_snapshot().history_enabled {
         return;
     }
+    let clean_progress = if progress.is_finite() {
+        progress.max(0.0)
+    } else {
+        0.0
+    };
+    let clean_duration = if duration.is_finite() {
+        duration.max(0.0)
+    } else {
+        0.0
+    };
     let _ = db().lock().execute(
         "UPDATE history SET progress=?2, duration=?3 WHERE video_id=?1",
-        params![video_id, progress, duration],
+        params![video_id, clean_progress, clean_duration],
     );
+    if clean_progress >= 30.0 {
+        continue_watching_undismiss(video_id);
+    }
 }
 
 /// Inserts or updates a history entry during backup restore, preserving `watched_at`
@@ -1761,13 +1775,61 @@ pub fn watch_insights() -> WatchInsights {
     compute_watch_insights(&history_list("", 5000), crate::api::json::now())
 }
 
-pub fn continue_watching_candidates(entries: &[HistoryEntry], limit: usize) -> Vec<VideoItem> {
+fn cw_dismissed_map() -> HashMap<String, i64> {
+    kv_get("cw_dismissed")
+        .and_then(|raw| serde_json::from_str::<HashMap<String, i64>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_cw_dismissed_map(mut map: HashMap<String, i64>) {
+    if map.len() > 250 {
+        let mut entries: Vec<(String, i64)> = map.into_iter().collect();
+        entries.sort_by_key(|(_, ts)| std::cmp::Reverse(*ts));
+        entries.truncate(200);
+        map = entries.into_iter().collect();
+    }
+    if let Ok(json) = serde_json::to_string(&map) {
+        kv_set("cw_dismissed", &json);
+    }
+}
+
+pub fn continue_watching_dismiss(video_id: &str) {
+    if video_id.trim().is_empty() {
+        return;
+    }
+    let mut map = cw_dismissed_map();
+    map.insert(video_id.to_string(), crate::api::json::now());
+    save_cw_dismissed_map(map);
+}
+
+pub fn continue_watching_undismiss(video_id: &str) {
+    let mut map = cw_dismissed_map();
+    if map.remove(video_id).is_some() {
+        save_cw_dismissed_map(map);
+    }
+}
+
+pub fn continue_watching_candidates_with_dismissed(
+    entries: &[HistoryEntry],
+    dismissed: &HashMap<String, i64>,
+    limit: usize,
+) -> Vec<VideoItem> {
     entries
         .iter()
-        .filter(|e| e.progress >= 30.0 && e.duration > 60.0 && (e.progress / e.duration) < 0.90)
+        .filter(|e| {
+            !dismissed.contains_key(&e.video.id)
+                && e.progress >= 30.0
+                && e.duration > 60.0
+                && (e.progress / e.duration) < 0.90
+        })
         .map(|e| e.video.clone())
         .take(limit)
         .collect()
+}
+
+pub fn continue_watching_candidates(entries: &[HistoryEntry], limit: usize) -> Vec<VideoItem> {
+    let dismissed = cw_dismissed_map();
+    continue_watching_candidates_with_dismissed(entries, &dismissed, limit)
 }
 
 pub fn db_size_bytes() -> u64 {
@@ -2321,5 +2383,43 @@ mod settings_tests {
         assert_eq!(ids, vec!["mvTestVid02", "mvTestVid01"]);
         playlist_delete(pid);
         let _ = history_clear_older_than(i64::MAX);
+    }
+
+    #[test]
+    fn continue_watching_dismiss_preserves_insights_and_survives_remote_merge() {
+        let _guard = super::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let v = VideoItem {
+            id: "cwDismiss01".into(),
+            title: "Continue Test".into(),
+            channel_name: "Channel".into(),
+            ..Default::default()
+        };
+        let prev_hist_enabled = super::settings_snapshot().history_enabled;
+        super::update_settings(|st| st.history_enabled = true);
+        let prev_incog = super::incognito();
+        super::set_incognito(false);
+
+        super::history_restore(&v, 1_700_000_000, 120.0, 600.0);
+        let before = super::continue_watching_candidates(&super::history_list("", 50), 20);
+        assert!(before.iter().any(|x| x.id == "cwDismiss01"));
+
+        super::continue_watching_dismiss("cwDismiss01");
+        let after = super::continue_watching_candidates(&super::history_list("", 50), 20);
+        assert!(!after.iter().any(|x| x.id == "cwDismiss01"));
+
+        // Local progress remains intact for watch insights & resume.
+        assert_eq!(super::progress_for("cwDismiss01"), Some((120.0, 600.0)));
+        // Remote sync must not resurrect a dismissed item.
+        super::history_merge_remote(&v, 180.0, 600.0, 1_700_000_050);
+        let after_sync = super::continue_watching_candidates(&super::history_list("", 50), 20);
+        assert!(!after_sync.iter().any(|x| x.id == "cwDismiss01"));
+
+        // Cleanup
+        super::continue_watching_undismiss("cwDismiss01");
+        super::history_remove("cwDismiss01");
+        super::update_settings(|st| st.history_enabled = prev_hist_enabled);
+        super::set_incognito(prev_incog);
     }
 }

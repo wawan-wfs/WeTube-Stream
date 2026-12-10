@@ -952,3 +952,67 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webRep
         }
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearFeedCache(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::clear_feed_cache())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearStreamCache(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    guarded(&mut env, |_| service::clear_stream_cache())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_prefetchVideo(
+    mut env: JNIEnv,
+    _cls: JClass,
+    video_id: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, video_id) {
+        Ok(vid) => service::prefetch_video(&vid),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponsorViewed(
+    mut env: JNIEnv,
+    _cls: JClass,
+    uuid: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, uuid) {
+        Ok(id) => service::sponsor_viewed(&id),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_resolveYouTubeUrl(
+    mut env: JNIEnv,
+    _cls: JClass,
+    url: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, url) {
+        Ok(u) => service::resolve_youtube_url(&u),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getRelatedMore(
+    mut env: JNIEnv,
+    _cls: JClass,
+    continuation: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, continuation) {
+        Ok(tok) => service::get_related_more(&tok),
+        Err(e) => service::err_json(e),
+    })
+}

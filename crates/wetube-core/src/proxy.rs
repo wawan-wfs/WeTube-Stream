@@ -80,7 +80,10 @@ fn register(p: &Proxy, url: &str, len: Option<u64>, mime: &str) -> u64 {
 /// Strictly allows HTTPS media/playlist URLs on trusted YouTube CDNs/domains.
 pub fn is_allowed_media_url(url: &str) -> bool {
     let u = url.trim();
-    if u.is_empty() || u.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+    if u.is_empty()
+        || u.bytes()
+            .any(|b| b.is_ascii_control() || b == b' ' || b == b'\\')
+    {
         return false;
     }
     let Some(rest) = u.strip_prefix("https://") else {
