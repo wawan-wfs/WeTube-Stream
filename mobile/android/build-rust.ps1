@@ -26,6 +26,7 @@ if (-not (Test-Path $toolchainBin)) {
 }
 
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $toolchainBin 'aarch64-linux-android26-clang.cmd'
+$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384'
 $env:CC_aarch64_linux_android = Join-Path $toolchainBin 'aarch64-linux-android26-clang.cmd'
 $env:AR_aarch64_linux_android = Join-Path $toolchainBin 'llvm-ar.exe'
 
@@ -34,6 +35,7 @@ $env:CC_armv7_linux_androideabi = Join-Path $toolchainBin 'armv7a-linux-androide
 $env:AR_armv7_linux_androideabi = Join-Path $toolchainBin 'llvm-ar.exe'
 
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = Join-Path $toolchainBin 'x86_64-linux-android26-clang.cmd'
+$env:CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384'
 $env:CC_x86_64_linux_android = Join-Path $toolchainBin 'x86_64-linux-android26-clang.cmd'
 $env:AR_x86_64_linux_android = Join-Path $toolchainBin 'llvm-ar.exe'
 

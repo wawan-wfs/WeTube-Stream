@@ -34,6 +34,8 @@ impl SearchPage {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.items = Load::Loading;
+        self.loading_more = false;
+        self.continuation = None;
         self.serial += 1;
         let serial = self.serial;
         let (q, f) = (self.query.clone(), self.filter);

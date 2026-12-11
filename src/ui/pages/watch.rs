@@ -23,6 +23,7 @@ struct LiveChat {
     sending: bool,
     input: Entity<InputState>,
     scroll: ScrollHandle,
+    task: Option<Task<()>>,
     _input_sub: Subscription,
 }
 
@@ -319,6 +320,10 @@ impl WatchPage {
     }
 
     fn make_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.id.starts_with("local:") {
+            self.chat = None;
+            return;
+        }
         let signed_in = crate::api::auth::signed_in();
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if signed_in {
@@ -346,32 +351,46 @@ impl WatchPage {
             sending: false,
             input,
             scroll: ScrollHandle::new(),
+            task: None,
             _input_sub: sub,
         });
     }
 
     /// Starts (or restarts, after a view switch) polling the live chat.
     fn start_chat(&mut self, cx: &mut Context<Self>) {
+        if self.id.starts_with("local:") {
+            return;
+        }
         let Some((top_tok, all_tok)) = self.info.ready().and_then(|w| w.live_chat.clone()) else {
             return;
         };
         let Some(chat) = &mut self.chat else { return };
+        if chat.hidden {
+            chat.task = None;
+            return;
+        }
         chat.generation += 1;
         chat.messages.clear();
         chat.error = None;
         let generation = chat.generation;
         let mut token = if chat.top { top_tok } else { all_tok };
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             loop {
                 let t = token.clone();
                 let res = blocking(move || innertube::live_chat(&t)).await;
                 let mut wait = 5000;
                 let keep_going = this
                     .update(cx, |this, cx| {
+                        let active_vid = player(cx)
+                            .read(cx)
+                            .video
+                            .as_ref()
+                            .is_some_and(|v| v.id == this.id);
                         let Some(chat) = &mut this.chat else {
                             return false;
                         };
-                        if chat.generation != generation {
+                        if chat.generation != generation || chat.hidden || !active_vid {
+                            chat.task = None;
                             return false;
                         }
                         let at_bottom = {
@@ -431,8 +450,10 @@ impl WatchPage {
                     .timer(std::time::Duration::from_millis(wait))
                     .await;
             }
-        })
-        .detach();
+        });
+        if let Some(chat) = &mut self.chat {
+            chat.task = Some(task);
+        }
     }
 
     fn send_chat(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -526,8 +547,18 @@ impl WatchPage {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(c) = &mut this.chat {
+                    let hidden_now = if let Some(c) = &mut this.chat {
                         c.hidden ^= true;
+                        c.hidden
+                    } else {
+                        true
+                    };
+                    if hidden_now {
+                        if let Some(c) = &mut this.chat {
+                            c.task = None;
+                        }
+                    } else {
+                        this.start_chat(cx);
                     }
                     cx.notify();
                 })),
@@ -1352,17 +1383,24 @@ impl WatchPage {
                                         )
                                     }),
                             )
-                            .child(
-                                pill(
-                                    "w-share",
-                                    Some("share-2"),
-                                    crate::i18n::t("watch.share"),
-                                    cx,
+                            .when(!share_id.starts_with("local:"), |d| {
+                                d.child(
+                                    pill(
+                                        "w-share",
+                                        Some("share-2"),
+                                        crate::i18n::t("watch.share"),
+                                        cx,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            copy_to_clipboard(
+                                                format!("https://youtu.be/{share_id}"),
+                                                cx,
+                                            )
+                                        },
+                                    ),
                                 )
-                                .on_click(move |_, _, cx| {
-                                    copy_to_clipboard(format!("https://youtu.be/{share_id}"), cx)
-                                }),
-                            )
+                            })
                             .child(
                                 pill(
                                     "w-dl",

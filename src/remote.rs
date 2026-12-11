@@ -402,6 +402,9 @@ fn run_http_server(listener: TcpListener, tx: UnboundedSender<RemoteCommand>, ep
             }
         }
     }
+    if SERVER_GEN.load(Ordering::Relaxed) == epoch {
+        RUNNING.store(false, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -503,24 +506,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-fn is_rate_limited(ip: IpAddr) -> bool {
-    let mut map = pin_failures().lock();
-    let now = Instant::now();
-    map.retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(60));
-    matches!(map.get(&ip), Some((count, _)) if *count >= 5)
-}
-
-fn record_pin_failure(ip: IpAddr) {
-    let mut map = pin_failures().lock();
-    let now = Instant::now();
-    let entry = map.entry(ip).or_insert((0, now));
-    if now.duration_since(entry.1) >= Duration::from_secs(60) {
-        *entry = (1, now);
-    } else {
-        entry.0 = entry.0.saturating_add(1);
-    }
-}
-
+#[cfg(test)]
 fn clear_pin_failures(ip: IpAddr) {
     pin_failures().lock().remove(&ip);
 }
@@ -681,28 +667,31 @@ fn handle_connection(
         }
         ("POST", "/api/pair") => {
             let s = store::settings_snapshot();
-            if s.remote_require_pin && is_rate_limited(peer_ip) {
-                return write_json_response(
-                    &mut stream,
-                    "429 Too Many Requests",
-                    r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#,
-                );
-            }
             let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
             let provided_pin = parsed
                 .get("pin")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if s.remote_require_pin && !constant_time_eq(provided_pin, &store::remote_pin()) {
-                record_pin_failure(peer_ip);
-                return write_json_response(
-                    &mut stream,
-                    "401 Unauthorized",
-                    r#"{"ok":false,"error":"Invalid pairing PIN"}"#,
-                );
+            if s.remote_require_pin {
+                match verify_and_record_pin(peer_ip, provided_pin, &store::remote_pin()) {
+                    AuthResult::Allowed => {}
+                    AuthResult::RateLimited => {
+                        return write_json_response(
+                            &mut stream,
+                            "429 Too Many Requests",
+                            r#"{"ok":false,"error":"Too many invalid PIN attempts. Wait 60s."}"#,
+                        );
+                    }
+                    AuthResult::Unauthorized => {
+                        return write_json_response(
+                            &mut stream,
+                            "401 Unauthorized",
+                            r#"{"ok":false,"error":"Invalid pairing PIN"}"#,
+                        );
+                    }
+                }
             }
-            clear_pin_failures(peer_ip);
             let tok = format!(
                 "tok-{:016x}{:016x}",
                 rand::random::<u64>(),
@@ -1068,11 +1057,25 @@ mod tests {
 
         let test_ip: IpAddr = "192.0.2.55".parse().unwrap();
         clear_pin_failures(test_ip);
-        assert!(!is_rate_limited(test_ip));
-        for _ in 0..5 {
-            record_pin_failure(test_ip);
+        assert_eq!(
+            verify_and_record_pin(test_ip, "000000", "123456"),
+            AuthResult::Unauthorized
+        );
+        for _ in 0..4 {
+            assert_eq!(
+                verify_and_record_pin(test_ip, "000000", "123456"),
+                AuthResult::Unauthorized
+            );
         }
-        assert!(is_rate_limited(test_ip));
+        assert_eq!(
+            verify_and_record_pin(test_ip, "123456", "123456"),
+            AuthResult::RateLimited
+        );
+        clear_pin_failures(test_ip);
+        assert_eq!(
+            verify_and_record_pin(test_ip, "123456", "123456"),
+            AuthResult::Allowed
+        );
         clear_pin_failures(test_ip);
     }
 

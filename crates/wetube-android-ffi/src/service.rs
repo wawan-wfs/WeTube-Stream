@@ -1286,16 +1286,16 @@ pub fn get_watch_bundle_inner(
     let video_url = if audio_only || hls_only_mode {
         None
     } else {
-        picked_v.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
+        picked_v.and_then(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
     };
     let audio_url = if hls_only_mode {
         None
     } else {
-        picked_a.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
+        picked_a.and_then(|f| proxy::local_url(&f.url, f.content_length, &f.mime))
     };
     let best_muxed = stream_info.muxed.iter().max_by_key(|m| m.height);
     let muxed_height = best_muxed.map(|m| m.height).filter(|&h| h > 0);
-    let muxed_url = best_muxed.map(|m| proxy::local_url(&m.url, m.content_length, &m.mime));
+    let muxed_url = best_muxed.and_then(|m| proxy::local_url(&m.url, m.content_length, &m.mime));
     let use_hls = hls_only_mode
         || stream_info.is_live
         || (!(audio_only && audio_url.is_some()) && video_url.is_none() && muxed_url.is_none());
@@ -1303,12 +1303,12 @@ pub fn get_watch_bundle_inner(
         stream_info
             .hls_url
             .as_deref()
-            .map(|u| proxy::local_hls(u, target_q, hls_audio.as_deref()))
+            .and_then(|u| proxy::local_hls(u, target_q, hls_audio.as_deref(), audio_only))
     } else if !(audio_only && audio_url.is_some()) {
         stream_info
             .hls_url
             .as_deref()
-            .map(|u| proxy::local_hls(u, 0, hls_audio.as_deref()))
+            .and_then(|u| proxy::local_hls(u, 0, hls_audio.as_deref(), audio_only))
     } else {
         None
     };
@@ -1965,15 +1965,22 @@ pub fn update_settings_patch(patch_json: &str) -> String {
                 web::reset_reporter();
             }
         }
-        if let Some(r) = patch.region
-            && !r.trim().is_empty()
-        {
-            s.region = r.trim().to_uppercase();
+        if let Some(r) = patch.region {
+            let trimmed = r.trim();
+            if (2..=3).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                s.region = trimmed.to_ascii_uppercase();
+            }
         }
-        if let Some(cl) = patch.content_language
-            && !cl.trim().is_empty()
-        {
-            s.language = cl.trim().to_string();
+        if let Some(cl) = patch.content_language {
+            let trimmed = cl.trim();
+            if (2..=12).contains(&trimmed.len())
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                s.language = trimmed.to_string();
+            }
         }
         if let Some(v) = patch.hide_shorts {
             s.hide_shorts = v;
@@ -2084,7 +2091,11 @@ pub fn update_settings_patch(patch_json: &str) -> String {
         }
         if let Some(map) = patch.sb_actions {
             for (k, val) in map {
-                if matches!(val.as_str(), "skip" | "ask" | "show" | "off") {
+                if wetube_core::api::services::SB_CATEGORIES
+                    .iter()
+                    .any(|c| c.0 == k)
+                    && matches!(val.as_str(), "skip" | "ask" | "show" | "off")
+                {
                     s.sb_actions.insert(k, val);
                 }
             }

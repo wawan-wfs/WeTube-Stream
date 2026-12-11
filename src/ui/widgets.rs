@@ -461,7 +461,7 @@ fn open_link(url: &str, window: &mut Window, cx: &mut App) {
                 blocking(move || crate::api::innertube::resolve_url(&url)).await
             {
                 cx.update(|cx| {
-                    if let Some(w) = cx.active_window() {
+                    if let Some(w) = crate::ui::app::main_window(cx) {
                         let _ = w.update(cx, |_, window, cx| {
                             crate::ui::app::navigate(crate::ui::app::Route::Channel(id), window, cx)
                         });

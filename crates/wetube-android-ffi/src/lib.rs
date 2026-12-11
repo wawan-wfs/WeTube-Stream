@@ -3,7 +3,7 @@ pub mod mp3;
 pub mod service;
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JString};
+use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -48,7 +48,7 @@ fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_initCore(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     data_dir: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, data_dir) {
@@ -60,7 +60,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_initCo
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHomeFeed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     tab_idx: jint,
     continuation: JString,
 ) -> jstring {
@@ -76,7 +76,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHom
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideos(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
     continuation: JString,
 ) -> jstring {
@@ -94,7 +94,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSuggestions(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, query) {
@@ -106,7 +106,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSug
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchBundle(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
     quality: jint,
     audio_only: jboolean,
@@ -120,7 +120,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWat
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchBundleNoHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
     quality: jint,
     audio_only: jboolean,
@@ -134,7 +134,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWat
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannel(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, channel_id) {
@@ -146,7 +146,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCha
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSubscriptions(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_subscriptions())
 }
@@ -154,7 +154,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSub
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSubscriptionsFeed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     refresh: jboolean,
 ) -> jstring {
     guarded(&mut env, |_| service::get_subscriptions_feed(refresh != 0))
@@ -163,7 +163,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSub
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggleSubscribe(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     name: JString,
     avatar: JString,
@@ -186,7 +186,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggle
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
     limit: jint,
 ) -> jstring {
@@ -199,7 +199,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHis
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_recordProgress(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_json: JString,
     progress: jdouble,
     duration: jdouble,
@@ -213,7 +213,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_record
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::clear_history())
 }
@@ -221,7 +221,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearH
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWatchInsights(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_watch_insights())
 }
@@ -229,7 +229,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getWat
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPlaylists(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_playlists())
 }
@@ -237,7 +237,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPla
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPlaylistVideos(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     playlist_id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::get_playlist_videos(playlist_id))
@@ -246,7 +246,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPla
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_createPlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     name: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, name) {
@@ -258,7 +258,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_create
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addToPlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     playlist_id: jlong,
     video_json: JString,
 ) -> jstring {
@@ -271,7 +271,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addToP
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getNotes(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, video_id) {
@@ -283,7 +283,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getNot
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addNote(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_json: JString,
     time_secs: jdouble,
     note: JString,
@@ -301,7 +301,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addNot
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deleteNote(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     note_id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::delete_note(note_id))
@@ -310,7 +310,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_delete
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSettings(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_settings())
 }
@@ -318,7 +318,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSet
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_updateSettingsPatch(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     patch_json: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, patch_json) {
@@ -330,7 +330,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_update
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTranslations(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     lang: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, lang) {
@@ -342,7 +342,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTra
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_invalidateStream(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, video_id) {
@@ -354,7 +354,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_invali
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getComments(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     token: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, token) {
@@ -366,7 +366,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCom
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getShortsFeed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, continuation) {
@@ -381,7 +381,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSho
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideosFiltered(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
     sort: jint,
     date: jint,
@@ -405,7 +405,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSearchHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     prefix: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, prefix) {
@@ -417,7 +417,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSea
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeSearchHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, query) {
@@ -429,7 +429,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_remove
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearSearchHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::clear_search_history())
 }
@@ -437,7 +437,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearS
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannelTab(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     tab_params: JString,
 ) -> jstring {
@@ -455,7 +455,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCha
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchChannel(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     query: JString,
 ) -> jstring {
@@ -472,7 +472,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnlinePlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     playlist_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, playlist_id) {
@@ -484,7 +484,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnl
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_renamePlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
     name: JString,
 ) -> jstring {
@@ -497,7 +497,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_rename
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deletePlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::playlist_delete(id))
@@ -506,7 +506,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_delete
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeFromPlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
     video_id: JString,
 ) -> jstring {
@@ -519,7 +519,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_remove
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_moveInPlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
     video_id: JString,
     delta: jlong,
@@ -533,7 +533,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_moveIn
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSavedPlaylists(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_saved_playlists())
 }
@@ -541,7 +541,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSav
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggleSavePlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     playlist_json: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, playlist_json) {
@@ -553,7 +553,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggle
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setVideoRating(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
     rating: jint,
 ) -> jstring {
@@ -566,7 +566,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setVid
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTranscript(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     caption_url: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, caption_url) {
@@ -578,7 +578,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTra
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLiveChat(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     token: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, token) {
@@ -590,7 +590,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLiv
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLocaleOptions(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_locale_options())
 }
@@ -598,7 +598,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getLoc
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_blockChannel(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     name: JString,
 ) -> jstring {
@@ -615,7 +615,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_blockC
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_unblockChannel(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, channel_id) {
@@ -627,7 +627,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_unbloc
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_exportBackupJson(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::export_backup_json())
 }
@@ -635,7 +635,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_export
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_importBackupText(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     content: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, content) {
@@ -647,7 +647,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_import
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_trimOldHistory(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     days: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::trim_old_history(days))
@@ -656,7 +656,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_trimOl
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_optimizeDatabase(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::optimize_database())
 }
@@ -664,7 +664,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_optimi
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDbStats(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_db_stats())
 }
@@ -672,7 +672,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDbS
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getProfiles(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_profiles())
 }
@@ -680,7 +680,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getPro
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_createProfile(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     name: JString,
     color: jint,
 ) -> jstring {
@@ -693,7 +693,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_create
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_deleteProfile(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::delete_profile(id))
@@ -702,7 +702,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_delete
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setProfileChannel(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     profile_id: jlong,
     channel_id: JString,
     member: jboolean,
@@ -716,7 +716,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setPro
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_searchVideosFilteredV2(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     query: JString,
     sort: jint,
     date: jint,
@@ -747,7 +747,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_removeHistoryItem(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, video_id) {
@@ -759,7 +759,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_remove
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_renameProfile(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
     name: JString,
 ) -> jstring {
@@ -772,7 +772,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_rename
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getChannelSpeed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, channel_id) {
@@ -784,7 +784,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCha
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setChannelSpeed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     speed: jdouble,
 ) -> jstring {
@@ -797,7 +797,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_setCha
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnlinePlaylistMore(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, continuation) {
@@ -809,7 +809,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getOnl
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getContinueWatching(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     limit: jint,
 ) -> jstring {
     guarded(&mut env, |_| {
@@ -820,7 +820,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCon
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dismissContinueWatching(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, video_id) {
@@ -832,7 +832,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dismis
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getAuthStatus(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_auth_status())
 }
@@ -840,7 +840,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getAut
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authStartLogin(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::auth_start_login())
 }
@@ -848,7 +848,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSt
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authPollLogin(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     device_code: JString,
     user_code: JString,
     verification_url: JString,
@@ -875,7 +875,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authPo
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSignOut(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::auth_sign_out())
 }
@@ -883,7 +883,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSi
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSyncNow(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::auth_sync_now())
 }
@@ -891,7 +891,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSy
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authMyPlaylists(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::auth_my_playlists())
 }
@@ -899,7 +899,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authMy
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSendLiveChat(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     channel_id: JString,
     video_id: JString,
     message: JString,
@@ -918,7 +918,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSe
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webConnectCookies(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     cookie_header: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, cookie_header) {
@@ -930,7 +930,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webCon
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webImportCookiesTxt(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     text: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, text) {
@@ -942,7 +942,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webImp
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webDisconnect(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::web_disconnect())
 }
@@ -950,7 +950,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webDis
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webReportWatch(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     event: JString,
     video_id: JString,
     position_secs: jdouble,
@@ -976,7 +976,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webRep
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearFeedCache(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::clear_feed_cache())
 }
@@ -984,7 +984,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearF
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearStreamCache(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::clear_stream_cache())
 }
@@ -992,7 +992,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_clearS
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_prefetchVideo(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     video_id: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, video_id) {
@@ -1004,7 +1004,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_prefet
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponsorViewed(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     uuid: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, uuid) {
@@ -1016,7 +1016,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponso
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_resolveYouTubeUrl(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     url: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, url) {
@@ -1028,7 +1028,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_resolv
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getRelatedMore(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, continuation) {
@@ -1040,7 +1040,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getRel
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponsorVote(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     uuid: JString,
     upvote: jboolean,
 ) -> jstring {
@@ -1053,7 +1053,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_sponso
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSponsorStats(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_sponsor_stats())
 }
@@ -1061,7 +1061,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSpo
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDiagnosticReport(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
 ) -> jstring {
     guarded(&mut env, |_| service::get_diagnostic_report())
 }
@@ -1069,7 +1069,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getDia
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dedupPlaylist(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     id: jlong,
 ) -> jstring {
     guarded(&mut env, |_| service::dedup_playlist(id))
@@ -1078,7 +1078,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_dedupP
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_encodePcmFileToMp3(
     mut env: JNIEnv,
-    _cls: JClass,
+    _this: JObject,
     pcm_path: JString,
     mp3_path: JString,
     sample_rate: jint,

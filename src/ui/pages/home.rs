@@ -583,7 +583,20 @@ impl HomePage {
                 this.loading_more = false;
                 if let Ok(p) = res {
                     if let Some(items) = this.items.ready_mut() {
-                        Arc::make_mut(items).extend(p.items);
+                        let mut seen: std::collections::HashSet<String> = items
+                            .iter()
+                            .map(|it| match it {
+                                Item::Video(v) => format!("v:{}", v.id),
+                                Item::Channel(c) => format!("c:{}", c.id),
+                                Item::Playlist(pl) => format!("p:{}", pl.id),
+                            })
+                            .collect();
+                        let deduped = p.items.into_iter().filter(|it| match it {
+                            Item::Video(v) => seen.insert(format!("v:{}", v.id)),
+                            Item::Channel(c) => seen.insert(format!("c:{}", c.id)),
+                            Item::Playlist(pl) => seen.insert(format!("p:{}", pl.id)),
+                        });
+                        Arc::make_mut(items).extend(deduped);
                     }
                     this.continuation = p.continuation;
                 } else {

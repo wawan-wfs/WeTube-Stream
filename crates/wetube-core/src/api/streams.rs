@@ -66,13 +66,37 @@ pub fn get_streams(video_id: &str) -> Result<StreamInfo> {
 
 /// Starts resolving streams in the background (e.g. when hovering a thumbnail).
 pub fn prefetch(video_id: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PREFETCH_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+    struct PrefetchGuard<'a>(&'a AtomicUsize);
+    impl Drop for PrefetchGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     if cache_get(video_id).is_some() {
         return;
     }
+    if PREFETCH_INFLIGHT
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+            (c < 3).then_some(c + 1)
+        })
+        .is_err()
+    {
+        return;
+    }
     let id = video_id.to_string();
-    std::thread::spawn(move || {
-        let _ = get_streams(&id);
-    });
+    if std::thread::Builder::new()
+        .name("stream-prefetch".into())
+        .spawn(move || {
+            let _g = PrefetchGuard(&PREFETCH_INFLIGHT);
+            let _ = get_streams(&id);
+        })
+        .is_err()
+    {
+        PREFETCH_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Prefetches after the pointer rests on a thumbnail for a moment.
@@ -249,13 +273,24 @@ fn cache_get(id: &str) -> Option<StreamInfo> {
 }
 
 fn cache_put(id: &str, info: &StreamInfo) {
-    if info.is_live {
-        return; // live manifests expire quickly
+    if info.is_live || (info.hls_only && info.video.is_empty()) {
+        return; // live manifests and degraded HLS parses should not be cached long-term
     }
     let now = crate::api::json::now();
     let expires_at = compute_stream_expiry(info, now);
     let mut c = cache().lock();
     c.retain(|_, (_, exp)| now < *exp);
+    while c.len() >= 128 {
+        if let Some(oldest_k) = c
+            .iter()
+            .min_by_key(|(_, (_, exp))| *exp)
+            .map(|(k, _)| k.clone())
+        {
+            c.remove(&oldest_k);
+        } else {
+            break;
+        }
+    }
     c.insert(id.to_string(), (info.clone(), expires_at));
 }
 
@@ -496,6 +531,10 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
 /// The variants of an HLS master playlist, as formats for the quality menu,
 /// plus its audio renditions (one per language, `audio_language` = display name).
 fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat>)> {
+    anyhow::ensure!(
+        crate::proxy::is_allowed_media_url(master_url),
+        "disallowed HLS master URL"
+    );
     let text = http::get_text(master_url)?;
     let attr = |l: &str, k: &str| crate::proxy::hls_attr(l, k);
     let mut out: Vec<StreamFormat> = Vec::new();
@@ -1260,13 +1299,17 @@ pub fn mpv_source(
     let edl_part = |u: &str| format!("%{}%{}", u.len(), u);
     let local = |f: &StreamFormat| crate::proxy::local_url(&f.url, f.content_length, &f.mime);
     match (video, audio) {
-        (Some(v), Some(a)) => Some(format!(
-            "edl://!no_clip;!no_chapters;{};!new_stream;!no_clip;!no_chapters;{}",
-            edl_part(&local(v)),
-            edl_part(&local(a))
-        )),
-        (Some(v), None) => Some(local(v)),
-        (None, Some(a)) => Some(local(a)),
+        (Some(v), Some(a)) => {
+            let vu = local(v)?;
+            let au = local(a)?;
+            Some(format!(
+                "edl://!no_clip;!no_chapters;{};!new_stream;!no_clip;!no_chapters;{}",
+                edl_part(&vu),
+                edl_part(&au)
+            ))
+        }
+        (Some(v), None) => local(v),
+        (None, Some(a)) => local(a),
         _ => None,
     }
 }

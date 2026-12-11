@@ -4,7 +4,7 @@
 use anyhow::{Result, anyhow};
 use libloading::Library;
 use parking_lot::{Condvar, Mutex};
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -67,6 +67,7 @@ struct Fns {
     get_property: unsafe extern "C" fn(*mut mpv_handle, *const c_char, c_int, *mut c_void) -> c_int,
     command: unsafe extern "C" fn(*mut mpv_handle, *mut *const c_char) -> c_int,
     command_async: unsafe extern "C" fn(*mut mpv_handle, u64, *mut *const c_char) -> c_int,
+    client_api_version: Option<unsafe extern "C" fn() -> c_ulong>,
     observe_property: unsafe extern "C" fn(*mut mpv_handle, u64, *const c_char, c_int) -> c_int,
     wait_event: unsafe extern "C" fn(*mut mpv_handle, f64) -> *mut mpv_event,
     #[allow(dead_code)]
@@ -153,6 +154,7 @@ fn lib() -> Result<&'static (Library, Fns)> {
                         get_property: sym!("mpv_get_property"),
                         command: sym!("mpv_command"),
                         command_async: sym!("mpv_command_async"),
+                        client_api_version: l.get(b"mpv_client_api_version\0").ok().map(|f| *f),
                         observe_property: sym!("mpv_observe_property"),
                         wait_event: sym!("mpv_wait_event"),
                         wakeup: sym!("mpv_wakeup"),
@@ -616,6 +618,25 @@ impl Mpv {
             Err(anyhow!("mpv command {:?}: {}", args.first(), err_str(rc)))
         } else {
             Ok(())
+        }
+    }
+
+    pub fn client_api_version(&self) -> u64 {
+        lib()
+            .ok()
+            .and_then(|(_, f)| f.client_api_version)
+            .map(|fun| unsafe { fun() as u64 })
+            .unwrap_or(0)
+    }
+
+    /// Runs `loadfile` with the arity matching the loaded libmpv client API (index added in 2.3 / mpv 0.38).
+    pub fn loadfile(&self, src: &str, mode: &str, opts: Option<&str>) -> Result<()> {
+        match opts.filter(|o| !o.is_empty()) {
+            Some(o) if self.client_api_version() >= ((2 << 16) | 3) => {
+                self.command(&["loadfile", src, mode, "-1", o])
+            }
+            Some(o) => self.command(&["loadfile", src, mode, o]),
+            None => self.command(&["loadfile", src, mode]),
         }
     }
 

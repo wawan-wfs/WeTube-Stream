@@ -460,9 +460,7 @@ class MainActivity : ComponentActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_M -> {
-                        val exo = playerController.exoPlayer
-                        if (exo != null) {
-                            exo.volume = if (exo.volume > 0f) 0f else 1f
+                        if (playerController.toggleMute()) {
                             return true
                         }
                     }
@@ -549,7 +547,7 @@ class MainActivity : ComponentActivity() {
         }
         builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(watchOpenState && playing)
+            builder.setAutoEnterEnabled(watchOpenState && playing && !playerController.audioOnly)
         }
         return builder.build()
     }

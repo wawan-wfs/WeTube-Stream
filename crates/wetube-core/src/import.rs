@@ -47,6 +47,11 @@ pub fn import_file(path: &Path) -> Result<ImportReport> {
 }
 
 pub fn import_text(raw_text: &str) -> Result<ImportReport> {
+    const MAX_IMPORT_TEXT_BYTES: usize = 128 * 1024 * 1024;
+    anyhow::ensure!(
+        raw_text.len() <= MAX_IMPORT_TEXT_BYTES,
+        "import text exceeds 128 MiB limit"
+    );
     let text = raw_text.trim_start_matches('\u{feff}').to_string();
     let mut rep = ImportReport::default();
     let trimmed = text.trim_start();
@@ -71,7 +76,12 @@ pub fn import_text(raw_text: &str) -> Result<ImportReport> {
                 && let Some(id) = url
                     .split("channel_id=")
                     .nth(1)
-                    .map(|s| s.chars().take(24).collect::<String>())
+                    .map(|s| {
+                        s.chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .collect::<String>()
+                    })
+                    .filter(|s| s.len() == 24)
             {
                 let name = get("title")
                     .or_else(|| get("text"))
@@ -170,11 +180,14 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                     .as_i64()
                     .filter(|&t| t > 0)
                     .unwrap_or_else(crate::api::json::now);
+                let sanitize_nonneg = |v: Option<f64>| -> f64 {
+                    v.filter(|x| x.is_finite() && *x >= 0.0).unwrap_or(0.0)
+                };
                 store::history_restore(
                     &vi,
                     watched_at,
-                    h["progress"].as_f64().unwrap_or(0.0),
-                    h["duration"].as_f64().unwrap_or(0.0),
+                    sanitize_nonneg(h["progress"].as_f64()),
+                    sanitize_nonneg(h["duration"].as_f64()),
                 );
                 rep.history += 1;
             }
@@ -519,9 +532,9 @@ fn format_subscriptions_csv(subs: &[store::Subscription]) -> String {
     let mut s = String::from("Channel Id,Channel Url,Channel Title\n");
     for c in subs {
         s.push_str(&format!(
-            "{},http://www.youtube.com/channel/{},\"{}\"\n",
-            c.channel_id,
-            c.channel_id,
+            "\"{}\",\"http://www.youtube.com/channel/{}\",\"{}\"\n",
+            csv_safe_cell(&c.channel_id),
+            crate::api::http::urlencode(&c.channel_id),
             csv_safe_cell(&c.name)
         ));
     }

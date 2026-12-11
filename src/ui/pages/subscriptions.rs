@@ -47,6 +47,7 @@ pub struct FeedPage {
     scroll: ScrollHandle,
     last_updated: Option<i64>,
     shown: usize,
+    serial: u64,
 }
 
 impl FeedPage {
@@ -71,6 +72,7 @@ impl FeedPage {
             scroll: ScrollHandle::new(),
             last_updated: None,
             shown: 60,
+            serial: 0,
         };
         s.load_cached();
         let stale = s
@@ -93,6 +95,7 @@ impl FeedPage {
     }
 
     fn load_cached(&mut self) {
+        self.serial += 1;
         let f = self.filter();
         let (v, at) = crate::feed::cached_feed(f.as_deref());
         self.videos = v;
@@ -104,6 +107,8 @@ impl FeedPage {
             return;
         }
         self.refreshing = true;
+        self.serial += 1;
+        let serial = self.serial;
         self.progress.0.store(0, Ordering::SeqCst);
         let filter = self.filter();
         let account = crate::api::auth::signed_in() && filter.is_none();
@@ -154,6 +159,9 @@ impl FeedPage {
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
+                if this.serial != serial {
+                    return;
+                }
                 this.videos = res.0;
                 this.last_updated = Some(crate::api::json::now());
                 if res.1 > 0 {

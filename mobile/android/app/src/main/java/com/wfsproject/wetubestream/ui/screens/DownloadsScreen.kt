@@ -1,5 +1,11 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,10 +63,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -77,10 +85,42 @@ fun DownloadsScreen(
     onPlayOfflineQueue: (items: List<DownloadItem>, startIndex: Int, shuffle: Boolean) -> Unit = { items, i, _ ->
         items.getOrNull(i)?.let(onPlayOffline)
     },
-    onOpenMusicGallery: () -> Unit = {}
+    onOpenMusicGallery: () -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Video, 2=Audio
     var pendingDelete by remember { mutableStateOf<DownloadItem?>(null) }
+    var permTick by remember { mutableIntStateOf(0) }
+
+    val mediaPermissions = remember {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+    val hasFullMediaAccess = remember(permTick, context) {
+        mediaPermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+    val hasPartialVisualAccess = remember(permTick, context) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !hasFullMediaAccess &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permTick++
+        downloadManager.rescanPublicMedia()
+    }
 
     val allItems = downloadManager.items
     val filtered = remember(allItems, filter) {
@@ -131,6 +171,44 @@ fun DownloadsScreen(
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(tr("mobile.play_all_offline"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        downloadManager.rescanPublicMedia()
+                        onNotify("Rescanned saved media")
+                    }
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
+                }
+            }
+        }
+
+        if (!hasFullMediaAccess) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (hasPartialVisualAccess) {
+                            "Partial media access granted. Allow all media to rediscover saved videos & music."
+                        } else {
+                            "Grant media access to discover downloads already saved on this device."
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { permLauncher.launch(mediaPermissions) }) {
+                        Text(tr("common.allow"), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -324,6 +402,13 @@ fun DownloadsScreen(
                 Button(
                     onClick = {
                         downloadManager.deleteDownload(target.id, deleteDeviceFile = deleteLocalFile)
+                        onNotify(
+                            if (deleteLocalFile) {
+                                "${target.title} deleted from device"
+                            } else {
+                                "${target.title} removed from list"
+                            }
+                        )
                         pendingDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -422,7 +507,20 @@ private fun DownloadRowCard(
             )
             Spacer(Modifier.height(5.dp))
             when (item.status) {
-                DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                DownloadStatus.QUEUED -> {
+                    Text(
+                        text = "Queued • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+                DownloadStatus.DOWNLOADING -> {
                     val pct = (item.progress * 100).toInt()
                     val segText = if (item.totalSegments > 0) " (${item.downloadedSegments}/${item.totalSegments})" else ""
                     Text(
@@ -432,23 +530,33 @@ private fun DownloadRowCard(
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { item.progress },
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.fillMaxWidth().height(3.dp)
-                    )
+                    if (item.progress > 0f) {
+                        LinearProgressIndicator(
+                            progress = { item.progress.coerceIn(0f, 1f) },
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                        )
+                    }
                 }
                 DownloadStatus.PAUSED -> {
                     val pct = (item.progress * 100).toInt()
+                    val reasonSuffix = item.errorMessage?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                     Text(
-                        text = "${tr("mobile.paused")} $pct% • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                        text = "${tr("mobile.paused")} $pct% • ${DownloadManager.formatBytes(item.downloadedBytes)}$reasonSuffix",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
-                        progress = { item.progress },
+                        progress = { item.progress.coerceIn(0f, 1f) },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth().height(3.dp)
                     )

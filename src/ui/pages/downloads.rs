@@ -146,6 +146,7 @@ pub struct DownloadsPage {
     music_subfilter: usize,
     favorites: HashSet<String>,
     playlists: Vec<LocalMusicPlaylist>,
+    cached_stats: Option<(String, usize, usize, u64, std::time::Instant)>,
     _music_sub: Subscription,
 }
 
@@ -185,6 +186,7 @@ impl DownloadsPage {
             music_subfilter: 0,
             favorites: load_music_favorites(),
             playlists: load_music_playlists(),
+            cached_stats: None,
             _music_sub: music_sub,
         }
     }
@@ -265,6 +267,7 @@ impl Render for DownloadsPage {
             let retryable = matches!(j.status, JobStatus::Failed(_) | JobStatus::Cancelled);
             let retry_v = j.video.clone();
             let retry_fmt = j.format.clone();
+            let retry_clip = j.clip;
             list = list.child(
                 div()
                     .flex()
@@ -362,11 +365,21 @@ impl Render for DownloadsPage {
                                 cx,
                             )
                             .on_click(move |_, _, cx| {
-                                crate::downloads::start(
-                                    retry_v.clone(),
-                                    Some(retry_fmt.clone()),
-                                    cx,
-                                )
+                                if let Some((a, b)) = retry_clip {
+                                    crate::downloads::start_clip(
+                                        retry_v.clone(),
+                                        a,
+                                        b,
+                                        Some(retry_fmt.clone()),
+                                        cx,
+                                    );
+                                } else {
+                                    crate::downloads::start(
+                                        retry_v.clone(),
+                                        Some(retry_fmt.clone()),
+                                        cx,
+                                    );
+                                }
                             }),
                         )
                     })
@@ -917,8 +930,28 @@ impl Render for DownloadsPage {
                             ),
                     )
                     .child({
-                        let (file_n, file_bytes) = dir_storage_stats(&dir);
-                        let sz = store::format_bytes(file_bytes);
+                        let need_refresh = match &self.cached_stats {
+                            Some((cached_dir, cached_done, _, _, ts)) => {
+                                cached_dir != &dir
+                                    || *cached_done != done_n
+                                    || ts.elapsed() > std::time::Duration::from_secs(3)
+                            }
+                            None => true,
+                        };
+                        if need_refresh {
+                            let (file_n, file_bytes) = dir_storage_stats(&dir);
+                            self.cached_stats = Some((
+                                dir.clone(),
+                                done_n,
+                                file_n,
+                                file_bytes,
+                                std::time::Instant::now(),
+                            ));
+                        }
+                        let (_, _, file_n, file_bytes, _) =
+                            self.cached_stats.as_ref().expect("just populated");
+                        let file_n = *file_n;
+                        let sz = store::format_bytes(*file_bytes);
                         div().text_sm().text_color(p.text2).child(format!(
                             "Saving to {dir} ({file_n} files • {sz}). Engine: {}",
                             if ytdlp { "yt-dlp (all qualities, SponsorBlock chapters)" } else { "built-in (combined 360p/720p or audio only — install yt-dlp for more)" }

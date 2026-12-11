@@ -1251,7 +1251,12 @@ fun SettingsScreen(
                                 (if (tag != null) "${tr("mobile.up_to_date")} ($tag)" else "${tr("mobile.up_to_date")} (v${settings.version})") to false
                             }
                             is AndroidUpdateStatus.Available -> "${tr("mobile.outdated")}: ${updStatus.release.tag}" to true
-                            is AndroidUpdateStatus.Downloading -> "Downloading ${updStatus.release.tag} (${(updStatus.progress * 100f).toInt()}%)" to true
+                            is AndroidUpdateStatus.Downloading -> if (updStatus.progress < 0f) {
+                                "Downloading ${updStatus.release.tag}…" to true
+                            } else {
+                                "Downloading ${updStatus.release.tag} (${(updStatus.progress * 100f).toInt()}%)" to true
+                            }
+                            is AndroidUpdateStatus.ReadyToInstall -> "Ready to install ${updStatus.release.tag}" to true
                             is AndroidUpdateStatus.Error -> updStatus.message to false
                         }
                         Surface(
@@ -1282,7 +1287,7 @@ fun SettingsScreen(
                             ) {
                                 Text(tr("mobile.check_updates"), maxLines = 1)
                             }
-                            if (updStatus is AndroidUpdateStatus.Available) {
+                            if (updStatus is AndroidUpdateStatus.Available || updStatus is AndroidUpdateStatus.ReadyToInstall) {
                                 Button(
                                     onClick = { appUpdater.showUpdateDialog = true },
                                     colors = ButtonDefaults.buttonColors(

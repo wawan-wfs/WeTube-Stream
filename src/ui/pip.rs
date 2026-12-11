@@ -68,18 +68,22 @@ fn save_pip_bounds(window: &Window) {
 
 pub fn toggle(cx: &mut App) {
     if let Some(h) = handle(cx) {
-        let _ = h.update(cx, |_, window, cx| close(window, cx));
-        return;
+        if h.update(cx, |_, window, cx| close(window, cx)).is_ok() {
+            return;
+        }
+        cx.set_global(PipWindow(None));
     }
     open(cx);
 }
 
 pub fn open(cx: &mut App) {
-    if let Some(h) = handle(cx)
-        && h.update(cx, |_, window, _| window.activate_window())
+    if let Some(h) = handle(cx) {
+        if h.update(cx, |_, window, _| window.activate_window())
             .is_ok()
-    {
-        return;
+        {
+            return;
+        }
+        cx.set_global(PipWindow(None));
     }
     let bounds = load_pip_bounds(cx);
     let opts = WindowOptions {
@@ -103,7 +107,16 @@ pub fn open(cx: &mut App) {
         cx.new(|_| PipView { view, focus })
     });
     match res {
-        Ok((h, _)) => cx.set_global(PipWindow(Some(h))),
+        Ok((h, _)) => {
+            let _ = h.update(cx, |_, window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
+                    save_pip_bounds(window);
+                    cx.set_global(PipWindow(None));
+                    true
+                });
+            });
+            cx.set_global(PipWindow(Some(h)));
+        }
         Err(e) => toast(cx, crate::ui::friendly_error(&e.to_string())),
     }
     cx.refresh_windows();

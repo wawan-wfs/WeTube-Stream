@@ -49,28 +49,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (${{ matrix.arch }})
+        run: cargo clippy --workspace --exclude wetube-android-ffi --no-deps --all-targets --locked --target ${{ matrix.target }} -- -D warnings
 
       - name: Test host target (${{ matrix.arch }})
         if: matrix.run_tests
         run: |
-          cargo test -p wetube-core --release --locked
-          cargo test -p wetube-stream --release --locked
+          cargo test -p wetube-core --release --locked --target ${{ matrix.target }}
+          cargo test -p wetube-stream --release --locked --target ${{ matrix.target }}
 
       - name: Compile check (PR / cross-target)
-        if: "!(inputs.package || github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'push')"
+        if: "!(inputs.package != false && (github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'))"
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package macOS ${{ matrix.arch }} (DMG + Portable ZIP)
-        if: inputs.package || github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'push'
+        if: inputs.package != false && (github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
         run: |
           mkdir -p dist
           bash packaging/macos/build-app.sh ${{ matrix.target }} dist
           ls -lh dist
 
       - uses: actions/upload-artifact@v6
-        if: inputs.package || github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'push'
+        if: inputs.package != false && (github.event_name == 'release' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
         with:
           name: macos-${{ matrix.arch }}
           path: |

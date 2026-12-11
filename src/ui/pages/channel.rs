@@ -146,6 +146,7 @@ impl ChannelPage {
         self.tab = idx;
         self.searching = None;
         self.tab_items = Load::Loading;
+        self.loading_more = false;
         self.continuation = None;
         self.serial += 1;
         let serial = self.serial;
@@ -173,6 +174,7 @@ impl ChannelPage {
     fn search_channel(&mut self, q: String, cx: &mut Context<Self>) {
         self.searching = Some(q.clone());
         self.tab_items = Load::Loading;
+        self.loading_more = false;
         self.continuation = None;
         self.serial += 1;
         let serial = self.serial;

@@ -613,11 +613,24 @@ const TABLES: &str = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value
      CREATE INDEX IF NOT EXISTS idx_video_notes_video_id ON video_notes(video_id);
      CREATE INDEX IF NOT EXISTS idx_playlist_items_pos ON playlist_items(playlist_id, position);";
 
+fn open_or_memory(path: &std::path::Path) -> Connection {
+    match Connection::open(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "wetube-stream: unable to open {}: {e}, using in-memory db",
+                path.display()
+            );
+            Connection::open_in_memory().expect("open in-memory sqlite")
+        }
+    }
+}
+
 /// Opens the database and checks it. A damaged one (its pages no longer agree
-/// with each other, so lookups can return another row's data) is rebuilt from
+/// each other, so lookups can return another row's data) is rebuilt from
 /// every row that can still be read, and the damaged file is kept beside it.
 fn open_checked(path: &std::path::Path) -> Connection {
-    let conn = Connection::open(path).expect("open db");
+    let conn = open_or_memory(path);
     let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
     let ok = conn
         .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
@@ -638,7 +651,7 @@ fn open_checked(path: &std::path::Path) -> Connection {
     let damaged = path.with_extension(format!("db.damaged-{stamp}"));
     if std::fs::rename(path, &damaged).is_err() {
         let _ = std::fs::remove_file(&fresh);
-        return Connection::open(path).expect("open db");
+        return open_or_memory(path);
     }
     for ext in ["-wal", "-shm"] {
         let from = PathBuf::from(format!("{}{ext}", path.display()));
@@ -647,9 +660,9 @@ fn open_checked(path: &std::path::Path) -> Connection {
     if std::fs::rename(&fresh, path).is_err() {
         let _ = std::fs::rename(&damaged, path);
         let _ = std::fs::remove_file(&fresh);
-        return Connection::open(path).expect("open db");
+        return open_or_memory(path);
     }
-    Connection::open(path).expect("open db")
+    open_or_memory(path)
 }
 
 fn rebuild_into(old: &Connection, fresh: &std::path::Path) -> Result<()> {
@@ -750,9 +763,14 @@ fn rebuild_into(old: &Connection, fresh: &std::path::Path) -> Result<()> {
 fn db() -> &'static Mutex<Connection> {
     static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
     DB.get_or_init(|| {
-        let conn = open_checked(&data_dir().join("streamtube.db"));
-        conn.execute_batch(&format!("PRAGMA journal_mode=WAL; {TABLES}"))
-            .expect("init db");
+        let mut conn = open_checked(&data_dir().join("streamtube.db"));
+        if let Err(e) = conn.execute_batch(&format!("PRAGMA journal_mode=WAL; {TABLES}")) {
+            eprintln!(
+                "wetube-stream: failed initializing database: {e}, falling back to in-memory"
+            );
+            conn = Connection::open_in_memory().expect("open in-memory sqlite");
+            let _ = conn.execute_batch(TABLES);
+        }
         // built-in playlists
         let n: i64 = conn
             .query_row(
@@ -2000,17 +2018,25 @@ pub fn maybe_run_auto_backup() {
 
 fn redact_diagnostic_line(line: &str) -> String {
     let mut s = line.to_string();
-    if let Some(dd) = dirs::data_dir().or_else(dirs::home_dir) {
+    for dd in [dirs::data_dir(), dirs::home_dir()].into_iter().flatten() {
         let p = dd.to_string_lossy();
         if !p.is_empty() {
             s = s.replace(p.as_ref(), "<USER_DIR>");
         }
     }
-    // Redact embedded URL credentials (scheme://user:pass@host -> scheme://<redacted>@host)
-    for scheme in ["http://", "https://", "socks5://", "socks5h://"] {
+    // Redact embedded URL credentials case-insensitively (scheme://user:pass@host -> scheme://<redacted>@host)
+    for scheme in [
+        "http://",
+        "https://",
+        "socks4://",
+        "socks4a://",
+        "socks5://",
+        "socks5h://",
+    ] {
         let mut cursor = 0usize;
         while cursor < s.len() {
-            let Some(rel) = s[cursor..].find(scheme) else {
+            let lower = s.to_ascii_lowercase();
+            let Some(rel) = lower[cursor..].find(scheme) else {
                 break;
             };
             let pos = cursor + rel;

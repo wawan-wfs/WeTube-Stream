@@ -293,6 +293,9 @@ impl ImageCache for LruImageCache {
             && let Some(Ok(img)) = &r
         {
             e.bytes = size_of(img);
+            if self.total() > BUDGET_BYTES * 3 / 2 {
+                self.trim_any(cx);
+            }
         }
         r
     }
@@ -301,6 +304,32 @@ impl ImageCache for LruImageCache {
 impl LruImageCache {
     fn total(&self) -> usize {
         self.items.values().map(|e| e.bytes).sum()
+    }
+
+    fn trim_any(&mut self, cx: &mut App) {
+        let mut total = self.total();
+        if total <= BUDGET_BYTES * 3 / 2 {
+            return;
+        }
+        let cur_tick = self.tick;
+        let mut entries: Vec<(u64, u64, u64)> = self
+            .items
+            .iter()
+            .filter(|(_, e)| e.used_tick + 8 < cur_tick)
+            .map(|(k, e)| (e.used_gen, e.used_tick, *k))
+            .collect();
+        entries.sort_unstable();
+        for (_, _, k) in entries {
+            if total <= BUDGET_BYTES {
+                break;
+            }
+            if let Some(e) = self.items.remove(&k) {
+                total = total.saturating_sub(e.bytes);
+                if let Some(Ok(img)) = e.item.get() {
+                    cx.drop_image(img, None);
+                }
+            }
+        }
     }
 
     /// Frees images not drawn on the current page until the cache is within budget.

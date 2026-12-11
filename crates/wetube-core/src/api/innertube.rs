@@ -777,6 +777,8 @@ pub fn shorts_feed(
 
 pub fn suggestions(query: &str) -> Result<Vec<String>> {
     let (hl, gl) = region();
+    let hl = http::urlencode(&hl);
+    let gl = http::urlencode(&gl);
     let q = http::urlencode(query);
     // the endpoint youtube.com itself uses; answers with JSONP
     let yt = http::get_text(&format!(
@@ -890,14 +892,32 @@ pub fn parse_youtube_url(input: &str) -> Option<ResolvedUrl> {
             && x.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
-    if !s.contains("youtu") {
+    let lower = s.to_ascii_lowercase();
+    let after_scheme = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(lower.as_str());
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let is_yt_host = host == "youtu.be"
+        || host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com");
+    if !is_yt_host {
         return None;
     }
     let get_param = |name: &str| -> Option<String> {
-        let q = s.split_once('?')?.1;
+        let q = s.split_once('?')?.1.split('#').next().unwrap_or("");
         q.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=')?;
-            (k == name).then(|| v.split('#').next().unwrap_or(v).to_string())
+            (k == name && !v.is_empty()).then(|| v.to_string())
         })
     };
     if let Some(rest) = s.split("youtu.be/").nth(1) {
@@ -923,9 +943,11 @@ pub fn parse_youtube_url(input: &str) -> Option<ResolvedUrl> {
     if let Some(rest) = s.split("/channel/").nth(1) {
         let id: String = rest
             .chars()
-            .take_while(|c| *c != '/' && *c != '?')
+            .take_while(|c| *c != '/' && *c != '?' && *c != '#')
             .collect();
-        return Some(ResolvedUrl::Channel(id));
+        if !id.is_empty() {
+            return Some(ResolvedUrl::Channel(id));
+        }
     }
     None
 }
@@ -1383,7 +1405,7 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
     for c in found {
         let start = c
             .get("timeRangeStartMillis")
-            .and_then(Value::as_f64)
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
             .unwrap_or(0.0)
             / 1000.0;
         chapters.push(Chapter {
@@ -2128,6 +2150,26 @@ mod heatmap_tests {
             page.items
                 .iter()
                 .any(|it| matches!(it, Item::Video(v) if v.id == "abc12345678"))
+        );
+    }
+
+    #[test]
+    fn parse_youtube_url_validates_host_fragments_and_empty_params() {
+        assert_eq!(
+            parse_youtube_url("https://youtu.be/dQw4w9WgXcQ?t=42"),
+            Some(ResolvedUrl::Video("dQw4w9WgXcQ".into()))
+        );
+        assert_eq!(
+            parse_youtube_url("https://www.youtube.com/channel/UC12345#section"),
+            Some(ResolvedUrl::Channel("UC12345".into()))
+        );
+        assert_eq!(
+            parse_youtube_url("https://www.youtube.com/watch?list="),
+            None
+        );
+        assert_eq!(
+            parse_youtube_url("https://evil.example/https://youtube.com/watch?v=dQw4w9WgXcQ"),
+            None
         );
     }
 

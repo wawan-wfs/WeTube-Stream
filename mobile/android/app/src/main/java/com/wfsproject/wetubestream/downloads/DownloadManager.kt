@@ -125,6 +125,8 @@ class DownloadManager(context: Context) {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val pausedJobs = ConcurrentHashMap.newKeySet<Job>()
+    private val cancellingJobs = ConcurrentHashMap.newKeySet<Job>()
+    private val activeConnections = ConcurrentHashMap<Job, MutableSet<HttpURLConnection>>()
     private val lastNotifyMs = ConcurrentHashMap<String, Long>()
     private val downloadSemaphore = Semaphore(permits = 2)
     private val stateLock = Any()
@@ -154,8 +156,10 @@ class DownloadManager(context: Context) {
 
     init {
         createNotificationChannel()
-        loadIndex()
-        refreshStorageBytes()
+        scope.launch {
+            loadIndex()
+            refreshStorageBytes()
+        }
         registerWifiReconnectCallback()
     }
 
@@ -382,10 +386,39 @@ class DownloadManager(context: Context) {
         }
     }
 
+    private fun closeJobConnections(job: Job?) {
+        if (job == null) return
+        activeConnections.remove(job)?.forEach { conn ->
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun ensureJobStillActive(id: String, job: Job?) {
+        if (pausedIds.contains(id) || (job != null && (job.isCancelled || pausedJobs.contains(job) || cancellingJobs.contains(job)))) {
+            throw CancellationException("Download paused or cancelled")
+        }
+    }
+
+    private fun loadDismissedPublicKeys(): Set<String> =
+        prefs.getStringSet("dismissed_public_uris", emptySet()) ?: emptySet()
+
+    private fun addDismissedPublicKeys(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val next = loadDismissedPublicKeys().toMutableSet()
+        next.addAll(keys.filter { it.isNotBlank() })
+        prefs.edit().putStringSet("dismissed_public_uris", next).apply()
+    }
+
+    fun rescanPublicMedia() {
+        prefs.edit().remove("dismissed_public_uris").apply()
+        mergeDiscoveredPublicMedia()
+    }
+
     private fun loadIndex() {
         if (!indexFile.exists()) {
             synchronized(stateLock) { backingItems = emptyList() }
             publishItems(emptyList())
+            mergeDiscoveredPublicMedia()
             return
         }
         val loaded = runCatching {
@@ -414,6 +447,7 @@ class DownloadManager(context: Context) {
         scope.launch {
             val discovered = MediaStorageExporter.discoverPublicWeTubeMedia(appContext)
             if (discovered.isEmpty()) return@launch
+            val dismissed = loadDismissedPublicKeys()
             val merged = synchronized(stateLock) {
                 val existingPaths = backingItems.flatMapTo(HashSet()) { item ->
                     listOfNotNull(
@@ -422,9 +456,11 @@ class DownloadManager(context: Context) {
                         item.publicDisplayPath?.takeIf { it.isNotBlank() }
                     )
                 }
+                val blocked = existingPaths + dismissed
                 val additions = discovered.filter { pub ->
-                    pub.localPlayPath !in existingPaths &&
-                        (pub.publicDisplayPath == null || pub.publicDisplayPath !in existingPaths)
+                    pub.localPlayPath !in blocked &&
+                        (pub.publicUri == null || pub.publicUri !in blocked) &&
+                        (pub.publicDisplayPath == null || pub.publicDisplayPath !in blocked)
                 }
                 if (additions.isEmpty()) return@synchronized null
                 val next = (backingItems + additions).sortedByDescending { it.createdAt }
@@ -611,6 +647,7 @@ class DownloadManager(context: Context) {
         pausedIds.add(id)
         jobs.remove(id)?.let { job ->
             pausedJobs.add(job)
+            closeJobConnections(job)
             job.cancel()
         }
         updateItem(id) {
@@ -678,9 +715,9 @@ class DownloadManager(context: Context) {
             return
         }
         val dir = File(item.localDir).apply { mkdirs() }
-        // Preserve already-downloaded segments (seg_*.ts/.m4s) and .part files for resume, removing partial manifests
+        // Preserve already-downloaded segments (seg_*.ts/.m4s), .part files, and completed dash_*.tmp for resume
         dir.listFiles()?.forEach { f ->
-            if (f.name == "master.m3u8" || f.name == "video.m3u8" || f.name == "audio.m3u8" || f.name == "media.m3u8" || f.name == "index.m3u8" || f.name.endsWith(".tmp")) {
+            if (f.name == "master.m3u8" || f.name == "video.m3u8" || f.name == "audio.m3u8" || f.name == "media.m3u8" || f.name == "index.m3u8" || (f.name.endsWith(".tmp") && !f.name.startsWith("dash_"))) {
                 runCatching { f.delete() }
             }
         }
@@ -704,7 +741,11 @@ class DownloadManager(context: Context) {
         if (target.status == DownloadStatus.COMPLETED) return
         pausedIds.remove(id)
         val runningJob = jobs.remove(id)
-        runningJob?.cancel()
+        if (runningJob != null) {
+            cancellingJobs.add(runningJob)
+            closeJobConnections(runningJob)
+            runningJob.cancel()
+        }
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         updateItem(id) {
             it.copy(status = DownloadStatus.CANCELLED, errorMessage = "Cancelled")
@@ -724,11 +765,20 @@ class DownloadManager(context: Context) {
     fun deleteDownload(id: String, deleteDeviceFile: Boolean = false) {
         pausedIds.remove(id)
         val runningJob = jobs.remove(id)
-        runningJob?.cancel()
+        if (runningJob != null) {
+            cancellingJobs.add(runningJob)
+            closeJobConnections(runningJob)
+            runningJob.cancel()
+        }
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val item = snapshotItems().firstOrNull { it.id == id }
         removeFromIndex(id)
         if (item != null) {
+            if (!deleteDeviceFile) {
+                addDismissedPublicKeys(
+                    listOfNotNull(item.publicUri, item.localPlayPath.takeIf { it.startsWith("content://") }, item.publicDisplayPath)
+                )
+            }
             scope.launch {
                 if (runningJob != null) {
                     withTimeoutOrNull(1500L) { runningJob.join() }
@@ -739,8 +789,13 @@ class DownloadManager(context: Context) {
                 if (deleteDeviceFile) {
                     val pub = item.publicUri?.takeIf { it.isNotBlank() }
                         ?: item.localPlayPath.takeIf { it.startsWith("content://") }
-                    if (!pub.isNullOrBlank()) {
+                    val deleted = if (!pub.isNullOrBlank()) {
                         MediaStorageExporter.deletePublicUri(appContext, pub)
+                    } else true
+                    if (!deleted) {
+                        addDismissedPublicKeys(
+                            listOfNotNull(pub, item.publicDisplayPath)
+                        )
                     }
                 }
                 refreshStorageBytes()
@@ -757,7 +812,11 @@ class DownloadManager(context: Context) {
             }
         }
         wifiCallback = null
-        jobs.values.forEach { it.cancel() }
+        jobs.values.forEach {
+            cancellingJobs.add(it)
+            closeJobConnections(it)
+            it.cancel()
+        }
         jobs.clear()
         scope.cancel()
     }
@@ -874,8 +933,10 @@ class DownloadManager(context: Context) {
                 }
             } finally {
                 val curJob = coroutineContext[Job]
+                closeJobConnections(curJob)
                 if (curJob != null) {
                     pausedJobs.remove(curJob)
+                    cancellingJobs.remove(curJob)
                     jobs.remove(id, curJob)
                 } else {
                     jobs.remove(id)
@@ -896,6 +957,8 @@ class DownloadManager(context: Context) {
         actualQuality: Int,
         qualityLabel: String
     ) {
+        val myJob = coroutineContext[Job]
+        ensureJobStillActive(id, myJob)
         val snap = snapshotItems().firstOrNull { it.id == id }
         val title = snap?.title.orEmpty().ifBlank { id }
         val artist = snap?.channelName.orEmpty().ifBlank { MediaStorageExporter.SUBDIR_NAME }
@@ -998,6 +1061,7 @@ class DownloadManager(context: Context) {
             val muxed = withContext(Dispatchers.IO) {
                 MediaStorageExporter.remuxToMp4(vTmp, aTmp, mp4Out)
             }
+            ensureJobStillActive(id, myJob)
             if (muxed) {
                 runCatching { vTmp.delete() }
                 runCatching { aTmp.delete() }
@@ -1119,6 +1183,7 @@ class DownloadManager(context: Context) {
                     shouldCancel = { !coroutineContext.isActive || (mp3Job != null && mp3Job.isCancelled) }
                 )
             }
+            ensureJobStillActive(id, mp3Job)
             if (okMp3) {
                 finalFile = mp3Out
                 finalExt = "mp3"
@@ -1332,6 +1397,7 @@ class DownloadManager(context: Context) {
             }
             runCatching { vRaw.delete() }
             if (aRaw != null) runCatching { aRaw.delete() }
+            ensureJobStillActive(id, hlsJob)
             if (remuxed) {
                 dir.listFiles()?.forEach { f ->
                     if (f.name.endsWith(".ts") || f.name.endsWith(".m3u8") || f.name.startsWith("v_init_") || f.name.startsWith("a_init_")) {
@@ -1462,7 +1528,8 @@ class DownloadManager(context: Context) {
         initialUrl: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
-        rangeHeader: String? = null
+        rangeHeader: String? = null,
+        ownerJob: Job? = null
     ): HttpURLConnection {
         var cur = initialUrl
         repeat(6) {
@@ -1482,6 +1549,14 @@ class DownloadManager(context: Context) {
                 if (loc.isNullOrBlank()) error("Empty redirect location")
                 cur = URI(cur).resolve(loc).toString()
             } else {
+                if (ownerJob != null) {
+                    activeConnections.computeIfAbsent(ownerJob) { ConcurrentHashMap.newKeySet() }.add(conn)
+                    if (ownerJob.isCancelled) {
+                        activeConnections[ownerJob]?.remove(conn)
+                        conn.disconnect()
+                        throw CancellationException("Download cancelled")
+                    }
+                }
                 return conn
             }
         }
@@ -1489,12 +1564,13 @@ class DownloadManager(context: Context) {
     }
 
     private suspend fun fetchTextWithRetry(url: String): String = withContext(Dispatchers.IO) {
+        val ownerJob = coroutineContext[Job]
         require(isSafeDownloadUrl(url)) { "Unsafe URL scheme or host for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContext.ensureActive()
             val result = try {
-                val conn = openValidatedConnection(url, connectTimeoutMs = 15_000, readTimeoutMs = 30_000)
+                val conn = openValidatedConnection(url, connectTimeoutMs = 15_000, readTimeoutMs = 30_000, ownerJob = ownerJob)
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299) error("HTTP $code")
@@ -1503,6 +1579,7 @@ class DownloadManager(context: Context) {
                     }
                     Result.success(text)
                 } finally {
+                    if (ownerJob != null) activeConnections[ownerJob]?.remove(conn)
                     conn.disconnect()
                 }
             } catch (ce: CancellationException) {
@@ -1523,6 +1600,7 @@ class DownloadManager(context: Context) {
         onBytes: ((Long, Long) -> Unit)? = null,
         preservePartOnCancel: () -> Boolean = { false }
     ) = withContext(Dispatchers.IO) {
+        val ownerJob = coroutineContext[Job]
         require(isSafeDownloadUrl(url)) { "Unsafe URL scheme or host for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
@@ -1535,7 +1613,8 @@ class DownloadManager(context: Context) {
                     url,
                     connectTimeoutMs = 15_000,
                     readTimeoutMs = 45_000,
-                    rangeHeader = range
+                    rangeHeader = range,
+                    ownerJob = ownerJob
                 )
                 try {
                     val code = conn.responseCode
@@ -1583,6 +1662,7 @@ class DownloadManager(context: Context) {
                     }
                     Result.success(Unit)
                 } finally {
+                    if (ownerJob != null) activeConnections[ownerJob]?.remove(conn)
                     conn.disconnect()
                 }
             } catch (ce: CancellationException) {

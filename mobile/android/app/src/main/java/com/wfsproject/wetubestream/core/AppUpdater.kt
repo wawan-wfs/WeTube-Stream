@@ -55,7 +55,8 @@ sealed interface AndroidUpdateStatus {
     data class UpToDate(val latestTag: String?) : AndroidUpdateStatus
     data class Available(val release: AndroidReleaseInfo) : AndroidUpdateStatus
     data class Downloading(val release: AndroidReleaseInfo, val progress: Float) : AndroidUpdateStatus
-    data class Error(val message: String) : AndroidUpdateStatus
+    data class ReadyToInstall(val release: AndroidReleaseInfo, val apkFile: File) : AndroidUpdateStatus
+    data class Error(val message: String, val release: AndroidReleaseInfo? = null) : AndroidUpdateStatus
 }
 
 class AppUpdater(private val appContext: Context) {
@@ -65,6 +66,46 @@ class AppUpdater(private val appContext: Context) {
         const val RELEASES_URL = "$REPO_URL/releases"
         private const val PREFS = "wetube_updater"
         private const val KEY_SKIPPED_TAG = "skipped_tag"
+
+        internal fun compareVersions(a: String, b: String): Int {
+            val pa = parseVersion(a)
+            val pb = parseVersion(b)
+            for (i in pa.indices) {
+                val cmp = pa[i].compareTo(pb[i])
+                if (cmp != 0) return cmp
+            }
+            return 0
+        }
+
+        private fun parseVersion(raw: String): LongArray {
+            val clean = raw.trim().trimStart('v', 'V')
+            val dash = clean.indexOf('-')
+            val core = if (dash >= 0) clean.substring(0, dash) else clean
+            val pre = (if (dash >= 0) clean.substring(dash + 1) else "").lowercase()
+            val parts = core.split('.').map { it.toLongOrNull() ?: 0L }
+            val major = parts.getOrElse(0) { 0L }
+            val minor = parts.getOrElse(1) { 0L }
+            val patch = parts.getOrElse(2) { 0L }
+            val stage = when {
+                pre.isEmpty() -> 9L
+                pre.startsWith("rc") -> 3L
+                pre.startsWith("beta") -> 2L
+                pre.startsWith("alpha") -> 1L
+                else -> 0L
+            }
+            val preNum = pre.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            return longArrayOf(major, minor, patch, stage, preNum)
+        }
+
+        internal fun selectBestApk(
+            parsed: List<AndroidReleaseAsset>,
+            supportedAbis: List<String>
+        ): AndroidReleaseAsset? {
+            for (abi in supportedAbis) {
+                parsed.firstOrNull { it.abiLabel == abi }?.let { return it }
+            }
+            return parsed.firstOrNull { it.abiLabel == "universal" } ?: parsed.firstOrNull()
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -75,6 +116,8 @@ class AppUpdater(private val appContext: Context) {
         private set
 
     var showUpdateDialog by mutableStateOf(false)
+    var pendingApkFile by mutableStateOf<File?>(null)
+        private set
 
     val devicePrimaryAbi: String
         get() = Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() } ?: "universal"
@@ -122,13 +165,21 @@ class AppUpdater(private val appContext: Context) {
     }
 
     fun downloadAndInstall(release: AndroidReleaseInfo) {
+        if (status is AndroidUpdateStatus.Downloading) return
+        val existing = (status as? AndroidUpdateStatus.ReadyToInstall)?.takeIf {
+            it.release.tag == release.tag && it.apkFile.exists()
+        }
+        if (existing != null) {
+            launchApkInstaller(existing.apkFile, existing.release)
+            return
+        }
         val asset = release.asset
         if (asset == null) {
             openPage(release.pageUrl.ifBlank { RELEASES_URL })
             showUpdateDialog = false
             return
         }
-        status = AndroidUpdateStatus.Downloading(release, 0f)
+        status = AndroidUpdateStatus.Downloading(release, -1f)
         scope.launch {
             val dl = withContext(Dispatchers.IO) {
                 downloadVerifiedApk(asset) { p ->
@@ -143,21 +194,37 @@ class AppUpdater(private val appContext: Context) {
                 onSuccess = { file ->
                     if (!isApkSignatureCompatible(file)) {
                         file.delete()
-                        showUpdateDialog = false
+                        pendingApkFile = null
                         status = AndroidUpdateStatus.Error(
-                            "Signing key mismatch (migrating from an older debug-signed build). Export backup JSON in Settings, uninstall the old app once, then install ${release.tag} from GitHub Releases. Future updates will install in place."
+                            message = "Signing key mismatch (migrating from an older debug-signed build). Export backup JSON in Settings, uninstall the old app once, then install ${release.tag} from GitHub Releases. Future updates will install in place.",
+                            release = release
                         )
                         return@fold
                     }
                     prefs.edit().remove(KEY_SKIPPED_TAG).apply()
-                    status = AndroidUpdateStatus.Available(release)
-                    showUpdateDialog = false
-                    launchApkInstaller(file)
+                    pendingApkFile = file
+                    status = AndroidUpdateStatus.ReadyToInstall(release, file)
+                    launchApkInstaller(file, release)
                 },
                 onFailure = { e ->
-                    status = AndroidUpdateStatus.Error(e.message ?: "Download failed")
+                    status = AndroidUpdateStatus.Error(
+                        message = e.message ?: "Download failed",
+                        release = release
+                    )
                 }
             )
+        }
+    }
+
+    fun retryPendingInstall() {
+        val st = status as? AndroidUpdateStatus.ReadyToInstall
+        val file = st?.apkFile ?: pendingApkFile ?: return
+        val rel = st?.release ?: return
+        if (file.exists()) {
+            launchApkInstaller(file, rel)
+        } else {
+            pendingApkFile = null
+            status = AndroidUpdateStatus.Available(rel)
         }
     }
 
@@ -184,10 +251,15 @@ class AppUpdater(private val appContext: Context) {
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "WeTubeStream-Android/$currentVersion")
         }
-        val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.use { it.readText() }.orEmpty()
-        conn.disconnect()
+        val code: Int
+        val body: String
+        try {
+            code = conn.responseCode
+            body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        } finally {
+            conn.disconnect()
+        }
         if (code == 403 || code == 429) {
             return@runCatching runCatching { fetchLatestReleaseViaWeb(currentVersion) }.getOrElse {
                 error("GitHub API rate limit exceeded (HTTP $code). Tap GitHub Releases to check manually.")
@@ -373,15 +445,10 @@ class AppUpdater(private val appContext: Context) {
         return AndroidReleaseAsset(name = name, url = url, size = size, sha256 = normalizedSha, abiLabel = abi)
     }
 
-    private fun selectBestApk(
+    internal fun selectBestApk(
         parsed: List<AndroidReleaseAsset>,
         supportedAbis: List<String>
-    ): AndroidReleaseAsset? {
-        for (abi in supportedAbis) {
-            parsed.firstOrNull { it.abiLabel == abi }?.let { return it }
-        }
-        return parsed.firstOrNull { it.abiLabel == "universal" } ?: parsed.firstOrNull()
-    }
+    ): AndroidReleaseAsset? = Companion.selectBestApk(parsed, supportedAbis)
 
     private fun pickBestApkAsset(assets: JsonArray, supportedAbis: List<String>): AndroidReleaseAsset? {
         val parsed = assets.mapNotNull { el ->
@@ -442,33 +509,40 @@ class AppUpdater(private val appContext: Context) {
         }
         val outFile = File(dir, asset.name)
         val conn = openTrustedDownloadConnection(asset.url)
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            conn.disconnect()
-            error("Download HTTP $code")
-        }
-        val total = (conn.contentLengthLong.takeIf { it > 0L } ?: asset.size).coerceAtLeast(1L)
         val digest = MessageDigest.getInstance("SHA-256")
-        var done = 0L
-        var lastPct = -1
-        conn.inputStream.use { inp ->
-            outFile.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = inp.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    digest.update(buf, 0, n)
-                    done += n
-                    val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                    if (pct != lastPct) {
-                        lastPct = pct
-                        onProgress(done.toFloat() / total.toFloat())
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Download HTTP $code")
+            }
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: asset.size
+            var done = 0L
+            var lastPct = -1
+            conn.inputStream.use { inp ->
+                outFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        done += n
+                        if (total > 0L) {
+                            val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(done.toFloat() / total.toFloat())
+                            }
+                        } else if (lastPct != -2) {
+                            lastPct = -2
+                            onProgress(-1f)
+                        }
                     }
                 }
             }
+        } finally {
+            conn.disconnect()
         }
-        conn.disconnect()
         if (asset.size > 0L && outFile.length() != asset.size) {
             outFile.delete()
             error("Incomplete download")
@@ -525,58 +599,45 @@ class AppUpdater(private val appContext: Context) {
         return installed.any { it in archive }
     }
 
-    private fun launchApkInstaller(apkFile: File) {
+    private fun launchApkInstaller(apkFile: File, release: AndroidReleaseInfo) {
         if (!appContext.packageManager.canRequestPackageInstalls()) {
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${appContext.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(permIntent)
+            }.onFailure { e ->
+                status = AndroidUpdateStatus.Error(
+                    message = e.message ?: "Unable to open install permission settings",
+                    release = release
+                )
             }
-            appContext.startActivity(permIntent)
             return
         }
-        val uri = FileProvider.getUriForFile(
-            appContext,
-            "${appContext.packageName}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            appContext.startActivity(installIntent)
+            showUpdateDialog = false
+        }.onFailure { e ->
+            status = AndroidUpdateStatus.Error(
+                message = e.message ?: "Unable to launch package installer",
+                release = release
+            )
         }
-        appContext.startActivity(installIntent)
     }
 
-    private fun compareVersions(a: String, b: String): Int {
-        val pa = parseVersion(a)
-        val pb = parseVersion(b)
-        for (i in pa.indices) {
-            val cmp = pa[i].compareTo(pb[i])
-            if (cmp != 0) return cmp
-        }
-        return 0
-    }
-
-    private fun parseVersion(raw: String): LongArray {
-        val clean = raw.trim().trimStart('v', 'V')
-        val dash = clean.indexOf('-')
-        val core = if (dash >= 0) clean.substring(0, dash) else clean
-        val pre = (if (dash >= 0) clean.substring(dash + 1) else "").lowercase()
-        val parts = core.split('.').map { it.toLongOrNull() ?: 0L }
-        val major = parts.getOrElse(0) { 0L }
-        val minor = parts.getOrElse(1) { 0L }
-        val patch = parts.getOrElse(2) { 0L }
-        val stage = when {
-            pre.isEmpty() -> 9L
-            pre.startsWith("rc") -> 3L
-            pre.startsWith("beta") -> 2L
-            pre.startsWith("alpha") -> 1L
-            else -> 0L
-        }
-        val preNum = pre.filter { it.isDigit() }.toLongOrNull() ?: 0L
-        return longArrayOf(major, minor, patch, stage, preNum)
-    }
+    internal fun compareVersions(a: String, b: String): Int = Companion.compareVersions(a, b)
 
     fun release() {
         scope.cancel()

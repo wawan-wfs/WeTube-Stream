@@ -747,13 +747,20 @@ impl Player {
                                             && p.local_file.is_none()
                                             && p.stall_since == Some(started)
                                         {
-                                            let cur = p.current_height().max(p.auto_cap).max(
-                                                if p.auto_cap == 0 { 1080 } else { p.auto_cap },
-                                            );
                                             let mut quals = p.available_qualities();
                                             if quals.is_empty() {
                                                 quals = vec![1080, 720, 480, 360];
                                             }
+                                            let cur = if p.auto_cap > 0 {
+                                                p.auto_cap
+                                            } else {
+                                                let h = p.current_height();
+                                                if h > 0 {
+                                                    h
+                                                } else {
+                                                    quals.iter().copied().max().unwrap_or(1080)
+                                                }
+                                            };
                                             let lower = quals
                                                 .into_iter()
                                                 .filter(|&q| q < cur && q >= 360)
@@ -784,7 +791,11 @@ impl Player {
                     }
                     ("seeking", PropValue::Flag(b)) => self.seeking = b,
                     ("demuxer-cache-time", PropValue::Double(c)) => self.cache_time = c,
-                    ("speed", PropValue::Double(s)) => self.speed = s,
+                    ("speed", PropValue::Double(s)) => {
+                        if self.boost.is_none() {
+                            self.speed = s;
+                        }
+                    }
                     ("volume", PropValue::Double(v)) => self.volume = v,
                     ("mute", PropValue::Flag(m)) => self.muted = m,
                     ("dwidth", PropValue::Double(w)) => self.video_size.0 = w,
@@ -1055,7 +1066,9 @@ impl Player {
     /// Starts playing a video. Fetches streams, SponsorBlock segments and resumes progress.
     pub fn play(&mut self, video: VideoItem, start: Option<f64>, cx: &mut Context<Self>) {
         self.save_progress(true);
-        if let Some(prev) = &self.video {
+        if let Some(prev) = &self.video
+            && !prev.id.starts_with("local:")
+        {
             crate::api::web::report_stop(&prev.id, self.time);
         }
         let Some(mpv) = self.ensure_mpv(cx) else {
@@ -1282,13 +1295,15 @@ impl Player {
         } else {
             self.quality
         };
-        let src = if info.hls_only {
+        let src = if info.hls_only
+            || info.is_live
+            || (info.video.is_empty() && info.muxed.is_empty())
+        {
             let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-            info.hls_url
-                .as_deref()
-                .map(|u| crate::player::proxy::local_hls(u, hls_max, audio.as_deref()))
-        } else if info.is_live || (info.video.is_empty() && info.muxed.is_empty()) {
-            info.hls_url.clone()
+            let max_h = if info.hls_only { hls_max } else { 0 };
+            info.hls_url.as_deref().and_then(|u| {
+                crate::player::proxy::local_hls(u, max_h, audio.as_deref(), self.audio_only)
+            })
         } else {
             let dash_q = if self.quality == 0 {
                 if self.auto_cap > 0 {
@@ -1303,7 +1318,9 @@ impl Player {
                 streams::pick_formats(&info, dash_q, &s.codec_pref, self.audio_track.as_deref());
             let v = if self.audio_only { None } else { v };
             if v.is_none() && a.is_none() {
-                info.muxed.last().map(|m| m.url.clone())
+                info.muxed.last().and_then(|m| {
+                    crate::player::proxy::local_url(&m.url, m.content_length, &m.mime)
+                })
             } else {
                 streams::mpv_source(v, a, info.length_secs)
             }
@@ -1328,11 +1345,8 @@ impl Player {
         }
         mpv.set("vid", if self.audio_only { "no" } else { "auto" });
         self.loading = true;
-        // mpv 0.38 added an index argument; older libmpv (Ubuntu 22.04's 0.34) takes options third
         let joined = opts.join(",");
-        let res = mpv
-            .command(&["loadfile", &src, "replace", "-1", &joined])
-            .or_else(|_| mpv.command(&["loadfile", &src, "replace", &joined]));
+        let res = mpv.loadfile(&src, "replace", Some(&joined));
         if let Err(e) = res {
             self.error = Some(e.to_string());
         }
@@ -1934,8 +1948,17 @@ impl Player {
         };
         mpv.set("secondary-sid", "no");
         mpv.set("sid", "no");
-        for id in ["2", "1"] {
-            let _ = mpv.command(&["sub-remove", id]);
+        if let Some(raw) = mpv.get_string("track-list")
+            && let Ok(tracks) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+        {
+            for tr in tracks.iter().rev() {
+                if tr.get("type").and_then(|v| v.as_str()) == Some("sub")
+                    && let Some(id) = tr.get("id").and_then(|v| v.as_u64())
+                {
+                    let id_s = id.to_string();
+                    let _ = mpv.command(&["sub-remove", &id_s]);
+                }
+            }
         }
         let _ = mpv.command(&["sub-remove"]);
         if let Some(primary) = self.caption {
@@ -2281,10 +2304,11 @@ impl Player {
     }
 
     pub fn end_boost(&mut self) {
-        if let Some(prev) = self.boost.take()
-            && let Some(m) = &self.mpv
-        {
-            m.set_f64("speed", prev);
+        if let Some(prev) = self.boost.take() {
+            self.speed = prev;
+            if let Some(m) = &self.mpv {
+                m.set_f64("speed", prev);
+            }
         }
     }
 
@@ -2394,7 +2418,9 @@ impl Player {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.save_progress(true);
-        if let Some(v) = &self.video {
+        if let Some(v) = &self.video
+            && !v.id.starts_with("local:")
+        {
             crate::api::web::report_stop(&v.id, self.time);
         }
         self.load_serial += 1;

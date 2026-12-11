@@ -588,7 +588,7 @@ pub fn install(cx: &mut App) {
     let r2 = result.clone();
     std::thread::spawn(move || {
         let res = (|| -> Result<std::path::PathBuf> {
-            let dir = std::env::temp_dir().join("wetube-stream-update");
+            let dir = store::data_dir().join("updates");
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
             let path = dir.join(&name);
@@ -674,6 +674,8 @@ fn apply_downloaded_update(path: &std::path::Path, rel: &Release, cx: &mut App) 
         match apply_linux_appimage(path, std::path::Path::new(&cur_appimage)) {
             Ok(()) => {
                 store::kv_set("update_skip", "");
+                crate::os_desktop::mark_quitting();
+                crate::os_desktop::shutdown();
                 cx.quit();
                 return;
             }

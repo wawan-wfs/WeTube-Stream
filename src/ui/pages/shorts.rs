@@ -220,8 +220,16 @@ impl ShortsPage {
                 if let Ok((items, cont)) = res {
                     let _ = this.update(cx, |t, cx| {
                         t.continuation = cont;
+                        let s = store::settings_snapshot();
                         for v in items {
-                            if !t.list.iter().any(|x| x.id == v.id) {
+                            if !store::is_filtered(
+                                &VideoItem {
+                                    is_short: false,
+                                    ..v.clone()
+                                },
+                                &s,
+                            ) && !t.list.iter().any(|x| x.id == v.id)
+                            {
                                 t.list.push(v);
                             }
                         }
@@ -821,7 +829,7 @@ impl Render for ShortsPage {
         let cid = v.channel_id.clone();
         let watch_id = v.id.clone();
         let share_id = v.id.clone();
-        let action = |id: &'static str, ic: &'static str, label: String, cx: &App| {
+        let action = |id: &'static str, ic: &'static str, label: String, active: bool, cx: &App| {
             let p = pal(cx);
             div()
                 .id(id)
@@ -838,15 +846,25 @@ impl Render for ShortsPage {
                         .justify_center()
                         .size_12()
                         .rounded_full()
-                        .bg(p.chip)
-                        .hover(move |s| s.bg(p.hover))
-                        .child(icon(ic).size_6().text_color(p.text)),
+                        .bg(if active { p.accent } else { p.chip })
+                        .hover(move |s| {
+                            if active {
+                                s.opacity(0.9)
+                            } else {
+                                s.bg(p.hover)
+                            }
+                        })
+                        .child(icon(ic).size_6().text_color(if active {
+                            p.on_accent
+                        } else {
+                            p.text
+                        })),
                 )
                 .child(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text)
+                        .text_color(if active { p.accent } else { p.text })
                         .child(label),
                 )
         };
@@ -891,7 +909,9 @@ impl Render for ShortsPage {
                     let d = if this.wheel_acc < 0.0 { 1 } else { -1 };
                     this.wheel_acc = 0.0;
                     this.wheel_used = true;
-                    this.last_step = Instant::now() - Duration::from_secs(1);
+                    this.last_step = Instant::now()
+                        .checked_sub(Duration::from_secs(1))
+                        .unwrap_or_else(Instant::now);
                     this.step(d, window, cx);
                 }
             }))
@@ -972,9 +992,8 @@ impl Render for ShortsPage {
                             .as_ref()
                             .map(|vo| compact_number(vo.likes + if rated == 1 { 1 } else { 0 }))
                             .unwrap_or_else(|| "Like".into());
-                        action("sh-like", "thumbs-up", lbl, cx)
-                            .when(rated == 1, |d| d.text_color(p.accent))
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                        action("sh-like", "thumbs-up", lbl, rated == 1, cx).on_click(cx.listener(
+                            move |_, _, _, cx| {
                                 let next = if store::rating(&vid) == 1 { 0 } else { 1 };
                                 store::set_rating(&vid, next);
                                 if crate::api::auth::signed_in() {
@@ -989,7 +1008,8 @@ impl Render for ShortsPage {
                                     });
                                 }
                                 cx.notify();
-                            }))
+                            },
+                        ))
                     })
                     .child({
                         let vid = v.id.clone();
@@ -998,9 +1018,8 @@ impl Render for ShortsPage {
                             .as_ref()
                             .map(|vo| compact_number(vo.dislikes + if rated == -1 { 1 } else { 0 }))
                             .unwrap_or_else(|| "Dislike".into());
-                        action("sh-dislike", "thumbs-down", lbl, cx)
-                            .when(rated == -1, |d| d.text_color(p.accent))
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                        action("sh-dislike", "thumbs-down", lbl, rated == -1, cx).on_click(
+                            cx.listener(move |_, _, _, cx| {
                                 let next = if store::rating(&vid) == -1 { 0 } else { -1 };
                                 store::set_rating(&vid, next);
                                 if crate::api::auth::signed_in() {
@@ -1015,7 +1034,8 @@ impl Render for ShortsPage {
                                     });
                                 }
                                 cx.notify();
-                            }))
+                            }),
+                        )
                     })
                     .child({
                         let n = self
@@ -1024,7 +1044,7 @@ impl Render for ShortsPage {
                             .and_then(|w| w.comment_count_text.clone())
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| crate::i18n::t("shorts.comments").into());
-                        action("sh-comments", "message-square", n, cx)
+                        action("sh-comments", "message-square", n, self.show_comments, cx)
                             .focusable()
                             .tab_index(0)
                             .role(Role::Button)
@@ -1048,6 +1068,7 @@ impl Render for ShortsPage {
                             "sh-share",
                             "share-2",
                             crate::i18n::t("shorts.share").into(),
+                            false,
                             cx,
                         )
                         .focusable()
@@ -1067,6 +1088,7 @@ impl Render for ShortsPage {
                             "sh-watch",
                             "monitor-play",
                             crate::i18n::t("shorts.full_watch").into(),
+                            false,
                             cx,
                         )
                         .focusable()
@@ -1095,6 +1117,7 @@ impl Render for ShortsPage {
                             "sh-auto",
                             "fast-forward",
                             if auto_on { "Auto" } else { "Loop" }.into(),
+                            auto_on,
                             cx,
                         )
                         .focusable()
@@ -1105,7 +1128,6 @@ impl Render for ShortsPage {
                         .border_color(transparent_black())
                         .rounded_lg()
                         .focus_visible(move |s| s.border_color(p.text))
-                        .when(auto_on, |d| d.text_color(p.accent))
                         .on_click(cx.listener(|_, _, _, cx| {
                             let next = !store::settings_snapshot().shorts_autoadvance;
                             store::update_settings(|s| s.shorts_autoadvance = next);
@@ -1129,7 +1151,7 @@ impl Render for ShortsPage {
                             .as_ref()
                             .map(|s| !s.captions.is_empty())
                             .unwrap_or(false);
-                        action("sh-cc", "captions", "CC".into(), cx)
+                        action("sh-cc", "captions", "CC".into(), cc_on, cx)
                             .focusable()
                             .tab_index(0)
                             .role(Role::Button)
@@ -1138,7 +1160,6 @@ impl Render for ShortsPage {
                             .border_color(transparent_black())
                             .rounded_lg()
                             .focus_visible(move |s| s.border_color(p.text))
-                            .when(cc_on, |d| d.text_color(p.accent))
                             .when(!has_cc && !cc_on, |d| d.opacity(0.45))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 let toggled = player(cx).update(cx, |p, cx| {

@@ -57,7 +57,7 @@ jobs:
           cargo fmt --all -- --check
           cargo test -p wetube-core --lib --locked
           cargo test -p wetube-android-ffi --lib --locked
-          cargo clippy -p wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
+          cargo clippy -p wetube-core -p wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
 
       - name: Build native Rust libraries (arm64-v8a, armeabi-v7a, x86_64)
         run: |
@@ -66,12 +66,14 @@ jobs:
           test -d "$NDK_BIN"
           export PATH="$NDK_BIN:$PATH"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi26-clang"
           export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi26-clang"
           export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android26-clang"
           export AR_x86_64_linux_android="$NDK_BIN/llvm-ar"
 
@@ -118,7 +120,7 @@ jobs:
             ks_path="$RUNNER_TEMP/wetube-release.jks"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$ks_path"
             chmod 600 "$ks_path"
-            keytool -list -keystore "$ks_path" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+            keytool -list -keystore "$ks_path" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null
             echo "ANDROID_KEYSTORE_PATH=$ks_path" >> "$GITHUB_ENV"
             echo "ANDROID_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
             echo "Release signing keystore verified (alias: $ANDROID_KEY_ALIAS)."
@@ -169,12 +171,14 @@ jobs:
           done
           if [ "${ANDROID_RELEASE_SIGNED:-false}" = "true" ]; then
             SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-            certs=$("$SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "dist/WeTubeStream-${version}-android-universal.apk")
-            printf '%s\n' "$certs"
-            if printf '%s\n' "$certs" | grep -q "CN=Android Debug"; then
-              echo "::error::Release APK was signed with debug certificate instead of release keystore!"
-              exit 1
-            fi
+            for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+              certs=$("$SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "dist/WeTubeStream-${version}-android-${abi}.apk")
+              printf '=== %s ===\n%s\n' "$abi" "$certs"
+              if printf '%s\n' "$certs" | grep -q "CN=Android Debug"; then
+                echo "::error::Release APK ($abi) was signed with debug certificate instead of release keystore!"
+                exit 1
+              fi
+            done
           fi
           ls -lh dist
 

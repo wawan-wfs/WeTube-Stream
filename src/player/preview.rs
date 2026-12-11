@@ -265,24 +265,25 @@ impl Preview {
     }
 
     fn start(&mut self, info: &crate::api::types::StreamInfo, cx: &mut Context<Self>) {
-        let src = if info.hls_only {
-            info.hls_url
-                .as_deref()
-                .map(|u| crate::player::proxy::local_hls(u, 360, None))
-        } else if info.is_live || (info.video.is_empty() && info.muxed.is_empty()) {
-            info.hls_url.clone()
-        } else {
-            let codec = store::settings_snapshot().codec_pref.clone();
-            let (v, _) = streams::pick_formats(info, 360, &codec, None);
-            match v {
-                Some(v) => streams::mpv_source(Some(v), None, info.length_secs),
-                None => info.muxed.first().map(|m| m.url.clone()),
-            }
-        };
+        let src =
+            if info.hls_only || info.is_live || (info.video.is_empty() && info.muxed.is_empty()) {
+                info.hls_url
+                    .as_deref()
+                    .and_then(|u| crate::player::proxy::local_hls(u, 360, None, false))
+            } else {
+                let codec = store::settings_snapshot().codec_pref.clone();
+                let (v, _) = streams::pick_formats(info, 360, &codec, None);
+                match v {
+                    Some(v) => streams::mpv_source(Some(v), None, info.length_secs),
+                    None => info.muxed.first().and_then(|m| {
+                        crate::player::proxy::local_url(&m.url, m.content_length, &m.mime)
+                    }),
+                }
+            };
         let Some(src) = src else { return };
         let Some(m) = self.ensure_mpv(cx) else { return };
         self.ready = false;
-        let _ = m.command(&["loadfile", &src, "replace", "-1", "pause=no"]);
+        let _ = m.loadfile(&src, "replace", Some("pause=no"));
     }
 
     fn on_frame(&mut self, cx: &mut Context<Self>) {

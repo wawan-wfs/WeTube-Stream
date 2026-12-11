@@ -127,6 +127,9 @@ class PlayerController(context: Context) {
         private set
     var isOfflineMode: Boolean by mutableStateOf(false)
         private set
+    var isMuted: Boolean by mutableStateOf(false)
+        private set
+    private var muteRestoreVolume: Float = 1f
     var hasRenderedFirstFrame: Boolean by mutableStateOf(false)
         private set
     var isPortraitVideo: Boolean by mutableStateOf(false)
@@ -788,8 +791,16 @@ class PlayerController(context: Context) {
     }
 
     fun retryCurrent() {
+        if (isLocalMusicMode) {
+            if (musicQueue.isNotEmpty()) {
+                playLocalMusicAt(musicQueueIndex.coerceIn(0, musicQueue.lastIndex))
+            } else {
+                activeMusicTrack?.let { playLocalMusicQueue(listOf(it), 0, false) }
+            }
+            return
+        }
         if (isOfflineMode) {
-            lastOfflineItem?.let { playOffline(it) }
+            lastOfflineItem?.let { playOffline(it, clearOfflineQueue = offlineQueueIds.isEmpty()) }
             return
         }
         val vid = activeBundle?.video?.id ?: lastRequestedVideoId ?: return
@@ -942,10 +953,37 @@ class PlayerController(context: Context) {
     fun togglePlayPause() {
         val exo = exoPlayer
         if (exo == null) {
+            when {
+                isLocalMusicMode && activeMusicTrack != null -> {
+                    pendingLocalTrack = activeMusicTrack
+                }
+                isOfflineMode && lastOfflineItem != null -> {
+                    pendingOfflineItem = lastOfflineItem
+                    pendingOfflineClearQueue = offlineQueueIds.isEmpty()
+                }
+                activeBundle != null -> {
+                    pendingBundle = activeBundle
+                    pendingResumeSecs = positionMs / 1000.0
+                }
+            }
             ensureServiceConnected()
             return
         }
         if (exo.isPlaying) exo.pause() else exo.play()
+    }
+
+    fun toggleMute(): Boolean {
+        val exo = exoPlayer ?: return false
+        val nextMuted = !isMuted && exo.volume > 0f
+        if (nextMuted) {
+            muteRestoreVolume = exo.volume.takeIf { it > 0f } ?: 1f
+            exo.volume = 0f
+            isMuted = true
+        } else {
+            exo.volume = muteRestoreVolume.coerceIn(0.05f, 1f)
+            isMuted = false
+        }
+        return true
     }
 
     fun pause() {
@@ -1044,12 +1082,15 @@ class PlayerController(context: Context) {
         } else {
             queue
         }
+        val hasOfflineSync = offlineQueueIds.size == queue.size && base.size == queue.size
+        val paired = if (hasOfflineSync) base.zip(offlineQueueIds) else base.map { it to "" }
         val currentId = base.getOrNull(if (queueIndex in base.indices) queueIndex else 0)?.id
-        val cleaned = base.filterNot { it.id == video.id }.toMutableList()
-        val curIdx = if (currentId != null) cleaned.indexOfFirst { it.id == currentId } else -1
+        val cleaned = paired.filterNot { it.first.id == video.id }.toMutableList()
+        val curIdx = if (currentId != null) cleaned.indexOfFirst { it.first.id == currentId } else -1
         val insertIdx = if (curIdx >= 0) (curIdx + 1).coerceAtMost(cleaned.size) else 0
-        cleaned.add(insertIdx, video)
-        queue = cleaned
+        cleaned.add(insertIdx, video to "")
+        queue = cleaned.map { it.first }
+        if (hasOfflineSync) offlineQueueIds = cleaned.map { it.second }
         if (curIdx >= 0) queueIndex = curIdx
     }
 
@@ -1061,25 +1102,38 @@ class PlayerController(context: Context) {
         } else {
             queue
         }
+        val hasOfflineSync = offlineQueueIds.size == queue.size && base.size == queue.size
+        val paired = if (hasOfflineSync) base.zip(offlineQueueIds) else base.map { it to "" }
         val currentId = base.getOrNull(if (queueIndex in base.indices) queueIndex else 0)?.id
-        val cleaned = base.filterNot { it.id == video.id }.toMutableList()
-        cleaned.add(video)
-        queue = cleaned
+        val cleaned = paired.filterNot { it.first.id == video.id }.toMutableList()
+        cleaned.add(video to "")
+        queue = cleaned.map { it.first }
+        if (hasOfflineSync) offlineQueueIds = cleaned.map { it.second }
         if (currentId != null) {
-            queueIndex = cleaned.indexOfFirst { it.id == currentId }
+            queueIndex = cleaned.indexOfFirst { it.first.id == currentId }
         }
     }
 
     fun shuffleQueue() {
         if (queue.size <= 1) return
+        val syncOffline = offlineQueueIds.size == queue.size
         val curIdx = queueIndex
         if (curIdx in queue.indices) {
             val current = queue[curIdx]
-            val rest = queue.filterIndexed { idx, _ -> idx != curIdx }.shuffled()
-            queue = listOf(current) + rest
+            val currentOff = if (syncOffline) offlineQueueIds[curIdx] else ""
+            val pairedRest = queue.indices
+                .filter { it != curIdx }
+                .map { idx -> queue[idx] to (if (syncOffline) offlineQueueIds[idx] else "") }
+                .shuffled()
+            queue = listOf(current) + pairedRest.map { it.first }
+            if (syncOffline) offlineQueueIds = listOf(currentOff) + pairedRest.map { it.second }
             queueIndex = 0
         } else {
-            queue = queue.shuffled()
+            val paired = queue.indices
+                .map { idx -> queue[idx] to (if (syncOffline) offlineQueueIds[idx] else "") }
+                .shuffled()
+            queue = paired.map { it.first }
+            if (syncOffline) offlineQueueIds = paired.map { it.second }
             queueIndex = if (queue.isNotEmpty()) 0 else -1
         }
     }
@@ -1087,8 +1141,10 @@ class PlayerController(context: Context) {
     fun reverseQueue() {
         if (queue.size <= 1) return
         val curIdx = queueIndex
+        val syncOffline = offlineQueueIds.size == queue.size
         val reversed = queue.reversed()
         queue = reversed
+        if (syncOffline) offlineQueueIds = offlineQueueIds.reversed()
         if (curIdx in reversed.indices) {
             queueIndex = reversed.lastIndex - curIdx
         }
@@ -1097,12 +1153,15 @@ class PlayerController(context: Context) {
     fun deduplicateQueue(): Int {
         if (queue.size <= 1) return 0
         val currentId = queue.getOrNull(queueIndex)?.id
-        val deduped = queue.distinctBy { it.id }
+        val syncOffline = offlineQueueIds.size == queue.size
+        val paired = if (syncOffline) queue.zip(offlineQueueIds) else queue.map { it to "" }
+        val deduped = paired.distinctBy { it.first.id }
         val removed = queue.size - deduped.size
         if (removed > 0) {
-            queue = deduped
+            queue = deduped.map { it.first }
+            if (syncOffline) offlineQueueIds = deduped.map { it.second }
             if (currentId != null) {
-                queueIndex = deduped.indexOfFirst { it.id == currentId }
+                queueIndex = deduped.indexOfFirst { it.first.id == currentId }
             }
         }
         return removed
@@ -1869,7 +1928,7 @@ class PlayerController(context: Context) {
             val oldIdx = musicQueueIndex
             val exo = if (isLocalMusicMode) exoPlayer else null
             val synced = exo != null && exo.mediaItemCount == musicQueue.size && cur != null && oldIdx >= 0
-            val rest = musicQueue.filterNot { it == cur }.shuffled()
+            val rest = musicQueue.filterIndexed { idx, _ -> idx != oldIdx }.shuffled()
             musicQueue = if (cur != null) listOf(cur) + rest else rest
             musicQueueIndex = if (cur != null) 0 else -1
             if (synced) {

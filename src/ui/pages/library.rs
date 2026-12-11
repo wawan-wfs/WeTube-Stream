@@ -22,6 +22,7 @@ pub struct HistoryPage {
     yt: Option<Load<Vec<crate::api::types::VideoItem>>>,
     yt_cont: Option<String>,
     yt_loading_more: bool,
+    yt_serial: u64,
 }
 
 fn only_videos(
@@ -58,26 +59,42 @@ impl HistoryPage {
             yt: None,
             yt_cont: None,
             yt_loading_more: false,
+            yt_serial: 0,
         };
         if signed_in {
-            crate::ui::app::sync_account_history(cx);
-            s.yt = Some(Load::Loading);
-            cx.spawn(async move |this, cx| {
-                let res = blocking(crate::api::auth::history).await;
-                let _ = this.update(cx, |t, cx| {
-                    t.yt = Some(match res {
-                        Ok(page) => {
-                            t.yt_cont = page.continuation;
-                            Load::Ready(only_videos(page.items).collect())
-                        }
-                        Err(e) => Load::Error(e.to_string()),
-                    });
-                    cx.notify();
-                });
-            })
-            .detach();
+            s.refresh_yt(cx);
         }
         s
+    }
+
+    fn refresh_yt(&mut self, cx: &mut Context<Self>) {
+        if !crate::api::auth::signed_in() {
+            return;
+        }
+        crate::ui::app::sync_account_history(cx);
+        self.yt_serial += 1;
+        let serial = self.yt_serial;
+        self.yt_cont = None;
+        self.yt_loading_more = false;
+        self.yt = Some(Load::Loading);
+        cx.spawn(async move |this, cx| {
+            let res = blocking(crate::api::auth::history).await;
+            let _ = this.update(cx, |t, cx| {
+                if t.yt_serial != serial {
+                    return;
+                }
+                t.yt = Some(match res {
+                    Ok(page) => {
+                        t.yt_cont = page.continuation;
+                        Load::Ready(only_videos(page.items).collect())
+                    }
+                    Err(e) => Load::Error(e.to_string()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn load_more_yt(&mut self, cx: &mut Context<Self>) {
@@ -85,9 +102,13 @@ impl HistoryPage {
             self.yt_loading_more = false;
             return;
         };
+        let serial = self.yt_serial;
         cx.spawn(async move |this, cx| {
             let res = blocking(move || crate::api::auth::browse_continue(&tok)).await;
             let _ = this.update(cx, |t, cx| {
+                if t.yt_serial != serial {
+                    return;
+                }
                 t.yt_loading_more = false;
                 if let Ok(page) = res {
                     t.yt_cont = page.continuation;
@@ -402,6 +423,12 @@ impl Render for HistoryPage {
             .when(narrow, |d| d.w_full())
             .flex_none()
             .child(div().flex().items_center().gap_2().border_b_1().border_color(p.border).pb_1().child(icon("search").size_4().text_color(p.text2)).child(Input::new(&self.filter).appearance(false).cleanable(true)))
+            .when(signed_in && self.tab == HistTab::Account, |d| {
+                d.child(
+                    pill("h-refresh-yt", Some("refresh-cw"), "Refresh history", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_yt(cx))),
+                )
+            })
             .child(
                 pill("h-clear", Some("trash-2"), "Clear all watch history", cx).on_click(|_, window, cx| {
                     confirm("Clear watch history?", "All watch history on this device and resume positions will be deleted.", "Clear", window, cx, |_, cx| {

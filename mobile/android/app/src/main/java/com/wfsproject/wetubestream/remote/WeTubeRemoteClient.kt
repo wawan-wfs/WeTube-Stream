@@ -162,6 +162,7 @@ class RemoteController(context: Context) {
         private set
     var savedPin by mutableStateOf("")
         private set
+    @Volatile
     private var authToken: String = prefs.getString("token", "") ?: ""
 
     val isConnected: Boolean

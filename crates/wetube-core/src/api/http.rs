@@ -8,7 +8,9 @@ pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 fn build_agent_with_redirects(
     global_timeout: Option<Duration>,
+    recv_response_timeout: Option<Duration>,
     recv_body_timeout: Option<Duration>,
+    per_read_timeout: Option<Duration>,
     ipv4_only: bool,
     proxy: &str,
     max_redirects: u32,
@@ -21,7 +23,9 @@ fn build_agent_with_redirects(
     let mut b = ureq::Agent::config_builder()
         .timeout_global(global_timeout)
         .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(recv_response_timeout)
         .timeout_recv_body(recv_body_timeout)
+        .timeout_per_read(per_read_timeout)
         .max_redirects(max_redirects)
         .http_status_as_error(false)
         .ip_family(ip_family)
@@ -40,7 +44,15 @@ fn build_agent_with(
     ipv4_only: bool,
     proxy: &str,
 ) -> ureq::Agent {
-    build_agent_with_redirects(global_timeout, recv_body_timeout, ipv4_only, proxy, 10)
+    build_agent_with_redirects(
+        global_timeout,
+        None,
+        recv_body_timeout,
+        None,
+        ipv4_only,
+        proxy,
+        10,
+    )
 }
 
 fn build_agent_for(ipv4_only: bool, proxy: &str) -> ureq::Agent {
@@ -75,6 +87,56 @@ fn agent() -> ureq::Agent {
     fresh
 }
 
+fn no_redirect_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> =
+        std::sync::OnceLock::new();
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let mut guard = AGENT.get_or_init(|| Mutex::new(None)).lock();
+    if let Some((cached_ipv4, cached_proxy, cached_agent)) = guard.as_ref()
+        && *cached_ipv4 == ipv4
+        && *cached_proxy == proxy
+    {
+        return cached_agent.clone();
+    }
+    let fresh = build_agent_with_redirects(
+        Some(Duration::from_secs(30)),
+        None,
+        Some(Duration::from_secs(60)),
+        None,
+        ipv4,
+        &proxy,
+        0,
+    );
+    *guard = Some((ipv4, proxy, fresh.clone()));
+    fresh
+}
+
+fn fast_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> =
+        std::sync::OnceLock::new();
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let mut guard = AGENT.get_or_init(|| Mutex::new(None)).lock();
+    if let Some((cached_ipv4, cached_proxy, cached_agent)) = guard.as_ref()
+        && *cached_ipv4 == ipv4
+        && *cached_proxy == proxy
+    {
+        return cached_agent.clone();
+    }
+    let fresh = build_agent_with_redirects(
+        Some(Duration::from_millis(3500)),
+        Some(Duration::from_millis(2500)),
+        Some(Duration::from_millis(3500)),
+        Some(Duration::from_millis(2500)),
+        ipv4,
+        &proxy,
+        10,
+    );
+    *guard = Some((ipv4, proxy, fresh.clone()));
+    fresh
+}
+
 fn is_transient_transport_err(err: &ureq::Error) -> bool {
     matches!(
         err,
@@ -101,15 +163,7 @@ fn get_bytes_inner(url: &str, headers: &[(&str, &str)], follow_redirects: bool) 
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(400 * attempt));
             }
-            let ipv4 = crate::store::settings_snapshot().ipv4_only;
-            let proxy = crate::store::proxy_setting().unwrap_or_default();
-            Some(build_agent_with_redirects(
-                Some(Duration::from_secs(30)),
-                Some(Duration::from_secs(60)),
-                ipv4,
-                &proxy,
-                0,
-            ))
+            Some(no_redirect_agent())
         } else if attempt == 0 {
             None
         } else {
@@ -158,9 +212,9 @@ pub fn get_json(url: &str) -> Result<Value> {
     serde_json::from_slice(&b).context("invalid json")
 }
 
-/// Returns (status, json)
-pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
-    let mut resp = agent()
+/// Fast non-retried JSON GET (3.5s budget) for optional third-party enrichments.
+pub fn get_json_status_fast(url: &str) -> Result<(u16, Value)> {
+    let mut resp = fast_agent()
         .get(url)
         .header("Accept", "application/json")
         .call()?;
@@ -168,7 +222,7 @@ pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
     let text = resp
         .body_mut()
         .with_config()
-        .limit(64 * 1024 * 1024)
+        .limit(4 * 1024 * 1024)
         .read_to_string()?;
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
@@ -270,7 +324,15 @@ pub fn download_to(
 ) -> Result<()> {
     let ipv4 = crate::store::settings_snapshot().ipv4_only;
     let proxy = crate::store::proxy_setting().unwrap_or_default();
-    let dl_agent = build_agent_with(None, None, ipv4, &proxy);
+    let dl_agent = build_agent_with_redirects(
+        None,
+        Some(Duration::from_secs(30)),
+        None,
+        Some(Duration::from_secs(30)),
+        ipv4,
+        &proxy,
+        10,
+    );
     let mut resp = dl_agent.get(url).call()?;
     if resp.status().as_u16() >= 400 {
         return Err(anyhow!("HTTP {}", resp.status()));

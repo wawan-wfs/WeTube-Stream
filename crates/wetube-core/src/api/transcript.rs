@@ -34,30 +34,84 @@ fn with_fmt_param(url: &str, fmt: &str) -> String {
 }
 
 pub fn is_safe_caption_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return false;
+    crate::proxy::is_allowed_https_domain(url, &["youtube.com", "googlevideo.com"])
+}
+
+fn resolve_redirect_url(base: &str, location: &str) -> String {
+    let loc = location.trim();
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return loc.to_string();
     }
-    let Some(rest) = trimmed.strip_prefix("https://") else {
-        return false;
+    if loc.starts_with("//") {
+        return format!("https:{loc}");
+    }
+    let Some(rest) = base.strip_prefix("https://") else {
+        return loc.to_string();
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return false;
+    let (auth, path_and_q) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if loc.starts_with('/') {
+        return format!("https://{auth}{loc}");
     }
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    host == "youtube.com"
-        || host.ends_with(".youtube.com")
-        || host == "googlevideo.com"
-        || host.ends_with(".googlevideo.com")
+    let path_only = path_and_q.split(['?', '#']).next().unwrap_or("/");
+    let dir = match path_only.rfind('/') {
+        Some(idx) => &path_only[..=idx],
+        None => "/",
+    };
+    format!("https://{auth}{dir}{loc}")
+}
+
+fn caption_agent() -> ureq::Agent {
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let ip_family = if ipv4 {
+        ureq::config::IpFamily::Ipv4Only
+    } else {
+        ureq::config::IpFamily::Any
+    };
+    let mut b = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .ip_family(ip_family)
+        .user_agent(crate::api::http::BROWSER_UA);
+    if !proxy.is_empty()
+        && let Ok(parsed) = ureq::Proxy::new(&proxy)
+    {
+        b = b.proxy(Some(parsed));
+    }
+    b.build().new_agent()
+}
+
+fn fetch_text_safe(url: &str) -> Result<String> {
+    let mut cur = url.trim().to_string();
+    let client = caption_agent();
+    for hop in 0..=5 {
+        anyhow::ensure!(is_safe_caption_url(&cur), "disallowed caption redirect");
+        let mut resp = client.get(&cur).call()?;
+        let st = resp.status().as_u16();
+        if matches!(st, 301 | 302 | 303 | 307 | 308) {
+            anyhow::ensure!(hop < 5, "too many caption redirects");
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| anyhow::anyhow!("missing redirect location"))?;
+            cur = resolve_redirect_url(&cur, loc);
+            continue;
+        }
+        anyhow::ensure!(st < 400, "HTTP {st} for {cur}");
+        return Ok(resp
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_to_string()?);
+    }
+    anyhow::bail!("too many caption redirects")
 }
 
 pub fn fetch_vtt(url: &str) -> Result<Vec<TranscriptCue>> {
@@ -72,7 +126,7 @@ pub fn fetch_vtt(url: &str) -> Result<Vec<TranscriptCue>> {
     let mut last_err: Option<anyhow::Error> = None;
     let mut got_ok = false;
     for candidate in candidates {
-        match crate::api::http::get_text(&candidate) {
+        match fetch_text_safe(&candidate) {
             Ok(raw) => {
                 got_ok = true;
                 let cues = parse_transcript(&raw);
@@ -280,11 +334,15 @@ pub fn parse_json3(raw: &str) -> Vec<TranscriptCue> {
 fn xml_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     for quote in ['"', '\''] {
         let needle = format!("{key}={quote}");
-        if let Some(pos) = attrs.find(&needle) {
+        let mut offset = 0usize;
+        while let Some(rel) = attrs[offset..].find(&needle) {
+            let pos = offset + rel;
+            let at_boundary = pos == 0 || attrs.as_bytes()[pos - 1].is_ascii_whitespace();
             let val_start = pos + needle.len();
-            if let Some(end) = attrs[val_start..].find(quote) {
+            if at_boundary && let Some(end) = attrs[val_start..].find(quote) {
                 return Some(&attrs[val_start..val_start + end]);
             }
+            offset = val_start;
         }
     }
     None
@@ -448,7 +506,9 @@ pub fn format_transcript_export(cues: &[TranscriptCue], title: &str, fmt: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_transcript_text, is_safe_caption_url, parse_transcript, parse_vtt};
+    use super::{
+        format_transcript_text, is_safe_caption_url, parse_srv3_xml, parse_transcript, parse_vtt,
+    };
 
     #[test]
     fn parses_timestamps_strips_tags_and_deduplicates_rolling_cues() {
@@ -537,5 +597,16 @@ line C
         assert!(!is_safe_caption_url(
             "https://user@youtube.com/api/timedtext"
         ));
+        assert!(!is_safe_caption_url(
+            "https://youtube.com:notaport/api/timedtext"
+        ));
+    }
+
+    #[test]
+    fn xml_attr_respects_whitespace_boundary_before_attribute_name() {
+        let srv3 = r#"<timedtext format="3"><body><p id="1" t="2000" d="1200">Text</p></body></timedtext>"#;
+        let cues = parse_srv3_xml(srv3);
+        assert_eq!(cues.len(), 1);
+        assert!((cues[0].end - 3.2).abs() < 0.01);
     }
 }

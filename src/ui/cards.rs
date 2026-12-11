@@ -646,12 +646,14 @@ pub fn channel_row(c: &ChannelItem, cx: &mut App) -> AnyElement {
         .py_2()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Channel(id.clone()), window, cx))
-        .child(div().w(px(360.)).flex().justify_center().child(avatar(
-            c.avatar.as_deref(),
-            px(136.),
-            &c.name,
-            cx,
-        )))
+        .child(
+            div()
+                .w(px(360.))
+                .max_w(relative(0.42))
+                .flex()
+                .justify_center()
+                .child(avatar(c.avatar.as_deref(), px(136.), &c.name, cx)),
+        )
         .child(
             div()
                 .flex()

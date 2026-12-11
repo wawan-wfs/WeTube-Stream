@@ -791,6 +791,7 @@ pub struct AppView {
     palette_sel: usize,
     focus: FocusHandle,
     pending_watch_sync: Option<String>,
+    last_win_fs: bool,
     login: LoginFlow,
     web_login: WebLoginFlow,
     reload_page: bool,
@@ -1052,6 +1053,7 @@ impl AppView {
             palette_sel: 0,
             focus,
             pending_watch_sync: None,
+            last_win_fs: window.is_fullscreen(),
             login: LoginFlow::default(),
             web_login: WebLoginFlow::default(),
             reload_page: false,
@@ -1768,15 +1770,18 @@ impl AppView {
         cur.forward = std::mem::take(&mut self.forward);
         // and show the other one
         self.active_tab = index;
-        let next = self.tabs[index].clone();
-        self.route = next.route;
-        self.history = next.history;
-        self.forward = next.forward;
+        let next_route = self.tabs[index].route.clone();
+        let next_history = std::mem::take(&mut self.tabs[index].history);
+        let next_forward = std::mem::take(&mut self.tabs[index].forward);
+        let next_page = self.tabs[index].page.take();
+        self.route = next_route;
+        self.history = next_history;
+        self.forward = next_forward;
         // a watch page for another video than the one playing is built again,
         // which starts its video (the same as going back to it)
         let playing = player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
         let stale = matches!(&self.route, Route::Watch { id, .. } if playing.as_deref() != Some(id.as_str()));
-        self.page = match next.page {
+        self.page = match next_page {
             Some(p) if !stale => p,
             _ => build_page(&self.route.clone(), window, cx),
         };
@@ -2337,26 +2342,7 @@ impl AppView {
             .update(cx, |s, cx| s.set_value(q.clone(), window, cx));
         window.focus(&self.focus, cx);
         // Direct links
-        if let Some(r) = innertube::parse_youtube_url(&q) {
-            let route = match r {
-                innertube::ResolvedUrl::Video(id) => {
-                    let t = q
-                        .split(['?', '&'])
-                        .find_map(|kv| kv.strip_prefix("t="))
-                        .and_then(|t| t.trim_end_matches('s').parse::<f64>().ok());
-                    let list = q
-                        .split(['?', '&'])
-                        .find_map(|kv| kv.strip_prefix("list="))
-                        .map(str::to_string);
-                    Route::Watch {
-                        id,
-                        playlist: list,
-                        start: t,
-                    }
-                }
-                innertube::ResolvedUrl::Channel(id) => Route::Channel(id),
-                innertube::ResolvedUrl::Playlist(id) => Route::Playlist(id),
-            };
+        if let Some(route) = route_from_link(&q) {
             self.go(route, window, cx);
             return;
         }
@@ -6548,18 +6534,28 @@ impl Render for AppView {
             }
         }
         if let Some(id) = self.pending_watch_sync.take()
-            && let Route::Watch { id: cur, .. } = &self.route
+            && let Route::Watch {
+                id: cur, playlist, ..
+            } = &self.route
             && *cur != id
         {
             let r = Route::Watch {
                 id,
-                playlist: None,
+                playlist: playlist.clone(),
                 start: None,
             };
             let page = build_page(&r, window, cx);
             let old = std::mem::replace(&mut self.route, r);
             let old_page = std::mem::replace(&mut self.page, page);
             self.history.push((old, old_page));
+            if self.history.len() > 50 {
+                self.history.remove(0);
+            }
+        }
+        let win_fs = window.is_fullscreen();
+        if win_fs != self.last_win_fs {
+            self.last_win_fs = win_fs;
+            cx.global_mut::<UiState>().fullscreen = win_fs;
         }
         let p = pal(cx);
         let st_snap = store::settings_snapshot();
@@ -6720,6 +6716,10 @@ pub fn toggle_maximize(window: &mut Window) {
             unsafe { ShowWindowAsync(w.hwnd.get(), SW_RESTORE) };
         }
     }
+    #[cfg(not(windows))]
+    {
+        window.zoom_window();
+    }
 }
 
 /// Brings a minimized window back (leaves maximized/normal windows as they are).
@@ -6740,6 +6740,10 @@ pub fn restore_window(window: &mut Window) {
             const SW_RESTORE: i32 = 9;
             unsafe { ShowWindowAsync(w.hwnd.get(), SW_RESTORE) };
         }
+    }
+    #[cfg(not(windows))]
+    {
+        window.zoom_window();
     }
 }
 

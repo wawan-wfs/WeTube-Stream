@@ -810,7 +810,12 @@ fun MusicGalleryScreen(
     // Track 3-dot Menu Sheet
     actionTrack?.let { trk ->
         ModalBottomSheet(onDismissRequest = { actionTrack = null }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -923,7 +928,11 @@ fun MusicGalleryScreen(
             onDismissRequest = { addToPlaylistTrack = null },
             title = { Text(tr("nav.playlists")) },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     localPlaylists.forEach { pl ->
                         val has = pl.uris.contains(trk.contentUri)
                         Row(

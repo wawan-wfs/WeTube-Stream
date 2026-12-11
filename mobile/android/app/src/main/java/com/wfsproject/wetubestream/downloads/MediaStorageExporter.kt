@@ -180,15 +180,24 @@ object MediaStorageExporter {
                 )
                 val bufHolder = arrayOf(ByteBuffer.allocateDirect(maxSize))
                 val info = MediaCodec.BufferInfo()
+                var lastVideoPtsUs = Long.MIN_VALUE
+                var lastAudioPtsUs = Long.MIN_VALUE
                 while (true) {
                     val sampleSize = readSampleSafe(videoExt, bufHolder)
                     if (sampleSize < 0) break
                     val trackIdx = videoExt.sampleTrackIndex
+                    val isVideoSample = trackIdx == vTrackIdx
+                    val rawPts = videoExt.sampleTime.coerceAtLeast(0L)
+                    val monoPts = if (isVideoSample) {
+                        clampMonotonicPts(rawPts, lastVideoPtsUs).also { lastVideoPtsUs = it }
+                    } else {
+                        clampMonotonicPts(rawPts, lastAudioPtsUs).also { lastAudioPtsUs = it }
+                    }
                     info.offset = 0
                     info.size = sampleSize
-                    info.presentationTimeUs = videoExt.sampleTime
+                    info.presentationTimeUs = monoPts
                     info.flags = mapSampleFlags(videoExt.sampleFlags)
-                    val dstTrack = if (trackIdx == vTrackIdx) outVideoTrack else outAudioTrack
+                    val dstTrack = if (isVideoSample) outVideoTrack else outAudioTrack
                     m.writeSampleData(dstTrack, bufHolder[0], info)
                     videoExt.advance()
                 }
@@ -497,6 +506,8 @@ object MediaStorageExporter {
                 channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             }
 
+            inputFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+
             extractor.selectTrack(audioTrackIdx)
             val dec = MediaCodec.createDecoderByType(mime)
             codec = dec
@@ -507,6 +518,7 @@ object MediaStorageExporter {
             var sawInputEos = false
             var sawOutputEos = false
             var wrotePcmBytes = 0L
+            var idleEosLoops = 0
 
             BufferedOutputStream(FileOutputStream(pcmTemp), 64 * 1024).use { pcmOut ->
                 var tmpBytes = ByteArray(16 * 1024)
@@ -531,11 +543,13 @@ object MediaStorageExporter {
                         }
                     }
 
+                    var progressed = false
                     while (!sawOutputEos) {
                         val outIdx = dec.dequeueOutputBuffer(info, if (sawInputEos) 10_000L else 0L)
                         when {
                             outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                             outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                progressed = true
                                 val outFmt = dec.outputFormat
                                 if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                                     sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -548,27 +562,16 @@ object MediaStorageExporter {
                                 }
                             }
                             outIdx >= 0 -> {
+                                progressed = true
                                 val outBuf = dec.getOutputBuffer(outIdx)
                                 if (outBuf != null && info.size > 0) {
                                     outBuf.position(info.offset)
                                     outBuf.limit(info.offset + info.size)
-                                    if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                        val floats = FloatArray(info.size / 4)
-                                        outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
-                                        val s16Bytes = ByteArray(floats.size * 2)
-                                        for (i in floats.indices) {
-                                            val s = (floats[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                                            s16Bytes[i * 2] = (s.toInt() and 0xFF).toByte()
-                                            s16Bytes[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
-                                        }
-                                        pcmOut.write(s16Bytes)
-                                        wrotePcmBytes += s16Bytes.size
-                                    } else {
-                                        if (tmpBytes.size < info.size) tmpBytes = ByteArray(info.size)
-                                        outBuf.get(tmpBytes, 0, info.size)
-                                        pcmOut.write(tmpBytes, 0, info.size)
-                                        wrotePcmBytes += info.size
-                                    }
+                                    if (tmpBytes.size < info.size) tmpBytes = ByteArray(info.size)
+                                    outBuf.get(tmpBytes, 0, info.size)
+                                    val converted = convertPcmToS16Le(tmpBytes, info.size, pcmEncoding)
+                                    pcmOut.write(converted)
+                                    wrotePcmBytes += converted.size
                                 }
                                 dec.releaseOutputBuffer(outIdx, false)
                                 if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -576,6 +579,14 @@ object MediaStorageExporter {
                                 }
                             }
                             else -> break
+                        }
+                    }
+                    if (sawInputEos && !sawOutputEos) {
+                        if (progressed) {
+                            idleEosLoops = 0
+                        } else {
+                            idleEosLoops++
+                            if (idleEosLoops > 200) break
                         }
                     }
                 }
@@ -846,15 +857,74 @@ object MediaStorageExporter {
     private fun copySingleTrack(extractor: MediaExtractor, muxer: MediaMuxer, dstTrack: Int, initialBufSize: Int) {
         val bufHolder = arrayOf(ByteBuffer.allocateDirect(initialBufSize))
         val info = MediaCodec.BufferInfo()
+        var lastPtsUs = Long.MIN_VALUE
         while (true) {
             val sampleSize = readSampleSafe(extractor, bufHolder)
             if (sampleSize < 0) break
+            val monoPts = clampMonotonicPts(extractor.sampleTime.coerceAtLeast(0L), lastPtsUs)
+            lastPtsUs = monoPts
             info.offset = 0
             info.size = sampleSize
-            info.presentationTimeUs = extractor.sampleTime
+            info.presentationTimeUs = monoPts
             info.flags = mapSampleFlags(extractor.sampleFlags)
             muxer.writeSampleData(dstTrack, bufHolder[0], info)
             extractor.advance()
+        }
+    }
+
+    internal fun clampMonotonicPts(rawPtsUs: Long, lastPtsUs: Long): Long {
+        val safeRaw = rawPtsUs.coerceAtLeast(0L)
+        return if (lastPtsUs != Long.MIN_VALUE && safeRaw <= lastPtsUs) lastPtsUs + 1L else safeRaw
+    }
+
+    internal fun convertPcmToS16Le(raw: ByteArray, length: Int, pcmEncoding: Int): ByteArray {
+        if (length <= 0) return ByteArray(0)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val out = ByteArray(length * 2)
+                for (i in 0 until length) {
+                    val unsigned = raw[i].toInt() and 0xFF
+                    val sample = ((unsigned - 128) shl 8).toShort()
+                    out[i * 2] = (sample.toInt() and 0xFF).toByte()
+                    out[i * 2 + 1] = ((sample.toInt() ushr 8) and 0xFF).toByte()
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val count = length / 3
+                val out = ByteArray(count * 2)
+                for (i in 0 until count) {
+                    val b1 = raw[i * 3 + 1].toInt() and 0xFF
+                    val b2 = raw[i * 3 + 2].toInt() and 0xFF
+                    out[i * 2] = b1.toByte()
+                    out[i * 2 + 1] = b2.toByte()
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                val count = length / 4
+                val out = ByteArray(count * 2)
+                for (i in 0 until count) {
+                    val b2 = raw[i * 4 + 2].toInt() and 0xFF
+                    val b3 = raw[i * 4 + 3].toInt() and 0xFF
+                    out[i * 2] = b2.toByte()
+                    out[i * 2 + 1] = b3.toByte()
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val count = length / 4
+                val out = ByteArray(count * 2)
+                val bb = ByteBuffer.wrap(raw, 0, count * 4).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until count) {
+                    val f = bb.float
+                    val s = (f.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                    out[i * 2] = (s.toInt() and 0xFF).toByte()
+                    out[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                }
+                out
+            }
+            else -> if (length == raw.size) raw else raw.copyOf(length)
         }
     }
 

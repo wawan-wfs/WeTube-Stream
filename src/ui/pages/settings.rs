@@ -1090,6 +1090,11 @@ impl SettingsPage {
                         pill("web-out", Some("unlink"), crate::i18n::t("mobile.disconnect"), cx)
                             .on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
                     ),
+                    None if crate::api::web::session_expired() => (
+                        "Session expired — reconnect to resume synced history".to_string(),
+                        pill("web-re", Some("refresh-cw"), "Reconnect", cx)
+                            .on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)),
+                    ),
                     None => (
                         crate::i18n::t("mobile.web_history_desc").to_string(),
                         pill("web-in", Some("history"), crate::i18n::t("mobile.connect"), cx)

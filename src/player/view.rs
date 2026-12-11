@@ -27,6 +27,8 @@ pub struct PlayerView {
     player: Entity<Player>,
     /// Repaints "Stats for nerds" every second while it's open (one task, not one per frame)
     stats_tick: Option<Task<()>>,
+    /// Single pending controls-hide timer, replacing previous on activity.
+    hide_task: Option<Task<()>>,
     pub mini: bool,
     /// shown in the picture-in-picture window
     pub pip: bool,
@@ -64,6 +66,7 @@ impl PlayerView {
         let sub = cx.observe(&player, |_, _, cx| cx.notify());
         Self {
             stats_tick: None,
+            hide_task: None,
             player,
             mini,
             pip: false,
@@ -71,7 +74,9 @@ impl PlayerView {
             show_until: Instant::now() + Duration::from_secs(3),
             hovering: false,
             menu: None,
-            menu_closed_at: std::time::Instant::now() - std::time::Duration::from_secs(5),
+            menu_closed_at: std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(5))
+                .unwrap_or_else(std::time::Instant::now),
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             vol_bounds: Rc::new(Cell::new(Bounds::default())),
             hover_frac: None,
@@ -93,17 +98,17 @@ impl PlayerView {
         self.show_until = Instant::now() + hide;
         cx.notify();
         let until = self.show_until;
-        cx.spawn(async move |this, cx| {
+        self.hide_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(hide + Duration::from_millis(100))
                 .await;
             let _ = this.update(cx, |v, cx| {
                 if v.show_until == until {
+                    v.hide_task = None;
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn frac_in(b: Bounds<Pixels>, x: Pixels) -> f32 {
@@ -620,10 +625,8 @@ impl Render for PlayerView {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                // the button was let go somewhere we didn't see
-                if (this.press_boosted || this.player.read(cx).boost.is_some())
-                    && ev.pressed_button != Some(MouseButton::Left)
-                {
+                // the pointer hold button was let go somewhere we didn't see (only cancel pointer boost, not keyboard Spacebar boost)
+                if this.press_boosted && ev.pressed_button != Some(MouseButton::Left) {
                     this.press_boosted = false;
                     this.press = None;
                     this.player.update(cx, |p, _| p.end_boost());
@@ -673,7 +676,11 @@ impl Render for PlayerView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    if this.mini || this.drag_seek.is_some() || this.hover_frac.is_none() {
+                    if this.mini
+                        || this.locked
+                        || this.drag_seek.is_some()
+                        || this.hover_frac.is_none()
+                    {
                         return;
                     }
                     let f = Self::frac_in(this.seek_bounds.get(), ev.position.x);
@@ -693,7 +700,7 @@ impl Render for PlayerView {
             )
             .when(!mini, |d| {
                 d.on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
-                    if this.menu.is_some() {
+                    if this.locked || this.menu.is_some() {
                         return;
                     }
                     let fs = cx.global::<UiState>().fullscreen;
@@ -2881,6 +2888,7 @@ impl PlayerView {
                     .and_then(|i| pl.streams.as_ref()?.captions.get(i))
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| "Off".into());
+                let is_local = pl.local_file.is_some();
                 let audio_tracks = pl.audio_tracks();
                 let audio_only = pl.audio_only
                     || (pl.frame.is_none()
@@ -3112,23 +3120,27 @@ impl PlayerView {
                             cx.notify()
                         })),
                     )
-                    .child(
-                        row(
-                            "m-ao".into(),
-                            Some("headphones"),
-                            crate::i18n::t("player.audio_only").into(),
-                            Some(if audio_only {
-                                "On".into()
-                            } else {
-                                "Off".into()
-                            }),
-                            false,
+                    .when(!is_local, |d| {
+                        d.child(
+                            row(
+                                "m-ao".into(),
+                                Some("headphones"),
+                                crate::i18n::t("player.audio_only").into(),
+                                Some(if audio_only {
+                                    "On".into()
+                                } else {
+                                    "Off".into()
+                                }),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |t, _, _, cx| {
+                                    t.player
+                                        .update(cx, |p, cx| p.set_audio_only(!audio_only, cx))
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(move |t, _, _, cx| {
-                            t.player
-                                .update(cx, |p, cx| p.set_audio_only(!audio_only, cx))
-                        })),
-                    )
+                    })
                     .child({
                         let ambient = store::settings_snapshot().ambient_mode;
                         row(
@@ -3556,7 +3568,19 @@ impl PlayerView {
             Menu::Audio => {
                 let cur = pl.audio_track.clone();
                 let tracks = pl.audio_tracks();
-                panel = panel.child(header("Audio track", cx));
+                panel = panel.child(header("Audio track", cx)).child(
+                    row(
+                        "at-default".into(),
+                        None,
+                        "Default".into(),
+                        None,
+                        cur.is_none(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.player.update(cx, |p, cx| p.set_audio_track(None, cx));
+                    })),
+                );
                 for (i, t) in tracks.into_iter().enumerate() {
                     let active = cur.as_deref() == Some(t.as_str());
                     let t2 = t.clone();

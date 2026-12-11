@@ -535,13 +535,15 @@ fun WeTubeApp(
     LaunchedEffect(searchOpen) {
         if (!searchOpen) searchResultsVisible = false
     }
-    val reduceMotion = runCatching {
-        android.provider.Settings.Global.getFloat(
-            context.contentResolver,
-            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f
-        ) == 0f
-    }.getOrDefault(false)
+    val reduceMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
     val tabStateHolder = rememberSaveableStateHolder()
     var homeScrollTopSeq by remember { mutableIntStateOf(0) }
 
@@ -1038,7 +1040,8 @@ fun WeTubeApp(
                                 notifyUser("No playable offline files found on device")
                             }
                         },
-                        onOpenMusicGallery = { musicGalleryOpen = true }
+                        onOpenMusicGallery = { musicGalleryOpen = true },
+                        onNotify = notifyUser
                     )
                     else -> LibraryScreen(
                         incognito = settings.incognito,
@@ -1285,9 +1288,12 @@ fun WeTubeApp(
         val release = when (updState) {
             is AndroidUpdateStatus.Available -> updState.release
             is AndroidUpdateStatus.Downloading -> updState.release
+            is AndroidUpdateStatus.ReadyToInstall -> updState.release
+            is AndroidUpdateStatus.Error -> updState.release
             else -> null
         }
         val progress = (updState as? AndroidUpdateStatus.Downloading)?.progress
+        val updateErr = (updState as? AndroidUpdateStatus.Error)?.message
         if (release != null) {
             AlertDialog(
                 onDismissRequest = { if (progress == null) appUpdater.showUpdateDialog = false },
@@ -1314,36 +1320,76 @@ fun WeTubeApp(
                         if (release.notes.isNotBlank()) {
                             ReleaseNotesContent(release.notes)
                         }
-                        if (progress != null) {
-                            val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                            Text("Downloading APK ($pct%)…", style = MaterialTheme.typography.bodySmall)
-                            LinearProgressIndicator(
-                                progress = { progress.coerceIn(0f, 1f) },
-                                color = MaterialTheme.colorScheme.primary,
+                        if (!updateErr.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
-                            )
+                            ) {
+                                Text(
+                                    updateErr,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        if (progress != null) {
+                            if (progress < 0f) {
+                                Text("Downloading APK…", style = MaterialTheme.typography.bodySmall)
+                                LinearProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                                Text("Downloading APK ($pct%)…", style = MaterialTheme.typography.bodySmall)
+                                LinearProgressIndicator(
+                                    progress = { progress.coerceIn(0f, 1f) },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 },
                 confirmButton = {
                     Button(
                         enabled = progress == null,
-                        onClick = { appUpdater.downloadAndInstall(release) },
+                        onClick = {
+                            if (updState is AndroidUpdateStatus.ReadyToInstall) {
+                                appUpdater.retryPendingInstall()
+                            } else {
+                                appUpdater.downloadAndInstall(release)
+                            }
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
-                        Text(tr("mobile.update_now"))
+                        Text(
+                            when {
+                                updState is AndroidUpdateStatus.ReadyToInstall -> "Install"
+                                updateErr != null -> tr("common.retry")
+                                else -> tr("mobile.update_now")
+                            }
+                        )
                     }
                 },
                 dismissButton = {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            enabled = progress == null,
-                            onClick = { appUpdater.skipVersion(release.tag) }
-                        ) {
-                            Text("Skip")
+                        if (updateErr != null) {
+                            TextButton(onClick = { appUpdater.openReleasesPage() }) {
+                                Text("Releases")
+                            }
+                        } else {
+                            TextButton(
+                                enabled = progress == null,
+                                onClick = { appUpdater.skipVersion(release.tag) }
+                            ) {
+                                Text("Skip")
+                            }
                         }
                         TextButton(
                             enabled = progress == null,

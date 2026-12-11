@@ -290,23 +290,29 @@ fn enqueue_job(video: VideoItem, fmt: String, clip: Option<(f64, f64)>, cx: &mut
                 f(j);
             }
         };
-        // at most 3 downloads at a time; the rest wait their turn
+        // at most 3 downloads at a time; claim a slot atomically under the mutex
         loop {
             if cancel.load(Ordering::SeqCst) {
-                update(&|j| j.status = JobStatus::Cancelled);
+                if let Some(j) = jobs2.lock().iter_mut().find(|j| j.id == jid) {
+                    j.status = JobStatus::Cancelled;
+                }
                 return;
             }
-            let running = jobs2
-                .lock()
-                .iter()
-                .filter(|j| j.status == JobStatus::Running)
-                .count();
-            if running < 3 {
-                break;
+            {
+                let mut guard = jobs2.lock();
+                let running = guard
+                    .iter()
+                    .filter(|j| j.status == JobStatus::Running)
+                    .count();
+                if running < 3 {
+                    if let Some(j) = guard.iter_mut().find(|j| j.id == jid) {
+                        j.status = JobStatus::Running;
+                    }
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        update(&|j| j.status = JobStatus::Running);
         let res = run_job(&job, &cancel, &|p, detail| {
             update(&|j| {
                 j.progress = p;
@@ -656,6 +662,8 @@ fn ytdlp_run(
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if cancel.load(Ordering::SeqCst) {
                 let _ = child.kill();
+                let _ = child.wait();
+                let _ = err_reader.join();
                 anyhow::bail!("cancelled");
             }
             if let Some(rest) = line.strip_prefix("[dl]") {
@@ -745,12 +753,32 @@ fn native_download(
         sanitize(&info.title),
         sanitize(&job.video.id)
     ));
-    let mut f = std::fs::File::create(&path)?;
-    crate::api::http::download_to(&fmt.url, &mut f, |done, total| {
-        let p = total.map(|t| done as f32 / t as f32).unwrap_or(0.0);
-        progress(p, &format!("{:.1} MB", done as f64 / 1e6));
-        !cancel.load(Ordering::SeqCst)
-    })?;
+    let part_path = dir.join(format!(
+        "{} [{}].{ext}.part",
+        sanitize(&info.title),
+        sanitize(&job.video.id)
+    ));
+    let dl_res = (|| -> anyhow::Result<()> {
+        let mut f = std::fs::File::create(&part_path)?;
+        crate::api::http::download_to(&fmt.url, &mut f, |done, total| {
+            let p = total.map(|t| done as f32 / t as f32).unwrap_or(0.0);
+            progress(p, &format!("{:.1} MB", done as f64 / 1e6));
+            !cancel.load(Ordering::SeqCst)
+        })?;
+        drop(f);
+        if cancel.load(Ordering::SeqCst) {
+            anyhow::bail!("cancelled");
+        }
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::rename(&part_path, &path)?;
+        Ok(())
+    })();
+    if let Err(e) = dl_res {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(e);
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -847,7 +875,7 @@ fn launch_external(id: &str, time: f64, custom: &str) -> anyhow::Result<String> 
     let hls = info
         .hls_url
         .as_deref()
-        .map(|u| crate::player::proxy::local_hls(u, s.default_quality, None));
+        .and_then(|u| crate::player::proxy::local_hls(u, s.default_quality, None, false));
     let (video, audio) = if live || info.hls_only {
         (
             hls.clone()
@@ -856,12 +884,18 @@ fn launch_external(id: &str, time: f64, custom: &str) -> anyhow::Result<String> 
         )
     } else {
         match (v, a) {
-            (Some(v), a) => (local(v), a.map(local)),
-            (None, Some(a)) => (local(a), None),
+            (Some(v), a) => (
+                local(v).ok_or_else(|| anyhow::anyhow!("no stream for this video"))?,
+                a.and_then(local),
+            ),
+            (None, Some(a)) => (
+                local(a).ok_or_else(|| anyhow::anyhow!("no stream for this video"))?,
+                None,
+            ),
             _ => (
                 info.muxed
                     .last()
-                    .map(local)
+                    .and_then(local)
                     .ok_or_else(|| anyhow::anyhow!("no stream for this video"))?,
                 None,
             ),
@@ -913,7 +947,7 @@ fn launch_external(id: &str, time: f64, custom: &str) -> anyhow::Result<String> 
     } else {
         // any other player: one stream with sound
         let one = match (&audio, info.muxed.last()) {
-            (Some(_), Some(m)) => local(m),
+            (Some(_), Some(m)) => local(m).unwrap_or_else(|| video.clone()),
             _ => video.clone(),
         };
         cmd.arg(one);
@@ -932,11 +966,11 @@ fn open_with_default(
     let url = if info.is_live || info.hls_only {
         info.hls_url
             .as_deref()
-            .map(|u| crate::player::proxy::local_hls(u, s.default_quality, None))
+            .and_then(|u| crate::player::proxy::local_hls(u, s.default_quality, None, false))
     } else {
         info.muxed
             .last()
-            .map(|m| crate::player::proxy::local_url(&m.url, m.content_length, &m.mime))
+            .and_then(|m| crate::player::proxy::local_url(&m.url, m.content_length, &m.mime))
     }
     .ok_or_else(|| {
         anyhow::anyhow!("this video has no stream a default player can open. Install VLC or mpv")
@@ -1033,19 +1067,31 @@ pub fn resolve_output(path: &str, video_id: &str) -> Option<String> {
         .map(|(_, p)| p.to_string_lossy().into_owned())
 }
 
+fn extract_id_candidates(name: &str) -> Vec<&str> {
+    let mut candidates: Vec<&str> = name
+        .split('[')
+        .skip(1)
+        .filter_map(|part| part.split_once(']').map(|(id, _)| id))
+        .filter(|id| !id.is_empty())
+        .collect();
+    candidates.reverse();
+    candidates
+}
+
 /// Opens a downloaded file with the system's default player.
 pub fn open_file(path: &str, cx: &mut App) {
     let Some(path) = std::path::Path::new(path)
         .is_file()
         .then(|| path.to_string())
         .or_else(|| {
-            // find the id from the "[id]" in the file name
+            // find the video id from "[id]" segments in the file name (clip files may append "[a-bs]")
             let name = std::path::Path::new(path)
                 .file_name()?
                 .to_string_lossy()
                 .into_owned();
-            let id = name.rsplit_once('[')?.1.split_once(']')?.0.to_string();
-            resolve_output(path, &id)
+            extract_id_candidates(&name)
+                .into_iter()
+                .find_map(|id| resolve_output(path, id))
         })
     else {
         toast(cx, "File not found (moved or deleted)");
@@ -1290,6 +1336,11 @@ pub fn ffmpeg_path() -> Option<String> {
         cands.push(d.join(exe));
         cands.push(d.join("ffmpeg").join(exe));
     }
+    #[cfg(target_os = "macos")]
+    {
+        cands.push(std::path::PathBuf::from("/opt/homebrew/bin/ffmpeg"));
+        cands.push(std::path::PathBuf::from("/usr/local/bin/ffmpeg"));
+    }
     if let Some(p) = cands.into_iter().find(|p| p.is_file()) {
         return Some(p.to_string_lossy().into_owned());
     }
@@ -1307,6 +1358,14 @@ pub fn ffmpeg_path() -> Option<String> {
 
 /// Downloads FFmpeg into the data folder, then starts the downloads waiting for it.
 pub fn fetch_ffmpeg(cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        let _ = PENDING.lock().drain(..);
+        toast(
+            cx,
+            "macOS automatic FFmpeg download is unavailable — install via Homebrew: brew install ffmpeg",
+        );
+        return;
+    }
     if FFMPEG_FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -1552,5 +1611,17 @@ mod clip_tests {
         assert_eq!(super::sanitize("CON"), "_CON");
         assert_eq!(super::sanitize("nul.mp4"), "_nul.mp4");
         assert_eq!(super::sanitize("Hello World... "), "Hello World");
+    }
+
+    #[test]
+    fn extract_id_candidates_handles_clip_suffix() {
+        assert_eq!(
+            super::extract_id_candidates("Song [dQw4w9WgXcQ] [10-20s].mp4"),
+            vec!["10-20s", "dQw4w9WgXcQ"]
+        );
+        assert_eq!(
+            super::extract_id_candidates("Video [abc123].mp4"),
+            vec!["abc123"]
+        );
     }
 }

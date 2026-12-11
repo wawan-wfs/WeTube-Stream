@@ -215,6 +215,7 @@ fun CastConnectSheet(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             remoteController.clearError()
                             if (dev.pinRequired) {
@@ -312,17 +313,26 @@ fun CastConnectSheet(
                         val p = (parts.getOrNull(1)?.toIntOrNull() ?: 38422).coerceIn(1, 65535)
                         connecting = true
                         remoteController.probeHostInfo(h, p) { info ->
-                            if (info != null && !info.pinRequired) {
-                                remoteController.pairAndConnect(h, p, "") { ok, _ ->
+                            when {
+                                info == null -> {
                                     connecting = false
-                                    if (ok) {
-                                        onDismiss()
-                                        onOpenRemoteControls()
+                                    if (remoteController.lastError.isNullOrBlank()) {
+                                        remoteController.pairAndConnect(h, p, "") { _, _ -> }
                                     }
                                 }
-                            } else {
-                                connecting = false
-                                selectedTarget = h to p
+                                !info.pinRequired -> {
+                                    remoteController.pairAndConnect(h, p, "") { ok, _ ->
+                                        connecting = false
+                                        if (ok) {
+                                            onDismiss()
+                                            onOpenRemoteControls()
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    connecting = false
+                                    selectedTarget = h to p
+                                }
                             }
                         }
                     }
@@ -332,7 +342,18 @@ fun CastConnectSheet(
             }
 
             remoteController.lastError?.let { err ->
-                Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        err,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
             HorizontalDivider()
             FilledTonalButton(
@@ -450,6 +471,22 @@ fun DesktopRemoteControlSheet(
                 }
             }
             item { HorizontalDivider() }
+            remoteController.lastError?.let { err ->
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
 
             item {
                 if (state != null && !state.videoId.isNullOrBlank()) {

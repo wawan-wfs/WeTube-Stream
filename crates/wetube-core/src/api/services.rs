@@ -39,31 +39,44 @@ pub struct Segment {
     pub uuid: String,
 }
 
+fn is_safe_sb_server(server: &str) -> bool {
+    let u = server.trim();
+    if u.is_empty() || !u.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+        return false;
+    }
+    if let Some(rest) = u.strip_prefix("https://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !auth.is_empty() && !auth.contains('@');
+    }
+    if let Some(rest) = u.strip_prefix("http://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = auth.split(':').next().unwrap_or("");
+        return host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
+    }
+    false
+}
+
 pub fn sponsor_segments(
     video_id: &str,
     server: &str,
     categories: &[String],
 ) -> Result<Vec<Segment>> {
-    if categories.is_empty() {
+    if categories.is_empty() || !is_safe_sb_server(server) {
         return Ok(Vec::new());
     }
-    let cats = format!(
-        "[{}]",
-        categories
-            .iter()
-            .map(|c| format!("\"{c}\""))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
+    let cats = serde_json::to_string(categories)?;
     let url = format!(
         "{}/api/skipSegments/{}?categories={}&actionTypes=%5B%22skip%22,%22mute%22,%22poi%22,%22full%22%5D",
-        server.trim_end_matches('/'),
+        server.trim().trim_end_matches('/'),
         sha_prefix(video_id),
         http::urlencode(&cats)
     );
-    let (status, v) = http::get_json_status(&url)?;
+    let (status, v) = http::get_json_status_fast(&url)?;
     if status == 404 {
         return Ok(Vec::new());
+    }
+    if status >= 400 {
+        anyhow::bail!("SponsorBlock HTTP {status}");
     }
     let mut out = Vec::new();
     for entry in v.as_array().into_iter().flatten() {
@@ -83,6 +96,9 @@ pub fn sponsor_segments(
             ) else {
                 continue;
             };
+            if !a.is_finite() || !b.is_finite() || a < 0.0 || b < a {
+                continue;
+            }
             out.push(Segment {
                 category: s(seg, "/category").unwrap_or_default(),
                 action: s(seg, "/actionType").unwrap_or_else(|| "skip".into()),
@@ -114,10 +130,13 @@ pub fn sponsor_category_name(cat: &str) -> &'static str {
 
 /// Report that a segment was skipped (helps SponsorBlock stats, like SmartTube does).
 pub fn sponsor_viewed(server: &str, uuid: &str) {
+    if !is_safe_sb_server(server) {
+        return;
+    }
     let url = format!(
         "{}/api/viewedVideoSponsorTime?UUID={}",
-        server.trim_end_matches('/'),
-        uuid
+        server.trim().trim_end_matches('/'),
+        http::urlencode(uuid)
     );
     let _ = http::post_json(&url, &Value::Null, &[]);
 }
@@ -147,7 +166,7 @@ pub fn dearrow_branding(video_id: &str) -> Option<Branding> {
         "https://sponsor.ajay.app/api/branding/{}",
         sha_prefix(video_id)
     );
-    let (status, v) = match http::get_json_status(&url) {
+    let (status, v) = match http::get_json_status_fast(&url) {
         Ok(pair) => pair,
         Err(_) => return None,
     };
@@ -197,7 +216,15 @@ pub fn dearrow_branding(video_id: &str) -> Option<Branding> {
 }
 
 pub fn dearrow_thumbnail_url(video_id: &str, time: f64) -> String {
-    format!("https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID={video_id}&time={time}")
+    let safe_t = if time.is_finite() && time >= 0.0 {
+        time
+    } else {
+        0.0
+    };
+    format!(
+        "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID={}&time={safe_t}",
+        http::urlencode(video_id)
+    )
 }
 
 // ───────────────────────── Return YouTube Dislike ─────────────────────────
@@ -212,9 +239,14 @@ pub struct Votes {
 }
 
 pub fn ryd_votes(video_id: &str) -> Result<Votes> {
-    let v = http::get_json(&format!(
-        "https://returnyoutubedislikeapi.com/votes?videoId={video_id}"
-    ))?;
+    let url = format!(
+        "https://returnyoutubedislikeapi.com/votes?videoId={}",
+        http::urlencode(video_id)
+    );
+    let (status, v) = http::get_json_status_fast(&url)?;
+    if status >= 400 {
+        anyhow::bail!("RYD HTTP {status}");
+    }
     Ok(Votes {
         likes: v.get("likes").and_then(Value::as_u64).unwrap_or(0),
         dislikes: v.get("dislikes").and_then(Value::as_u64).unwrap_or(0),
@@ -375,9 +407,10 @@ mod tests {
 
 /// Votes on a SponsorBlock segment (1 = upvote, 0 = downvote) with the user's private ID.
 pub fn sponsor_vote(server: &str, uuid: &str, user_id: &str, up: bool) -> Result<()> {
+    anyhow::ensure!(is_safe_sb_server(server), "disallowed SponsorBlock server");
     let url = format!(
         "{}/api/voteOnSponsorTime?UUID={}&userID={}&type={}",
-        server.trim_end_matches('/'),
+        server.trim().trim_end_matches('/'),
         super::http::urlencode(uuid),
         super::http::urlencode(user_id),
         if up { 1 } else { 0 }
@@ -391,18 +424,12 @@ pub fn sponsor_vote(server: &str, uuid: &str, user_id: &str, up: bool) -> Result
 
 /// A new random SponsorBlock private user ID (36 alphanumerics, like the browser extension).
 pub fn new_sb_user_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
+    use rand::Rng;
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(36);
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    while out.len() < 36 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(seed);
-        seed = h.finish();
-        out.push(CHARS[(seed % CHARS.len() as u64) as usize] as char);
+    for _ in 0..36 {
+        out.push(CHARS[rng.random_range(0..CHARS.len())] as char);
     }
     out
 }
@@ -420,12 +447,13 @@ pub struct SbUserInfo {
 }
 
 pub fn sponsor_user_info(server: &str, private_id: &str) -> Result<SbUserInfo> {
+    anyhow::ensure!(is_safe_sb_server(server), "disallowed SponsorBlock server");
     let url = format!(
         "{}/api/userInfo?userID={}",
-        server.trim_end_matches('/'),
+        server.trim().trim_end_matches('/'),
         http::urlencode(private_id)
     );
-    let (status, v) = http::get_json_status(&url)?;
+    let (status, v) = http::get_json_status_fast(&url)?;
     if status == 404 {
         // a fresh ID that never submitted anything
         return Ok(SbUserInfo::default());

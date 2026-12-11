@@ -251,7 +251,7 @@ fn parse_xml(s: &str) -> Node {
             if let Some(parent) = stack.last_mut() {
                 parent.children.push(node);
             }
-        } else {
+        } else if stack.len() < 64 {
             stack.push(node);
         }
     }

@@ -174,13 +174,13 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
 
 /// A valid access token, refreshed when needed.
 pub fn access_token() -> Option<String> {
-    access_token_inner(false)
+    access_token_inner(None)
 }
 
-fn access_token_inner(force_refresh: bool) -> Option<String> {
-    if !force_refresh {
+fn access_token_inner(failed_token: Option<&str>) -> Option<String> {
+    if failed_token.is_none() {
         let cur = state().lock().clone()?;
-        if cur.expires_at > crate::api::json::now() && !cur.access_token.is_empty() {
+        if cur.expires_at > crate::api::json::now() && !cur.access_token.trim().is_empty() {
             return Some(cur.access_token);
         }
     }
@@ -189,7 +189,11 @@ fn access_token_inner(force_refresh: bool) -> Option<String> {
     if cur.refresh_token.trim().is_empty() {
         return None;
     }
-    if !force_refresh && cur.expires_at > crate::api::json::now() && !cur.access_token.is_empty() {
+    let already_rotated = failed_token.is_none_or(|ft| cur.access_token != ft);
+    if already_rotated
+        && cur.expires_at > crate::api::json::now()
+        && !cur.access_token.trim().is_empty()
+    {
         return Some(cur.access_token);
     }
     let (status, v) = oauth_post(
@@ -200,7 +204,11 @@ fn access_token_inner(force_refresh: bool) -> Option<String> {
         }),
     )
     .ok()?;
-    if let Some(tok) = v.get("access_token").and_then(Value::as_str) {
+    if let Some(tok) = v
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+    {
         let exp = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
         let rotated_refresh = v
             .get("refresh_token")
@@ -247,8 +255,10 @@ fn tv_context() -> Value {
 pub fn tv_call(endpoint: &str, mut body: Value) -> Result<Value> {
     body["context"] = tv_context();
     let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
-    for force_refresh in [false, true] {
-        let token = access_token_inner(force_refresh).ok_or_else(|| anyhow!("not signed in"))?;
+    let mut failed_tok: Option<String> = None;
+    for attempt in 0..2 {
+        let token =
+            access_token_inner(failed_tok.as_deref()).ok_or_else(|| anyhow!("not signed in"))?;
         let auth = format!("Bearer {token}");
         let (status, v) = http::post_json_status(
             &url,
@@ -261,7 +271,8 @@ pub fn tv_call(endpoint: &str, mut body: Value) -> Result<Value> {
                 ("Origin", "https://www.youtube.com"),
             ],
         )?;
-        if status == 401 && !force_refresh {
+        if status == 401 && attempt == 0 {
+            failed_tok = Some(token);
             continue;
         }
         if status >= 400 {
@@ -556,14 +567,30 @@ fn harvest_removal_tokens(r: &Value) {
 /// local search history. YouTube offers them as the suggestions for an empty
 /// query when the request is signed in; signed out the list is empty.
 pub fn sync_search_history() -> Result<usize> {
-    let token = access_token().ok_or_else(|| anyhow!("not signed in"))?;
-    let auth = format!("Bearer {token}");
     let hl = crate::store::settings_snapshot().language.clone();
     let url = format!(
         "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube-lr&ds=yt&xhr=t&q=&hl={}",
         http::urlencode(&hl)
     );
-    let body = http::get_bytes(&url, &[("Authorization", &auth), ("User-Agent", TV_UA)])?;
+    let mut failed_tok: Option<String> = None;
+    let mut body_opt = None;
+    for attempt in 0..2 {
+        let token =
+            access_token_inner(failed_tok.as_deref()).ok_or_else(|| anyhow!("not signed in"))?;
+        let auth = format!("Bearer {token}");
+        match http::get_bytes_no_redirect(&url, &[("Authorization", &auth), ("User-Agent", TV_UA)])
+        {
+            Ok(b) => {
+                body_opt = Some(b);
+                break;
+            }
+            Err(e) if attempt == 0 && e.to_string().starts_with("HTTP 401") => {
+                failed_tok = Some(token);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let body = body_opt.ok_or_else(|| anyhow!("not signed in"))?;
     let v: Value = serde_json::from_slice(&body)?;
     let queries: Vec<String> = v
         .get(1)
@@ -886,7 +913,7 @@ pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result
     );
     let r = tv_call(
         "live_chat/send_message",
-        json!({ "params": params, "clientMessageId": client_id, "richMessage": { "textSegments": [{ "text": message }] } }),
+        json!({ "params": params, "clientMessageId": client_id, "richMessage": { "textSegments": [{ "text": trimmed }] } }),
     )?;
     if let Some(err) = crate::api::json::find(&r, "liveChatRestrictedParticipationRenderer")
         .or_else(|| crate::api::json::find(&r, "errorMessage"))
