@@ -38,6 +38,15 @@ fn build_agent_with_redirects(
     b.build().into()
 }
 
+/// Validates that any non-empty configured proxy parses cleanly, failing closed rather than leaking direct IP.
+pub fn ensure_valid_proxy(proxy: &str) -> Result<()> {
+    let trimmed = proxy.trim();
+    if !trimmed.is_empty() {
+        ureq::Proxy::new(trimmed).context("invalid proxy setting")?;
+    }
+    Ok(())
+}
+
 fn build_agent_with(
     global_timeout: Option<Duration>,
     recv_body_timeout: Option<Duration>,
@@ -137,6 +146,31 @@ fn fast_agent() -> ureq::Agent {
     fresh
 }
 
+fn fast_no_redirect_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<Mutex<Option<(bool, String, ureq::Agent)>>> =
+        std::sync::OnceLock::new();
+    let ipv4 = crate::store::settings_snapshot().ipv4_only;
+    let proxy = crate::store::proxy_setting().unwrap_or_default();
+    let mut guard = AGENT.get_or_init(|| Mutex::new(None)).lock();
+    if let Some((cached_ipv4, cached_proxy, cached_agent)) = guard.as_ref()
+        && *cached_ipv4 == ipv4
+        && *cached_proxy == proxy
+    {
+        return cached_agent.clone();
+    }
+    let fresh = build_agent_with_redirects(
+        Some(Duration::from_millis(3500)),
+        Some(Duration::from_millis(2500)),
+        Some(Duration::from_millis(3500)),
+        Some(Duration::from_millis(2500)),
+        ipv4,
+        &proxy,
+        0,
+    );
+    *guard = Some((ipv4, proxy, fresh.clone()));
+    fresh
+}
+
 fn is_transient_transport_err(err: &ureq::Error) -> bool {
     matches!(
         err,
@@ -157,6 +191,7 @@ pub fn get_bytes_no_redirect(url: &str, headers: &[(&str, &str)]) -> Result<Vec<
 }
 
 fn get_bytes_inner(url: &str, headers: &[(&str, &str)], follow_redirects: bool) -> Result<Vec<u8>> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
     let mut last_err = None;
     for attempt in 0..3 {
         let client = if !follow_redirects {
@@ -178,15 +213,15 @@ fn get_bytes_inner(url: &str, headers: &[(&str, &str)], follow_redirects: bool) 
         match req.call() {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
+                if status >= 400 {
+                    return Err(anyhow!("HTTP {status} for {url}"));
+                }
                 let mut buf = Vec::new();
                 resp.body_mut()
                     .with_config()
                     .limit(64 * 1024 * 1024)
                     .reader()
                     .read_to_end(&mut buf)?;
-                if status >= 400 {
-                    return Err(anyhow!("HTTP {status} for {url}"));
-                }
                 return Ok(buf);
             }
             Err(e) if is_transient_transport_err(&e) && attempt < 2 => {
@@ -214,6 +249,7 @@ pub fn get_json(url: &str) -> Result<Value> {
 
 /// Fast non-retried JSON GET (3.5s budget) for optional third-party enrichments.
 pub fn get_json_status_fast(url: &str) -> Result<(u16, Value)> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
     let mut resp = fast_agent()
         .get(url)
         .header("Accept", "application/json")
@@ -227,7 +263,24 @@ pub fn get_json_status_fast(url: &str) -> Result<(u16, Value)> {
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
+/// Fast non-retried JSON GET without redirects (safe for SponsorBlock queries carrying PII/user hashes).
+pub fn get_json_status_fast_no_redirect(url: &str) -> Result<(u16, Value)> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
+    let mut resp = fast_no_redirect_agent()
+        .get(url)
+        .header("Accept", "application/json")
+        .call()?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_string()?;
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
 pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
     let payload = serde_json::to_vec(body)?;
     let mut last_err = None;
     for attempt in 0..3 {
@@ -274,12 +327,60 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
     ))
 }
 
+/// Fast single-attempt JSON POST without redirects (used for optional third-party analytics).
+pub fn post_json_fast_no_redirect(
+    url: &str,
+    body: &Value,
+    headers: &[(&str, &str)],
+) -> Result<(u16, Value)> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
+    let payload = serde_json::to_vec(body)?;
+    let mut req = fast_no_redirect_agent()
+        .post(url)
+        .header("Content-Type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut resp = req.send(&payload)?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_string()?;
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
 /// POST returning the status code and JSON body even for error statuses.
 pub fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
+    post_json_status_inner(url, body, headers, true)
+}
+
+/// Credential-safe POST returning status and JSON without following HTTP redirects.
+pub fn post_json_status_no_redirect(
+    url: &str,
+    body: &Value,
+    headers: &[(&str, &str)],
+) -> Result<(u16, Value)> {
+    post_json_status_inner(url, body, headers, false)
+}
+
+fn post_json_status_inner(
+    url: &str,
+    body: &Value,
+    headers: &[(&str, &str)],
+    follow_redirects: bool,
+) -> Result<(u16, Value)> {
+    ensure_valid_proxy(&crate::store::proxy_setting().unwrap_or_default())?;
     let payload = serde_json::to_vec(body)?;
     let mut last_err = None;
     for attempt in 0..3 {
-        let client = if attempt == 0 {
+        let client = if !follow_redirects {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(400 * attempt));
+            }
+            Some(no_redirect_agent())
+        } else if attempt == 0 {
             None
         } else {
             std::thread::sleep(Duration::from_millis(400 * attempt));
@@ -324,6 +425,7 @@ pub fn download_to(
 ) -> Result<()> {
     let ipv4 = crate::store::settings_snapshot().ipv4_only;
     let proxy = crate::store::proxy_setting().unwrap_or_default();
+    ensure_valid_proxy(&proxy)?;
     let dl_agent = build_agent_with_redirects(
         None,
         Some(Duration::from_secs(30)),

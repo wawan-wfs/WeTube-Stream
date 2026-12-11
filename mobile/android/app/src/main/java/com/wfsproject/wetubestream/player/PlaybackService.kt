@@ -41,14 +41,21 @@ class PlaybackService : MediaSessionService() {
 
         val sessionPlayer = object : ForwardingPlayer(player) {
             override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands().buildUpon()
-                    .addAll(
-                        Player.COMMAND_SEEK_TO_NEXT,
-                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                        Player.COMMAND_SEEK_TO_PREVIOUS,
-                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
-                    )
-                    .build()
+                val builder = super.getAvailableCommands().buildUpon()
+                val d = queueDelegate
+                if (d != null) {
+                    if (d.hasNext()) {
+                        builder.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    } else {
+                        builder.removeAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    }
+                    if (d.hasPrevious()) {
+                        builder.addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    } else {
+                        builder.removeAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    }
+                }
+                return builder.build()
             }
 
             override fun isCommandAvailable(command: Int): Boolean {

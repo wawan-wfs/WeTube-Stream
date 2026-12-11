@@ -286,7 +286,7 @@ impl WatchPage {
                 crate::api::json::format_duration(now as u64)
             ),
         );
-        cx.refresh_windows();
+        crate::ui::app::refresh_all_pages(cx);
     }
 
     fn load_transcript(&mut self, track_idx: usize, cx: &mut Context<Self>) {
@@ -739,19 +739,25 @@ impl WatchPage {
             .filter(|p| !p.starts_with("local:"));
         let ryd = store::settings_snapshot().ryd;
         cx.spawn(async move |this, cx| {
+            let id_ryd = id.clone();
+            if ryd {
+                let this_ryd = this.clone();
+                cx.spawn(async move |cx| {
+                    let id_v = id_ryd.clone();
+                    let votes = blocking(move || services::ryd_votes(&id_v).ok()).await;
+                    let _ = this_ryd.update(cx, |this, cx| {
+                        if this.id == id_ryd {
+                            this.votes = votes;
+                            this.counted_rating = store::rating(&this.id);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
             let id2 = id.clone();
-            let info_f = blocking(move || innertube::watch_next(&id2, pid.as_deref()));
-            let id3 = id.clone();
-            let votes_f = blocking(move || {
-                if ryd {
-                    services::ryd_votes(&id3).ok()
-                } else {
-                    None
-                }
-            });
-            let (info, votes) = futures::join!(info_f, votes_f);
+            let info = blocking(move || innertube::watch_next(&id2, pid.as_deref())).await;
             let _ = this.update(cx, |this, cx| {
-                this.votes = votes;
                 this.counted_rating = store::rating(&this.id);
                 match info {
                     Ok(w) => {
@@ -830,7 +836,38 @@ impl WatchPage {
                             this.load_comments(t, false, cx);
                         }
                     }
-                    Err(e) => this.info = Load::Error(e.to_string()),
+                    Err(e) => {
+                        let p = player(cx).read(cx);
+                        if p.local_file.is_some()
+                            && let Some(v) = p.video.clone()
+                            && v.id == id
+                        {
+                            this.info = Load::Ready(WatchInfo {
+                                id: id.clone(),
+                                title: if v.title.is_empty() {
+                                    "Offline media".into()
+                                } else {
+                                    v.title
+                                },
+                                channel: ChannelItem {
+                                    name: if v.channel_name.is_empty() {
+                                        "Local file".into()
+                                    } else {
+                                        v.channel_name
+                                    },
+                                    id: v.channel_id.unwrap_or_default(),
+                                    avatar: v.channel_avatar,
+                                    ..Default::default()
+                                },
+                                description: v
+                                    .description_snippet
+                                    .unwrap_or_else(|| "Playing from local storage.".into()),
+                                ..Default::default()
+                            });
+                        } else {
+                            this.info = Load::Error(e.to_string());
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -1570,7 +1607,7 @@ impl WatchPage {
                                             CHAPTERS_OPEN
                                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                                             scroll_page_key("home", false, window);
-                                            cx.refresh_windows();
+                                            crate::ui::app::refresh_all_pages(cx);
                                         }),
                                 ),
                         )
@@ -2250,7 +2287,7 @@ impl WatchPage {
                                 ))
                                 .child(icon_button("chp-close", "x", cx).on_click(|_, _, cx| {
                                     CHAPTERS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    cx.refresh_windows();
+                                    crate::ui::app::refresh_all_pages(cx);
                                 })),
                         ),
                 )
@@ -2596,7 +2633,7 @@ impl WatchPage {
                                 .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
                                     TRANSCRIPT_OPEN
                                         .store(false, std::sync::atomic::Ordering::SeqCst);
-                                    cx.refresh_windows();
+                                    crate::ui::app::refresh_all_pages(cx);
                                 })),
                         ),
                 )
@@ -2711,7 +2748,7 @@ impl WatchPage {
                                 .on_click(move |_, _, cx| {
                                     store::video_note_delete(nid);
                                     player(cx).update(cx, |p, _| p.refresh_note_markers());
-                                    cx.refresh_windows();
+                                    crate::ui::app::refresh_all_pages(cx);
                                 }),
                         ),
                 );
@@ -2758,7 +2795,7 @@ impl WatchPage {
                                 })
                                 .child(icon_button("notes-close", "x", cx).on_click(|_, _, cx| {
                                     NOTES_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    cx.refresh_windows();
+                                    crate::ui::app::refresh_all_pages(cx);
                                 })),
                         ),
                 )
@@ -3126,7 +3163,7 @@ impl WatchPage {
                         )
                         .on_click(|_, _, cx| {
                             store::update_settings(|s| s.autoplay_next ^= true);
-                            cx.refresh_windows();
+                            crate::ui::app::refresh_all_pages(cx);
                         }),
                 ),
         );
@@ -3387,7 +3424,7 @@ impl Render for WatchPage {
                             pill("zen-banner-exit", Some("x"), "Exit Focus (Z)", cx).on_click(
                                 |_, _, cx| {
                                     cx.global_mut::<UiState>().zen = false;
-                                    cx.refresh_windows();
+                                    crate::ui::app::refresh_all_pages(cx);
                                 },
                             ),
                         ),
@@ -3481,7 +3518,7 @@ fn set_rating(id: &str, r: i8, cx: &mut App) {
         })
         .detach();
     }
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 /// One branch of a comment thread: the child hangs off the line that comes down

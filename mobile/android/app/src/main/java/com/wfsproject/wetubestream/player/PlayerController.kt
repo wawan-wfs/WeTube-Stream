@@ -53,8 +53,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 data class PlayerStats(
@@ -85,7 +87,10 @@ class PlayerController(context: Context) {
     private var sessionController: MediaController? = null
     private var attachedListenerPlayer: ExoPlayer? = null
     private var retryAttempt: Int = 0
-    private var lastRequestedVideoId: String? = null
+    var lastRequestedVideoId: String? by mutableStateOf(null)
+        private set
+    private var sbNotifyEnabled: Boolean = true
+    private val progressReportInFlight = AtomicBoolean(false)
     private var currentIsProgressiveMuxed: Boolean = false
     private var loadJob: Job? = null
     private var loadGeneration: Long = 0L
@@ -347,10 +352,13 @@ class PlayerController(context: Context) {
                 durationMs = if (exo.duration > 0) exo.duration else trk.durationMs
                 positionMs = exo.currentPosition.coerceAtLeast(0L)
                 if (changed) {
-                    if (sleepEndOfVideo) {
+                    if (sleepEndOfVideo && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                         exo.pause()
                         sleepEndOfVideo = false
+                        sleepTimerJob?.cancel()
+                        restoreSleepVolume()
                         exo.repeatMode = exoRepeatModeForMusic()
+                        loadMusicLyricsFor(trk)
                         return
                     }
                     loadMusicLyricsFor(trk)
@@ -500,16 +508,6 @@ class PlayerController(context: Context) {
             exo.addListener(playerListener)
             attachedListenerPlayer = exo
         }
-    }
-
-    private fun mapQualityClass(width: Int, height: Int): Int {
-        val ladder = intArrayOf(144, 240, 360, 480, 720, 1080, 1440, 2160)
-        val w = width.coerceAtLeast(0)
-        val h = height.coerceAtLeast(0)
-        val short = minOf(w, h)
-        val long = maxOf(w, h)
-        val eq = if (w == 0) h else maxOf(short, long * 9 / 16)
-        return ladder.minByOrNull { abs(it - eq) } ?: eq
     }
 
     fun playVideo(
@@ -969,7 +967,15 @@ class PlayerController(context: Context) {
             ensureServiceConnected()
             return
         }
-        if (exo.isPlaying) exo.pause() else exo.play()
+        if (exo.isPlaying) {
+            exo.pause()
+        } else {
+            if (exo.playbackState == Player.STATE_ENDED) {
+                exo.seekTo(0L)
+                positionMs = 0L
+            }
+            exo.play()
+        }
     }
 
     fun toggleMute(): Boolean {
@@ -1345,6 +1351,8 @@ class PlayerController(context: Context) {
         stableVolume = settings.stableVolume
         ambientMode = settings.ambientMode
         jumpAheadEnabled = settings.jumpAhead
+        autoplayNext = settings.autoplayNext
+        sbNotifyEnabled = settings.sbNotify
         defaultSpeedSetting = settings.defaultSpeed.toFloat().coerceIn(0.25f, 4.0f)
         rememberSpeedPerChannelSetting = settings.rememberSpeedPerChannel
         seekStepMs = (settings.seekStep.coerceIn(3.0, 60.0) * 1000.0).toLong()
@@ -1431,12 +1439,32 @@ class PlayerController(context: Context) {
             dislikes = b.dislikes?.let { (it + deltaDislike).coerceAtLeast(0L) }
         )
         scope.launch {
-            WeTubeRepository.setVideoRating(b.video.id, clamped)
+            WeTubeRepository.setVideoRating(b.video.id, clamped).onFailure {
+                if (activeBundle?.video?.id == b.video.id) {
+                    activeBundle = b
+                }
+            }
         }
     }
 
     fun toggleAutoplay() {
-        autoplayNext = !autoplayNext
+        val next = !autoplayNext
+        autoplayNext = next
+        scope.launch {
+            WeTubeRepository.updateSettingsPatch { put("autoplay_next", next) }
+        }
+    }
+
+    fun flushWatchStopOnBackground() {
+        val b = activeBundle
+        if (b != null && !isOfflineMode && !isLocalMusicMode) {
+            val pos = positionMs / 1000.0
+            val dur = (durationMs / 1000.0).coerceAtLeast(b.durationSecs.toDouble())
+            scope.launch {
+                WeTubeRepository.recordProgress(b.video, pos, dur)
+                WeTubeRepository.webReportWatch("flush_stop", b.video.id, pos, dur, false)
+            }
+        }
     }
 
     fun toggleRepeat() {
@@ -1565,14 +1593,6 @@ class PlayerController(context: Context) {
         lastSkippedUuid = null
     }
 
-    private fun fmtAbTime(secs: Double): String {
-        val s = secs.toLong().coerceAtLeast(0L)
-        val h = s / 3600
-        val m = (s % 3600) / 60
-        val sec = s % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
-    }
-
     fun cycleAbLoop() {
         val now = (positionMs / 1000.0).coerceAtLeast(0.0)
         val a = abLoopStartSecs
@@ -1652,6 +1672,7 @@ class PlayerController(context: Context) {
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         activeBundle = null
+        lastRequestedVideoId = null
         lastSkippedNotice = null
         lastSkippedUuid = null
         error = null
@@ -1735,6 +1756,7 @@ class PlayerController(context: Context) {
         isOfflineMode = true
         audioOnly = true
         activeBundle = null
+        lastRequestedVideoId = null
         loading = false
         error = null
         durationMs = track.durationMs
@@ -1754,11 +1776,13 @@ class PlayerController(context: Context) {
 
     fun playLocalMusicAt(index: Int) {
         val track = musicQueue.getOrNull(index) ?: return
+        val wasLocalMusic = isLocalMusicMode
         musicQueueIndex = index
         isLocalMusicMode = true
         isOfflineMode = true
         audioOnly = true
         activeBundle = null
+        lastRequestedVideoId = null
         loading = false
         error = null
         durationMs = track.durationMs
@@ -1773,9 +1797,16 @@ class PlayerController(context: Context) {
             return
         }
         playerReady = true
-        if (exo.mediaItemCount == musicQueue.size) {
-            exo.repeatMode = exoRepeatModeForMusic()
+        if (wasLocalMusic &&
+            index in 0 until exo.mediaItemCount &&
+            exo.mediaItemCount == musicQueue.size &&
+            exo.getMediaItemAt(index).mediaId == track.contentUri
+        ) {
+            exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
             exo.seekTo(index, 0L)
+            if (exo.playbackState == Player.STATE_IDLE) {
+                exo.prepare()
+            }
             exo.playWhenReady = true
         } else {
             attachLocalMusicQueue(exo, index)
@@ -2014,11 +2045,18 @@ class PlayerController(context: Context) {
                         }
                     }
                     tick++
-                    if (tick % 25 == 0) {
+                    if (tick % 25 == 0 && progressReportInFlight.compareAndSet(false, true)) {
                         val durSecs = (durationMs / 1000.0).coerceAtLeast(bundle.durationSecs.toDouble())
-                        WeTubeRepository.recordProgress(bundle.video, posSecs, durSecs)
-                        WeTubeRepository.webReportWatch("progress", bundle.video.id, posSecs, durSecs, true)
-                        progressRevision++
+                        val reportVideo = bundle.video
+                        scope.launch {
+                            try {
+                                WeTubeRepository.recordProgress(reportVideo, posSecs, durSecs)
+                                WeTubeRepository.webReportWatch("progress", reportVideo.id, posSecs, durSecs, true)
+                                progressRevision++
+                            } finally {
+                                progressReportInFlight.set(false)
+                            }
+                        }
                     }
                 }
             }
@@ -2037,7 +2075,7 @@ class PlayerController(context: Context) {
                         (seg.endSecs * 1000.0).toLong()
                     }
                     exo.seekTo(targetMs)
-                    lastSkippedNotice = seg.categoryName
+                    lastSkippedNotice = if (sbNotifyEnabled) seg.categoryName else null
                     lastSkippedUuid = seg.uuid
                     scope.launch { runCatching { WeTubeRepository.sponsorViewed(seg.uuid) } }
                     break
@@ -2061,5 +2099,25 @@ class PlayerController(context: Context) {
         sessionController?.release()
         sessionController = null
         scope.cancel()
+    }
+
+    companion object {
+        internal fun mapQualityClass(width: Int, height: Int): Int {
+            val ladder = intArrayOf(144, 240, 360, 480, 720, 1080, 1440, 2160)
+            val w = width.coerceAtLeast(0)
+            val h = height.coerceAtLeast(0)
+            val short = minOf(w, h)
+            val long = maxOf(w, h)
+            val eq = if (w == 0) h else maxOf(short, long * 9 / 16)
+            return ladder.minByOrNull { abs(it - eq) } ?: eq
+        }
+
+        internal fun fmtAbTime(secs: Double): String {
+            val s = secs.toLong().coerceAtLeast(0L)
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            val sec = s % 60
+            return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+        }
     }
 }

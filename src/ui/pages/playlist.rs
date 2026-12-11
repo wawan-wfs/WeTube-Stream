@@ -221,7 +221,7 @@ impl PlaylistPage {
             return;
         }
         let mut q = videos;
-        let mut idx = start_idx;
+        let mut idx = start_idx.min(q.len() - 1);
         if shuffle {
             use rand::seq::SliceRandom;
             q.shuffle(&mut rand::rng());
@@ -392,7 +392,7 @@ impl Render for PlaylistPage {
                                         "Saved to library"
                                     },
                                 );
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }),
                         )
                     })

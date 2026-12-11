@@ -184,6 +184,13 @@ pub fn navigate_direct(route: Route, window: &mut Window, cx: &mut App) {
     }
 }
 
+pub fn is_shorts_active(cx: &App) -> bool {
+    cx.try_global::<AppHandle>()
+        .and_then(|h| h.0.upgrade())
+        .map(|app| matches!(app.read(cx).route, Route::Shorts(_)))
+        .unwrap_or(false)
+}
+
 /// Returns the main desktop window handle (excluding PiP), even when unfocused or minimized.
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let pip = crate::ui::pip::handle(cx);
@@ -201,7 +208,7 @@ pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
     match crate::links::parse_action(arg) {
         crate::links::DeepLinkAction::Open(url) => {
             if let Some(route) = route_from_link(&url) {
-                navigate(route, window, cx);
+                navigate_direct(route, window, cx);
             }
         }
         crate::links::DeepLinkAction::Queue(id) => {
@@ -214,7 +221,7 @@ pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
             toast(cx, crate::i18n::t("cards.add_queue"));
         }
         crate::links::DeepLinkAction::Pip(id) => {
-            navigate(
+            navigate_direct(
                 Route::Watch {
                     id,
                     playlist: None,
@@ -226,8 +233,9 @@ pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
             crate::ui::pip::open(cx);
         }
         crate::links::DeepLinkAction::Audio(id) => {
-            player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
-            navigate(
+            store::update_settings(|s| s.audio_only = true);
+            player(cx).update(cx, |p, _| p.audio_only = true);
+            navigate_direct(
                 Route::Watch {
                     id,
                     playlist: None,
@@ -238,7 +246,7 @@ pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
             );
         }
         crate::links::DeepLinkAction::Search(q) => {
-            navigate(Route::Search(q), window, cx);
+            navigate_direct(Route::Search(q), window, cx);
         }
         crate::links::DeepLinkAction::Clip { id, a, b } => {
             let v = VideoItem {
@@ -247,7 +255,6 @@ pub fn handle_deep_link(arg: &str, window: &mut Window, cx: &mut App) {
                 ..Default::default()
             };
             crate::downloads::start_clip(v, a, b, None, cx);
-            toast(cx, crate::i18n::t("player.export_clip"));
         }
     }
 }
@@ -280,7 +287,7 @@ pub fn toggle_fullscreen(window: &mut Window, cx: &mut App) {
     window.toggle_fullscreen();
     let ui = cx.global_mut::<UiState>();
     ui.fullscreen = next;
-    cx.refresh_windows();
+    refresh_all_pages(cx);
 }
 
 /// Called by the player when the queue advances so the watch page follows.
@@ -592,7 +599,7 @@ pub fn import_web_cookies(cx: &mut App) {
                     cx.notify();
                 });
             }
-            cx.refresh_windows();
+            refresh_all_pages(cx);
         });
     })
     .detach();
@@ -607,7 +614,7 @@ pub fn disconnect_web(cx: &mut App) {
             cx.notify();
         });
     }
-    cx.refresh_windows();
+    refresh_all_pages(cx);
 }
 
 pub fn sync_full_account(cx: &mut App) {
@@ -924,8 +931,26 @@ impl AppView {
             |_, _, _: &crate::player::preview::PreviewEvent, cx| cx.notify(),
         ));
         cx.set_global(crate::ui::slot::PlayerSlot::default());
-        // a YouTube link passed on the command line opens directly
-        let arg_route = route_from_link(&std::env::args().nth(1).unwrap_or_default());
+        // a YouTube link or deep-link action passed on the command line opens directly
+        let raw_arg = std::env::args().nth(1).unwrap_or_default();
+        let startup_action =
+            (!raw_arg.trim().is_empty()).then(|| crate::links::parse_action(&raw_arg));
+        let arg_route = match &startup_action {
+            Some(crate::links::DeepLinkAction::Open(url)) => route_from_link(url),
+            Some(
+                crate::links::DeepLinkAction::Pip(id) | crate::links::DeepLinkAction::Audio(id),
+            ) => Some(Route::Watch {
+                id: id.clone(),
+                playlist: None,
+                start: None,
+            }),
+            Some(crate::links::DeepLinkAction::Search(q)) => Some(Route::Search(q.clone())),
+            _ => None,
+        };
+        if matches!(startup_action, Some(crate::links::DeepLinkAction::Audio(_))) {
+            store::update_settings(|s| s.audio_only = true);
+            player(cx).update(cx, |p, _| p.audio_only = true);
+        }
         let fallback_start = match store::settings_snapshot().start_page.as_str() {
             "subscriptions" => Route::Subscriptions,
             "history" => Route::History,
@@ -1295,7 +1320,7 @@ impl AppView {
                         }
                         t.reload_page = true;
                         toast(cx, format!("Connected as {name}. What you watch now shows in your YouTube history."));
-                        cx.refresh_windows();
+                        refresh_all_pages(cx);
                     }
                     Err(e) => {
                         if !cancel.load(Ordering::Relaxed) {
@@ -1675,6 +1700,10 @@ impl AppView {
         let page = build_page(&route, window, cx);
         let old_route = std::mem::replace(&mut self.route, route);
         let old_page = std::mem::replace(&mut self.page, page);
+        if matches!(old_route, Route::Shorts(_)) && !matches!(self.route, Route::Shorts(_)) {
+            let l = store::settings_snapshot().loop_video;
+            player(cx).update(cx, |p, _| p.set_loop(l));
+        }
         // Don't keep stale watch pages in history for the same video
         self.history.push((old_route, old_page));
         if self.history.len() > 40 {
@@ -1763,11 +1792,14 @@ impl AppView {
         crate::ui::image_cache::on_navigate(cx);
         self.drawer_open = false;
         // park the shown tab
-        let cur = &mut self.tabs[self.active_tab];
-        cur.route = self.route.clone();
-        cur.page = Some(self.page.clone());
-        cur.history = std::mem::take(&mut self.history);
-        cur.forward = std::mem::take(&mut self.forward);
+        let prev_route = self.route.clone();
+        {
+            let cur = &mut self.tabs[self.active_tab];
+            cur.route = prev_route.clone();
+            cur.page = Some(self.page.clone());
+            cur.history = std::mem::take(&mut self.history);
+            cur.forward = std::mem::take(&mut self.forward);
+        }
         // and show the other one
         self.active_tab = index;
         let next_route = self.tabs[index].route.clone();
@@ -1775,6 +1807,10 @@ impl AppView {
         let next_forward = std::mem::take(&mut self.tabs[index].forward);
         let next_page = self.tabs[index].page.take();
         self.route = next_route;
+        if matches!(prev_route, Route::Shorts(_)) && !matches!(self.route, Route::Shorts(_)) {
+            let l = store::settings_snapshot().loop_video;
+            player(cx).update(cx, |p, _| p.set_loop(l));
+        }
         self.history = next_history;
         self.forward = next_forward;
         // a watch page for another video than the one playing is built again,
@@ -2257,6 +2293,10 @@ impl AppView {
         if let Some((r, p)) = self.history.pop() {
             let cur_r = std::mem::replace(&mut self.route, r);
             let cur_p = std::mem::replace(&mut self.page, p);
+            if matches!(cur_r, Route::Shorts(_)) && !matches!(self.route, Route::Shorts(_)) {
+                let l = store::settings_snapshot().loop_video;
+                player(cx).update(cx, |p, _| p.set_loop(l));
+            }
             self.forward.push((cur_r, cur_p));
             // If we return to a watch page for a different video than is playing, rebuild it
             if let Route::Watch { id, .. } = &self.route {
@@ -2275,6 +2315,10 @@ impl AppView {
         if let Some((r, p)) = self.forward.pop() {
             let cur_r = std::mem::replace(&mut self.route, r);
             let cur_p = std::mem::replace(&mut self.page, p);
+            if matches!(cur_r, Route::Shorts(_)) && !matches!(self.route, Route::Shorts(_)) {
+                let l = store::settings_snapshot().loop_video;
+                player(cx).update(cx, |p, _| p.set_loop(l));
+            }
             self.history.push((cur_r, cur_p));
             if let Route::Watch { id, .. } = &self.route {
                 let playing = player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
@@ -2922,7 +2966,7 @@ impl AppView {
             }
             if cx.global::<UiState>().zen {
                 cx.global_mut::<UiState>().zen = false;
-                cx.refresh_windows();
+                refresh_all_pages(cx);
                 return;
             }
         }
@@ -3305,7 +3349,7 @@ impl AppView {
             }
             ("t", false) if matches!(self.route, Route::Watch { .. }) => {
                 cx.global_mut::<UiState>().theater ^= true;
-                cx.notify();
+                refresh_all_pages(cx);
             }
             ("z", false) if matches!(self.route, Route::Watch { .. }) => {
                 let next = {
@@ -3324,7 +3368,7 @@ impl AppView {
                         cx,
                     )
                 });
-                cx.refresh_windows();
+                refresh_all_pages(cx);
             }
             ("o", true) => {
                 crate::ui::pip::toggle(cx);
@@ -6551,6 +6595,9 @@ impl Render for AppView {
             if self.history.len() > 50 {
                 self.history.remove(0);
             }
+            self.forward.clear();
+            window.set_window_title(&format!("{} - WeTube Stream", self.route.title()));
+            self.save_session_tabs();
         }
         let win_fs = window.is_fullscreen();
         if win_fs != self.last_win_fs {
@@ -6870,7 +6917,7 @@ pub fn reveal_in_folder(path: &str, cx: &mut App) {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{path}"))
+            .args(["/select,", path])
             .spawn();
     }
     #[cfg(not(windows))]

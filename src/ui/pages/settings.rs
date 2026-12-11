@@ -186,7 +186,7 @@ impl SettingsPage {
                             }
                         });
                         st.update(cx, |i, cx| i.set_value("", window, cx));
-                        cx.refresh_windows();
+                        crate::ui::app::refresh_all_pages(cx);
                     }
                 }
             }),
@@ -1525,7 +1525,7 @@ impl SettingsPage {
                     .on_click(move |_, _, cx| {
                         let k3 = k2.clone();
                         store::update_settings(|s| s.blocked_keywords.retain(|x| *x != k3));
-                        cx.refresh_windows();
+                        crate::ui::app::refresh_all_pages(cx);
                     }),
             );
         }
@@ -1546,7 +1546,7 @@ impl SettingsPage {
                                 store::update_settings(|s| {
                                     s.blocked_channels.retain(|(c, _)| *c != i)
                                 });
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }),
                     ),
             );
@@ -2114,7 +2114,7 @@ impl SettingsPage {
                                                 Err(e) => toast(cx, format!("Import failed: {e}")),
                                             }
                                             cx.set_global(crate::ui::cards::Watched(store::progress_map()));
-                                            cx.refresh_windows();
+                                            crate::ui::app::refresh_all_pages(cx);
                                         });
                                     }
                                 }
@@ -2137,7 +2137,7 @@ impl SettingsPage {
                         pill("maint-feed", Some("trash-2"), "Clear", cx).on_click(|_, _, cx| {
                             let n = store::feed_cache_clear();
                             toast(cx, format!("Cleared {n} cached channel feeds"));
-                            cx.refresh_windows();
+                            crate::ui::app::refresh_all_pages(cx);
                         }),
                         cx,
                     ))
@@ -2153,12 +2153,18 @@ impl SettingsPage {
                     .child(row(
                         crate::i18n::t("set.optimize_db"),
                         "Runs SQLite WAL checkpoint, VACUUM & integrity check",
-                        pill("maint-opt", Some("database"), "Optimize", cx).on_click(|_, _, cx| match store::optimize_db() {
-                            Ok(res) => {
-                                toast(cx, format!("Database optimized ({res})"));
-                                cx.refresh_windows();
-                            }
-                            Err(e) => toast(cx, format!("Optimize failed: {e}")),
+                        pill("maint-opt", Some("database"), "Optimize", cx).on_click(|_, _, cx| {
+                            cx.spawn(async move |cx| {
+                                let res = blocking(store::optimize_db).await;
+                                cx.update(|cx| match res {
+                                    Ok(res) => {
+                                        toast(cx, format!("Database optimized ({res})"));
+                                        crate::ui::app::refresh_all_pages(cx);
+                                    }
+                                    Err(e) => toast(cx, format!("Optimize failed: {e}")),
+                                });
+                            })
+                            .detach();
                         }),
                         cx,
                     ))

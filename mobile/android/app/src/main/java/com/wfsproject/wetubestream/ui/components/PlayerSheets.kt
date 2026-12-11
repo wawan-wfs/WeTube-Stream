@@ -123,7 +123,7 @@ private fun fmtTimestamp(secs: Double): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
 
-private fun fmtSrtTimestamp(secs: Double): String {
+internal fun fmtSrtTimestamp(secs: Double): String {
     val msTotal = (secs.coerceAtLeast(0.0) * 1000.0).roundToInt().toLong()
     val ms = msTotal % 1000L
     val secsTotal = msTotal / 1000L
@@ -133,7 +133,7 @@ private fun fmtSrtTimestamp(secs: Double): String {
     return "%02d:%02d:%02d,%03d".format(h, m, sec, ms)
 }
 
-private fun formatTranscriptExport(cues: List<TranscriptCueDto>, format: String): String {
+internal fun formatTranscriptExport(cues: List<TranscriptCueDto>, format: String): String {
     return when (format) {
         "srt" -> buildString {
             cues.forEachIndexed { idx, c ->
@@ -164,7 +164,6 @@ fun QueueBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
@@ -376,6 +375,7 @@ fun SleepTimerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = sheetMaxH)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
@@ -609,10 +609,25 @@ fun TranscriptContent(
         cues = emptyList()
         errorMsg = null
         loading = true
-        WeTubeRepository.getTranscript(url).fold(
-            onSuccess = { cues = it },
-            onFailure = { e -> errorMsg = e.message ?: "Failed to load transcript" }
-        )
+        if (url.startsWith("file://")) {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val path = android.net.Uri.parse(url).path.orEmpty()
+                    val file = if (path.isNotBlank()) java.io.File(path) else null
+                    if (file == null || !file.exists()) error("Local captions file missing")
+                    com.wfsproject.wetubestream.core.YouTubeUrlHelpers.parseSimpleVtt(file.readText())
+                }
+            }
+            res.fold(
+                onSuccess = { cues = it },
+                onFailure = { e -> errorMsg = e.message ?: "Failed to load transcript" }
+            )
+        } else {
+            WeTubeRepository.getTranscript(url).fold(
+                onSuccess = { cues = it },
+                onFailure = { e -> errorMsg = e.message ?: "Failed to load transcript" }
+            )
+        }
         loading = false
     }
 

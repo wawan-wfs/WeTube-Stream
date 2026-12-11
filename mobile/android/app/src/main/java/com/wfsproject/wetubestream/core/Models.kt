@@ -125,7 +125,15 @@ data class AppSettings(
     @SerialName("show_heatmap") val showHeatmap: Boolean = true,
     @SerialName("shorts_autoadvance") val shortsAutoadvance: Boolean = false,
     @SerialName("show_continue_watching") val showContinueWatching: Boolean = true,
-    @SerialName("sb_actions") val sbActions: Map<String, String> = emptyMap()
+    @SerialName("sb_actions") val sbActions: Map<String, String> = emptyMap(),
+    @SerialName("autoplay_next") val autoplayNext: Boolean = true,
+    @SerialName("hide_upcoming") val hideUpcoming: Boolean = false,
+    @SerialName("search_history_enabled") val searchHistoryEnabled: Boolean = true,
+    @SerialName("sb_min_duration") val sbMinDuration: Double = 0.0,
+    @SerialName("sb_notify") val sbNotify: Boolean = true,
+    @SerialName("controls_hide_ms") val controlsHideMs: Long = 2500L,
+    @SerialName("exit_fullscreen_at_end") val exitFullscreenAtEnd: Boolean = true,
+    @SerialName("original_audio") val originalAudio: Boolean = true
 )
 
 @Serializable
@@ -146,7 +154,8 @@ data class FeedPayload(
 @Serializable
 data class ChapterDto(
     val title: String = "",
-    @SerialName("start_secs") val startSecs: Double = 0.0
+    @SerialName("start_secs") val startSecs: Double = 0.0,
+    val thumbnail: String? = null
 )
 
 @Serializable
@@ -298,7 +307,8 @@ data class LocalPlaylistSummary(
     val id: Long = 0,
     val name: String = "",
     val count: Int = 0,
-    @SerialName("protected") val isProtected: Boolean = false
+    @SerialName("protected") val isProtected: Boolean = false,
+    val thumbnail: String? = null
 )
 
 @Serializable
@@ -322,7 +332,9 @@ data class CreatedIdDto(
 data class CommentDto(
     val id: String = "",
     val author: String = "",
+    @SerialName("author_id") val authorId: String? = null,
     @SerialName("author_avatar") val authorAvatar: String? = null,
+    @SerialName("is_verified") val isVerified: Boolean = false,
     val text: String = "",
     val published: String = "",
     val likes: String = "",

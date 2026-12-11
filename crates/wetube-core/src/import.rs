@@ -309,7 +309,9 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
         return Ok(());
     }
     // NewPipe subscriptions
-    if let Some(subs) = v.get("subscriptions").and_then(Value::as_array) {
+    if v.get("_id").is_none()
+        && let Some(subs) = v.get("subscriptions").and_then(Value::as_array)
+    {
         for s in subs {
             if let Some(id) = s["url"].as_str().and_then(channel_id_from_url) {
                 store::subscribe(&id, s["name"].as_str().unwrap_or(&id), None);
@@ -328,6 +330,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 .split("v=")
                 .nth(1)
                 .map(|s| s.chars().take(11).collect::<String>())
+                .filter(|id| store::is_valid_video_id(id))
             else {
                 continue;
             };
@@ -345,6 +348,10 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                     )
                 })
                 .unwrap_or_default();
+            let watched_at = e["time"]
+                .as_str()
+                .and_then(crate::api::services::parse_iso8601)
+                .unwrap_or_else(crate::api::json::now);
             let vi = VideoItem {
                 thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
                 id,
@@ -353,7 +360,7 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 channel_id,
                 ..Default::default()
             };
-            store::history_restore(&vi, crate::api::json::now(), 0.0, 0.0);
+            store::history_restore(&vi, watched_at, 0.0, 0.0);
             rep.history += 1;
         }
         // single FreeTube playlist export array
@@ -398,9 +405,13 @@ fn freetube_video(v: &Value) -> Option<VideoItem> {
 fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     // profile with subscriptions
     if let Some(subs) = v["subscriptions"].as_array() {
-        let profile_name = v["name"].as_str().unwrap_or("");
+        let profile_name = v["name"].as_str().unwrap_or("").trim();
         let pid = if v["_id"].as_str() != Some("allChannels") && !profile_name.is_empty() {
-            Some(store::create_profile(profile_name, 0x3ea6ff))
+            let existing = store::profiles()
+                .into_iter()
+                .find(|p| p.name == profile_name)
+                .map(|p| p.id);
+            Some(existing.unwrap_or_else(|| store::create_profile(profile_name, 0x3ea6ff)))
         } else {
             None
         };
@@ -445,10 +456,14 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
         vi.views_text = v["viewCount"]
             .as_u64()
             .map(|c| format!("{} views", crate::api::json::compact_number(c)));
-        let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
+        let progress = v["watchProgress"]
+            .as_f64()
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .unwrap_or(0.0);
         let watched_at = v["timeWatched"]
             .as_i64()
             .filter(|&t| t > 0)
+            .map(|t| if t > 10_000_000_000 { t / 1000 } else { t })
             .unwrap_or_else(crate::api::json::now);
         store::history_restore(
             &vi,
@@ -702,5 +717,77 @@ mod tests {
         assert!(opml.contains("&gt;"));
         assert!(opml.contains("&apos;"));
         assert!(!opml.contains("UC\"bad>id"));
+    }
+
+    #[test]
+    fn freetube_and_takeout_imports_normalize_timestamps_and_ids() {
+        let _guard = store::STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_incog = store::incognito();
+        store::set_incognito(true);
+        let ft_profile = serde_json::json!({
+            "_id": "ft-prof-1",
+            "name": "FTDedupGroup",
+            "subscriptions": [{"id": "UC_ft_dedup_test", "name": "Test Chan"}]
+        })
+        .to_string();
+        import_text(&ft_profile).unwrap();
+        import_text(&ft_profile).unwrap();
+        assert_eq!(
+            store::profiles()
+                .iter()
+                .filter(|p| p.name == "FTDedupGroup")
+                .count(),
+            1
+        );
+        for p in store::profiles()
+            .into_iter()
+            .filter(|p| p.name == "FTDedupGroup")
+        {
+            store::delete_profile(p.id);
+        }
+        store::unsubscribe("UC_ft_dedup_test");
+
+        let ft_hist = serde_json::json!({
+            "videoId": "ftMsNorm123",
+            "title": "FreeTube MS Video",
+            "author": "Tester",
+            "lengthSeconds": 120,
+            "watchProgress": "not-a-number",
+            "timeWatched": 1_700_000_000_123i64
+        })
+        .to_string();
+        import_text(&ft_hist).unwrap();
+        let entry = store::history_list("FreeTube MS Video", 1)
+            .into_iter()
+            .find(|e| e.video.id == "ftMsNorm123")
+            .unwrap();
+        assert_eq!(entry.watched_at, 1_700_000_000);
+        assert_eq!(entry.progress, 0.0);
+        store::history_remove("ftMsNorm123");
+
+        let takeout = serde_json::json!([
+            {
+                "title": "Watched Valid Vid",
+                "titleUrl": "https://www.youtube.com/watch?v=takeoutOk11",
+                "time": "2024-01-02T03:04:05Z"
+            },
+            {
+                "title": "Watched Invalid Vid",
+                "titleUrl": "https://www.youtube.com/watch?v=bad/id",
+                "time": "2024-01-02T03:04:05Z"
+            }
+        ])
+        .to_string();
+        let rep = import_text(&takeout).unwrap();
+        assert_eq!(rep.history, 1);
+        let t_entry = store::history_list("Valid Vid", 1)
+            .into_iter()
+            .find(|e| e.video.id == "takeoutOk11")
+            .unwrap();
+        assert!(t_entry.watched_at > 1_700_000_000 && t_entry.watched_at < 1_800_000_000);
+        store::history_remove("takeoutOk11");
+        store::set_incognito(prev_incog);
     }
 }

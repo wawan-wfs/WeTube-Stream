@@ -105,12 +105,14 @@ pub fn prefetch_on_hover(video_id: &str) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let id = video_id.to_string();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        if SEQ.load(Ordering::SeqCst) == seq {
-            prefetch(&id);
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("hover-prefetch".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            if SEQ.load(Ordering::SeqCst) == seq {
+                prefetch(&id);
+            }
+        });
 }
 
 fn resolve(video_id: &str) -> Result<StreamInfo> {
@@ -248,7 +250,7 @@ fn extract_url_expire_secs(url: &str) -> Option<i64> {
     None
 }
 
-fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
+fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> Option<i64> {
     let mut earliest = now_unix + CACHE_TTL_SECS;
     for url in info.hls_url.iter().chain(
         info.video
@@ -261,7 +263,11 @@ fn compute_stream_expiry(info: &StreamInfo, now_unix: i64) -> i64 {
             earliest = earliest.min(exp - 300);
         }
     }
-    earliest.max(now_unix + 60)
+    if earliest <= now_unix + 30 {
+        None
+    } else {
+        Some(earliest)
+    }
 }
 
 fn cache_get(id: &str) -> Option<StreamInfo> {
@@ -277,7 +283,9 @@ fn cache_put(id: &str, info: &StreamInfo) {
         return; // live manifests and degraded HLS parses should not be cached long-term
     }
     let now = crate::api::json::now();
-    let expires_at = compute_stream_expiry(info, now);
+    let Some(expires_at) = compute_stream_expiry(info, now) else {
+        return;
+    };
     let mut c = cache().lock();
     c.retain(|_, (_, exp)| now < *exp);
     while c.len() >= 128 {
@@ -535,7 +543,17 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
         crate::proxy::is_allowed_media_url(master_url),
         "disallowed HLS master URL"
     );
-    let text = http::get_text(master_url)?;
+    let mut resp = crate::proxy::get_following_allowed_redirects(master_url, &[])
+        .map_err(|_| anyhow!("HLS master playlist blocked or failed"))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        anyhow::bail!("HLS master playlist HTTP {status}");
+    }
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(8 * 1024 * 1024)
+        .read_to_string()?;
     let attr = |l: &str, k: &str| crate::proxy::hls_attr(l, k);
     let mut out: Vec<StreamFormat> = Vec::new();
     let mut audio: Vec<StreamFormat> = Vec::new();
@@ -1569,5 +1587,24 @@ mod kids_tests {
     fn quality_class_handles_extreme_dimensions_without_overflow() {
         assert_eq!(super::quality_class(u32::MAX, 1080), 4320);
         assert_eq!(super::quality_class(0, 720), 720);
+    }
+
+    #[test]
+    fn compute_stream_expiry_skips_already_expired_urls() {
+        let now = 1_796_000_000;
+        let mut info = super::StreamInfo::default();
+        info.video.push(super::StreamFormat {
+            url: format!(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire={}",
+                now + 100
+            ),
+            ..Default::default()
+        });
+        assert_eq!(super::compute_stream_expiry(&info, now), None);
+        info.video[0].url = format!(
+            "https://rr1---sn.googlevideo.com/videoplayback?expire={}",
+            now + 3600
+        );
+        assert_eq!(super::compute_stream_expiry(&info, now), Some(now + 3300));
     }
 }

@@ -106,6 +106,58 @@ class AppUpdater(private val appContext: Context) {
             }
             return parsed.firstOrNull { it.abiLabel == "universal" } ?: parsed.firstOrNull()
         }
+
+        internal fun unescapeBasicHtml(raw: String): String =
+            raw.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#x27;", "'")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+
+        internal fun stripHtmlTags(raw: String): String {
+            val withNewlines = raw.replace(Regex("""(?i)<br\s*/?>|</p>|</li>|</h[1-6]>|</tr>"""), "\n")
+            return withNewlines
+                .replace(Regex("""<[^>]+>"""), "")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+        }
+
+        internal fun apkAssetFromMeta(
+            name: String,
+            url: String,
+            size: Long,
+            sha256: String?
+        ): AndroidReleaseAsset? {
+            if (!name.endsWith(".apk", ignoreCase = true)) return null
+            if (name.contains('/') || name.contains('\\') || name.contains(':') || name.startsWith('.')) {
+                return null
+            }
+            if (!url.startsWith("https://github.com/$REPO/releases/download/")) return null
+            val normalizedSha = sha256
+                ?.removePrefix("sha256:")
+                ?.lowercase()
+                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            val lower = name.lowercase()
+            val abi = when {
+                lower.contains("arm64-v8a") -> "arm64-v8a"
+                lower.contains("armeabi-v7a") -> "armeabi-v7a"
+                lower.contains("x86_64") -> "x86_64"
+                lower.contains("universal") -> "universal"
+                else -> "universal"
+            }
+            return AndroidReleaseAsset(name = name, url = url, size = size, sha256 = normalizedSha, abiLabel = abi)
+        }
+
+        internal fun isTrustedDownloadUrl(url: String): Boolean {
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+            val host = uri.host?.trimEnd('.')?.lowercase() ?: return false
+            return host == "github.com" ||
+                host == "githubusercontent.com" ||
+                host.endsWith(".githubusercontent.com")
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -326,23 +378,6 @@ class AppUpdater(private val appContext: Context) {
         }
     }
 
-    private fun unescapeBasicHtml(raw: String): String =
-        raw.replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&#x27;", "'")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-
-    private fun stripHtmlTags(raw: String): String {
-        val withNewlines = raw.replace(Regex("""(?i)<br\s*/?>|</p>|</li>|</h[1-6]>|</tr>"""), "\n")
-        return withNewlines
-            .replace(Regex("""<[^>]+>"""), "")
-            .replace(Regex("""\n{3,}"""), "\n\n")
-            .trim()
-    }
-
     private fun fetchLatestReleaseViaWeb(currentVersion: String): Pair<String?, AndroidReleaseInfo?> {
         val ua = "WeTubeStream-Android/$currentVersion"
         val atomXml = httpGetText("$REPO_URL/releases.atom", ua)
@@ -419,32 +454,6 @@ class AppUpdater(private val appContext: Context) {
         return null to null
     }
 
-    private fun apkAssetFromMeta(
-        name: String,
-        url: String,
-        size: Long,
-        sha256: String?
-    ): AndroidReleaseAsset? {
-        if (!name.endsWith(".apk", ignoreCase = true)) return null
-        if (name.contains('/') || name.contains('\\') || name.contains(':') || name.startsWith('.')) {
-            return null
-        }
-        if (!url.startsWith("https://github.com/$REPO/releases/download/")) return null
-        val normalizedSha = sha256
-            ?.removePrefix("sha256:")
-            ?.lowercase()
-            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-        val lower = name.lowercase()
-        val abi = when {
-            lower.contains("arm64-v8a") -> "arm64-v8a"
-            lower.contains("armeabi-v7a") -> "armeabi-v7a"
-            lower.contains("x86_64") -> "x86_64"
-            lower.contains("universal") -> "universal"
-            else -> "universal"
-        }
-        return AndroidReleaseAsset(name = name, url = url, size = size, sha256 = normalizedSha, abiLabel = abi)
-    }
-
     internal fun selectBestApk(
         parsed: List<AndroidReleaseAsset>,
         supportedAbis: List<String>
@@ -460,15 +469,6 @@ class AppUpdater(private val appContext: Context) {
             apkAssetFromMeta(name = name, url = url, size = size, sha256 = sha)
         }
         return selectBestApk(parsed, supportedAbis)
-    }
-
-    private fun isTrustedDownloadUrl(url: String): Boolean {
-        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
-        val host = uri.host?.trimEnd('.')?.lowercase() ?: return false
-        return host == "github.com" ||
-            host == "githubusercontent.com" ||
-            host.endsWith(".githubusercontent.com")
     }
 
     private fun openTrustedDownloadConnection(initialUrl: String): HttpURLConnection {

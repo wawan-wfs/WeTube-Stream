@@ -80,7 +80,7 @@ fn refresh_lock() -> &'static Mutex<()> {
 }
 
 fn oauth_post(url: &str, body: Value) -> Result<(u16, Value)> {
-    http::post_json_status(url, &body, &[("User-Agent", TV_UA)])
+    http::post_json_status_no_redirect(url, &body, &[("User-Agent", TV_UA)])
 }
 
 /// Step 1: get a code for the user to enter at google.com/device.
@@ -224,8 +224,9 @@ fn access_token_inner(failed_token: Option<&str>) -> Option<String> {
                 st.refresh_token = new_rt.to_string();
             }
             persist(&s);
+            return Some(tok.to_string());
         }
-        return Some(tok.to_string());
+        return None;
     }
     // Only clear credentials when Google explicitly reports a revoked/invalid grant
     if (status == 400 || status == 401)
@@ -260,7 +261,7 @@ pub fn tv_call(endpoint: &str, mut body: Value) -> Result<Value> {
         let token =
             access_token_inner(failed_tok.as_deref()).ok_or_else(|| anyhow!("not signed in"))?;
         let auth = format!("Bearer {token}");
-        let (status, v) = http::post_json_status(
+        let (status, v) = http::post_json_status_no_redirect(
             &url,
             &body,
             &[

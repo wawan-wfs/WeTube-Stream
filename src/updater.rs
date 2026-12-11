@@ -456,6 +456,22 @@ pub fn check_with_latest() -> Result<CheckOutcome> {
             .unwrap_or_default()
             .to_string()
     };
+    let assets = r.get("assets").and_then(Value::as_array);
+    let mut picked = assets.and_then(|a| pick_asset(a));
+    if let Some(asset) = picked.as_mut()
+        && asset.sha256.is_none()
+        && let Some(sums_url) = assets.and_then(|a| {
+            a.iter()
+                .find(|x| x.get("name").and_then(Value::as_str) == Some("SHA256SUMS.txt"))
+                .and_then(|x| x.get("browser_download_url").and_then(Value::as_str))
+        })
+        && let Ok(sums_txt) = http::get_text(sums_url)
+    {
+        let map = parse_sha256sums(&sums_txt);
+        if let Some(hex) = map.get(&asset.name) {
+            asset.sha256 = Some(hex.clone());
+        }
+    }
     Ok(CheckOutcome::Available(Release {
         name: Some(s("name"))
             .filter(|n| !n.is_empty())
@@ -467,10 +483,7 @@ pub fn check_with_latest() -> Result<CheckOutcome> {
             .get("prerelease")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        asset: r
-            .get("assets")
-            .and_then(Value::as_array)
-            .and_then(|a| pick_asset(a)),
+        asset: picked,
     }))
 }
 
@@ -566,9 +579,15 @@ pub fn skip(cx: &mut App) {
 /// - Windows Portable `.zip`: extracts and atomically swaps binaries via helper script, then relaunches.
 /// - Linux AppImage / macOS `.dmg` / `.zip` / `.tar.gz`: updates AppImage in place when running from `$APPIMAGE`, otherwise opens the verified download.
 pub fn install(cx: &mut App) {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let rel = match &cx.default_global::<Updates>().status {
         Status::Available(r) => r.clone(),
-        _ => return,
+        _ => {
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
     };
     let Some(Asset {
         name,
@@ -577,17 +596,18 @@ pub fn install(cx: &mut App) {
         sha256,
     }) = rel.asset.clone().filter(supports_in_app_update)
     else {
+        BUSY.store(false, Ordering::SeqCst);
         let _ = open::that(&rel.page);
         return;
     };
     set_status(Status::Downloading(rel.clone(), 0.0), cx);
+    type StageOutcome = Result<(std::path::PathBuf, Option<std::path::PathBuf>)>;
     let progress = std::sync::Arc::new(parking_lot::Mutex::new(0.0f32));
     let p2 = progress.clone();
-    let result: std::sync::Arc<parking_lot::Mutex<Option<Result<std::path::PathBuf>>>> =
-        Default::default();
+    let result: std::sync::Arc<parking_lot::Mutex<Option<StageOutcome>>> = Default::default();
     let r2 = result.clone();
     std::thread::spawn(move || {
-        let res = (|| -> Result<std::path::PathBuf> {
+        let res = (|| -> StageOutcome {
             let dir = store::data_dir().join("updates");
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
@@ -613,7 +633,12 @@ pub fn install(cx: &mut App) {
                 let _ = std::fs::remove_file(&path);
                 anyhow::bail!("the download doesn't match the release checksum");
             }
-            Ok(path)
+            let extracted_root = if cfg!(windows) && name.to_ascii_lowercase().ends_with(".zip") {
+                Some(unpack_windows_portable_zip(&path)?)
+            } else {
+                None
+            };
+            Ok((path, extracted_root))
         })();
         *r2.lock() = Some(res);
     });
@@ -629,8 +654,11 @@ pub fn install(cx: &mut App) {
             let rel2 = rel.clone();
             cx.update(|cx| set_status(Status::Downloading(rel2, p), cx));
         };
+        BUSY.store(false, Ordering::SeqCst);
         cx.update(|cx| match res {
-            Ok(path) => apply_downloaded_update(&path, &rel, cx),
+            Ok((path, extracted_root)) => {
+                apply_downloaded_update(&path, extracted_root.as_deref(), &rel, cx)
+            }
             Err(e) => {
                 set_status(Status::Available(rel), cx);
                 toast(cx, format!("Update failed: {e}"));
@@ -640,7 +668,12 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-fn apply_downloaded_update(path: &std::path::Path, rel: &Release, cx: &mut App) {
+fn apply_downloaded_update(
+    path: &std::path::Path,
+    extracted_root: Option<&std::path::Path>,
+    rel: &Release,
+    cx: &mut App,
+) {
     let lower = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -648,11 +681,11 @@ fn apply_downloaded_update(path: &std::path::Path, rel: &Release, cx: &mut App) 
         .to_ascii_lowercase();
     if cfg!(windows) {
         if lower.ends_with(".exe") {
-            run_windows_installer(path, cx);
+            run_windows_installer(path, rel, cx);
             return;
         }
         if lower.ends_with(".zip") {
-            match run_windows_portable_update(path) {
+            match run_windows_portable_update(path, extracted_root) {
                 Ok(()) => {
                     store::kv_set("update_skip", "");
                     crate::os_desktop::mark_quitting();
@@ -706,7 +739,7 @@ fn apply_linux_appimage(downloaded: &std::path::Path, target: &std::path::Path) 
     Ok(())
 }
 
-fn run_windows_installer(path: &std::path::Path, cx: &mut App) {
+fn run_windows_installer(path: &std::path::Path, rel: &Release, cx: &mut App) {
     let mut c = std::process::Command::new(path);
     c.args([
         "/SILENT",
@@ -722,15 +755,14 @@ fn run_windows_installer(path: &std::path::Path, cx: &mut App) {
             crate::os_desktop::shutdown();
             cx.quit();
         }
-        Err(e) => toast(cx, format!("Could not start the installer: {e}")),
+        Err(e) => {
+            set_status(Status::Available(rel.clone()), cx);
+            toast(cx, format!("Could not start the installer: {e}"));
+        }
     }
 }
 
-fn run_windows_portable_update(zip_path: &std::path::Path) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot determine current executable path")?;
-    let target_dir = exe
-        .parent()
-        .ok_or_else(|| anyhow!("missing executable directory"))?;
+fn unpack_windows_portable_zip(zip_path: &std::path::Path) -> Result<std::path::PathBuf> {
     let work_dir = zip_path
         .parent()
         .ok_or_else(|| anyhow!("missing temp update directory"))?;
@@ -755,14 +787,31 @@ fn run_windows_portable_update(zip_path: &std::path::Path) -> Result<()> {
     anyhow::ensure!(status.success(), "Expand-Archive exited with {status}");
 
     // Locate extracted root (either direct files or a single subfolder).
-    let src_root = if extract_dir.join("wetube-stream.exe").is_file() {
-        extract_dir.clone()
+    if extract_dir.join("wetube-stream.exe").is_file() {
+        Ok(extract_dir)
     } else {
         std::fs::read_dir(&extract_dir)?
             .flatten()
             .map(|e| e.path())
             .find(|p| p.is_dir() && p.join("wetube-stream.exe").is_file())
-            .ok_or_else(|| anyhow!("wetube-stream.exe missing from portable archive"))?
+            .ok_or_else(|| anyhow!("wetube-stream.exe missing from portable archive"))
+    }
+}
+
+fn run_windows_portable_update(
+    zip_path: &std::path::Path,
+    extracted_root: Option<&std::path::Path>,
+) -> Result<()> {
+    let exe = std::env::current_exe().context("cannot determine current executable path")?;
+    let target_dir = exe
+        .parent()
+        .ok_or_else(|| anyhow!("missing executable directory"))?;
+    let work_dir = zip_path
+        .parent()
+        .ok_or_else(|| anyhow!("missing temp update directory"))?;
+    let src_root = match extracted_root {
+        Some(p) => p.to_path_buf(),
+        None => unpack_windows_portable_zip(zip_path)?,
     };
 
     let ps1 = work_dir.join("apply-portable.ps1");
@@ -773,7 +822,7 @@ for ($i = 0; $i -lt 60; $i++) {
   Start-Sleep -Milliseconds 250
 }
 if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) { exit 1 }
-Copy-Item -Path (Join-Path $SrcDir '*') -Destination $DstDir -Recurse -Force
+Get-ChildItem -LiteralPath $SrcDir -Force | Copy-Item -Destination $DstDir -Recurse -Force
 Start-Process -FilePath (Join-Path $DstDir $ExeName)
 "#;
     std::fs::write(&ps1, script)?;
@@ -983,5 +1032,24 @@ mod tests {
             "WeTubeStream-0.9.0-alpha-windows-x64-setup.exe"
         );
         assert_eq!(picked.sha256.as_deref(), Some(digest_hex.as_str()));
+    }
+
+    #[test]
+    fn parse_sha256sums_normalizes_hex_and_handles_binary_prefix() {
+        let hex_a = "AA".repeat(32);
+        let hex_b = "11".repeat(32);
+        let txt = format!(
+            "{hex_a}  wetube-stream-setup.exe\n{hex_b} *wetube-stream-portable.zip\n1234  bad.exe\n"
+        );
+        let map = super::parse_sha256sums(&txt);
+        assert_eq!(
+            map.get("wetube-stream-setup.exe").map(String::as_str),
+            Some(hex_a.to_ascii_lowercase().as_str())
+        );
+        assert_eq!(
+            map.get("wetube-stream-portable.zip").map(String::as_str),
+            Some(hex_b.to_ascii_lowercase().as_str())
+        );
+        assert!(!map.contains_key("bad.exe"));
     }
 }

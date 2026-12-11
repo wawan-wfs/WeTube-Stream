@@ -45,8 +45,31 @@ pub const FORMATS: &[(&str, &str)] = &[
     ("best", "Best available (up to 4K, large files)"),
     ("720", "Up to 720p"),
     ("480", "Up to 480p"),
-    ("audio", "Audio only"),
+    ("audio", "Audio only (M4A)"),
+    ("mp3", "Audio (MP3)"),
 ];
+
+pub(crate) fn has_active_duplicate(
+    jobs: &[Job],
+    video_id: &str,
+    format: &str,
+    clip: Option<(f64, f64)>,
+) -> bool {
+    jobs.iter().any(|j| {
+        matches!(j.status, JobStatus::Queued | JobStatus::Running)
+            && j.video.id == video_id
+            && j.format == format
+            && j.clip == clip
+    })
+}
+
+pub(crate) fn is_safe_rate_limit(rate: &str) -> bool {
+    let r = rate.trim();
+    !r.is_empty()
+        && !r.starts_with('-')
+        && r.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+}
 
 /// Starts several downloads, asking for the folder at most once.
 pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
@@ -199,6 +222,15 @@ pub fn start_clip(
 }
 
 fn enqueue_job(video: VideoItem, fmt: String, clip: Option<(f64, f64)>, cx: &mut App) {
+    if has_active_duplicate(
+        &cx.default_global::<Downloads>().jobs.lock(),
+        &video.id,
+        &fmt,
+        clip,
+    ) {
+        toast(cx, "Already in download queue");
+        return;
+    }
     // without yt-dlp only 360p (one combined stream) or audio can be saved
     if fmt != "audio" && fmt != "single" && streams::ytdlp_path().is_none() {
         if YTDLP_FETCHING.load(Ordering::SeqCst) {
@@ -346,7 +378,7 @@ fn ensure_ticking(cx: &mut App) {
                 .timer(std::time::Duration::from_millis(500))
                 .await;
             let active = cx.update(|cx| {
-                cx.refresh_windows();
+                crate::ui::app::refresh_all_pages(cx);
                 let d = cx.default_global::<Downloads>();
                 let (active, avg_progress) = {
                     let jobs = d.jobs.lock();
@@ -439,7 +471,7 @@ pub(crate) fn clip_tools_ready(has_ytdlp: bool, has_ffmpeg: bool) -> bool {
 pub(crate) fn ytdlp_extra_flags(s: &store::Settings, has_ffmpeg: bool) -> Vec<String> {
     let mut flags = Vec::new();
     let rate = s.download_rate_limit.trim();
-    if !rate.is_empty() {
+    if is_safe_rate_limit(rate) {
         flags.push("--limit-rate".into());
         flags.push(rate.into());
     }
@@ -461,7 +493,11 @@ pub(crate) fn ytdlp_extra_flags(s: &store::Settings, has_ffmpeg: bool) -> Vec<St
     flags
 }
 
-fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyhow::Result<String> {
+fn run_job(
+    job: &Job,
+    cancel: &Arc<AtomicBool>,
+    progress: &dyn Fn(f32, &str),
+) -> anyhow::Result<String> {
     let s = store::settings_snapshot();
     let dir = std::path::PathBuf::from(if s.download_dir.is_empty() {
         ".".into()
@@ -480,11 +516,16 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
     if let Some(bin) = streams::ytdlp_path() {
         let fmt = match job.format.as_str() {
             "audio" => "bestaudio[ext=m4a]/bestaudio".to_string(),
+            "mp3" => "bestaudio/best".to_string(),
             // one file with video and audio (no FFmpeg needed)
             "single" => "b".to_string(),
             "best" | "gif" => "bv*+ba/b".to_string(),
             h => format!("bv*[height<={h}]+ba/b[height<={h}]/b"),
         };
+        let mut base_extra: Vec<&str> = Vec::new();
+        if job.format == "mp3" {
+            base_extra.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+        }
         if let Some((a, b)) = job.clip {
             let section = format_ytdlp_section(a, b);
             let clip_name = format!(
@@ -496,11 +537,12 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
                 a.floor() as u64,
                 b.ceil() as u64
             );
-            let mut args = vec![
+            let mut args = base_extra.clone();
+            args.extend([
                 "--download-sections",
                 section.as_str(),
                 "--force-keyframes-at-cuts",
-            ];
+            ]);
             if job.format == "gif" {
                 args.extend(["--recode-video", "gif"]);
             }
@@ -516,12 +558,32 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
                 progress,
             );
         }
-        let res = match ytdlp_run(&bin, &dir, &url, &fmt, &s, &[], None, cancel, progress) {
+        let res = match ytdlp_run(
+            &bin,
+            &dir,
+            &url,
+            &fmt,
+            &s,
+            &base_extra,
+            None,
+            cancel,
+            progress,
+        ) {
             Err(e) if e.to_string().contains("403") && !cancel.load(Ordering::SeqCst) => {
                 // a stream URL was refused: retry preferring the HLS formats, which don't need a PO token
                 progress(0.0, "Retrying…");
                 let hls = format!("{}/{}", fmt.replace("bv*", "bv*[protocol^=m3u8]"), fmt);
-                ytdlp_run(&bin, &dir, &url, &hls, &s, &[], None, cancel, progress)
+                ytdlp_run(
+                    &bin,
+                    &dir,
+                    &url,
+                    &hls,
+                    &s,
+                    &base_extra,
+                    None,
+                    cancel,
+                    progress,
+                )
             }
             other => other,
         };
@@ -530,16 +592,10 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
                 // videos made for kids are refused to yt-dlp's default clients;
                 // the iOS client still serves them (its HLS formats need no PO token)
                 progress(0.0, "Retrying…");
+                let mut ios_extra = base_extra.clone();
+                ios_extra.extend(["--extractor-args", YTDLP_IOS]);
                 match ytdlp_run(
-                    &bin,
-                    &dir,
-                    &url,
-                    &fmt,
-                    &s,
-                    &["--extractor-args", YTDLP_IOS],
-                    None,
-                    cancel,
-                    progress,
+                    &bin, &dir, &url, &fmt, &s, &ios_extra, None, cancel, progress,
                 ) {
                     Err(e2) if e2.to_string() == "cancelled" => Err(e2),
                     Err(_) if !cancel.load(Ordering::SeqCst) => {
@@ -565,7 +621,7 @@ fn run_job(job: &Job, cancel: &AtomicBool, progress: &dyn Fn(f32, &str)) -> anyh
                                     &manifest,
                                     &fmt,
                                     &s,
-                                    &[],
+                                    &base_extra,
                                     Some(&name),
                                     cancel,
                                     progress,
@@ -597,7 +653,7 @@ fn ytdlp_run(
     s: &store::Settings,
     extra: &[&str],
     name: Option<&str>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(f32, &str),
 ) -> anyhow::Result<String> {
     {
@@ -651,6 +707,24 @@ fn ytdlp_run(
             .stderr
             .take()
             .ok_or_else(|| anyhow::anyhow!("yt-dlp stderr unavailable"))?;
+        let shared_child = Arc::new(Mutex::new(Some(child)));
+        let finished = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let sc = shared_child.clone();
+            let cancel_flag = cancel.clone();
+            let done_flag = finished.clone();
+            std::thread::spawn(move || {
+                while !done_flag.load(Ordering::SeqCst) {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        if let Some(c) = sc.lock().as_mut() {
+                            let _ = c.kill();
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            })
+        };
         let err_reader = std::thread::spawn(move || {
             let mut s = String::new();
             let _ = std::io::Read::read_to_string(&mut BufReader::new(stderr), &mut s);
@@ -661,10 +735,10 @@ fn ytdlp_run(
         let (mut phase, mut last_pct) = (0u32, 0.0f32);
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if cancel.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = err_reader.join();
-                anyhow::bail!("cancelled");
+                if let Some(c) = shared_child.lock().as_mut() {
+                    let _ = c.kill();
+                }
+                break;
             }
             if let Some(rest) = line.strip_prefix("[dl]") {
                 let mut parts = rest.trim().split('|');
@@ -694,8 +768,18 @@ fn ytdlp_run(
                 final_path = line.trim().to_string();
             }
         }
-        let status = child.wait()?;
+        finished.store(true, Ordering::SeqCst);
+        let wait_res = shared_child
+            .lock()
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp child handle missing"))?
+            .wait();
+        let _ = watcher.join();
+        let status = wait_res?;
         let err = err_reader.join().unwrap_or_default();
+        if cancel.load(Ordering::SeqCst) {
+            anyhow::bail!("cancelled");
+        }
         if !status.success() {
             let last = err
                 .lines()
@@ -1000,7 +1084,7 @@ pub fn remove(id: u64, cx: &mut App) {
         .lock()
         .retain(|j| j.id != id || matches!(j.status, JobStatus::Running | JobStatus::Queued));
     save_history(cx);
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 /// Clears every finished/failed/cancelled entry.
@@ -1010,7 +1094,7 @@ pub fn clear_history(cx: &mut App) {
         .lock()
         .retain(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued));
     save_history(cx);
-    cx.refresh_windows();
+    crate::ui::app::refresh_all_pages(cx);
 }
 
 /// Deletes the downloaded file and removes the entry.
@@ -1258,7 +1342,7 @@ fn repaint_while(flag: &'static AtomicBool, cx: &mut App) {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(250))
                 .await;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(crate::ui::app::refresh_all_pages);
         }
     })
     .detach();
@@ -1424,7 +1508,7 @@ pub fn fetch_ffmpeg(cx: &mut App) {
         FFMPEG_PCT.store(IDLE, Ordering::SeqCst);
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         cx.update(|cx| {
-            cx.refresh_windows();
+            crate::ui::app::refresh_all_pages(cx);
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {
@@ -1492,7 +1576,7 @@ pub fn fetch_ytdlp(cx: &mut App) {
         YTDLP_PCT.store(IDLE, Ordering::SeqCst);
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         cx.update(|cx| {
-            cx.refresh_windows();
+            crate::ui::app::refresh_all_pages(cx);
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {
@@ -1523,7 +1607,7 @@ mod fetch_tests {
 
 #[cfg(test)]
 mod kids_download_tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, atomic::AtomicBool};
     /// A video made for kids downloads from the iOS HLS manifest when yt-dlp gets no formats.
     /// network + yt-dlp: cargo test kids_download -- --ignored
     #[::core::prelude::v1::test]
@@ -1534,7 +1618,7 @@ mod kids_download_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let s = crate::store::settings_snapshot();
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let url = "https://www.youtube.com/watch?v=e_04ZrNroTo";
         let fmt = "bv*[height<=360]+ba/b[height<=360]/b";
         // yt-dlp alone fails, with an error that leads to the retries
@@ -1623,5 +1707,31 @@ mod clip_tests {
             super::extract_id_candidates("Video [abc123].mp4"),
             vec!["abc123"]
         );
+    }
+
+    #[test]
+    fn deduplicates_active_jobs_and_sanitizes_rate_limits() {
+        assert!(super::FORMATS.iter().any(|(k, _)| *k == "mp3"));
+        assert!(super::is_safe_rate_limit("2.5M"));
+        assert!(!super::is_safe_rate_limit("--exec=calc"));
+        assert!(!super::is_safe_rate_limit("2M --foo"));
+
+        let v = crate::api::types::VideoItem {
+            id: "vid1".into(),
+            ..Default::default()
+        };
+        let jobs = vec![super::Job {
+            id: 1,
+            video: v.clone(),
+            format: "1080".into(),
+            clip: None,
+            status: super::JobStatus::Running,
+            progress: 0.2,
+            detail: String::new(),
+            cancel: Default::default(),
+        }];
+        assert!(super::has_active_duplicate(&jobs, "vid1", "1080", None));
+        assert!(!super::has_active_duplicate(&jobs, "vid1", "mp3", None));
+        assert!(!super::has_active_duplicate(&jobs, "vid2", "1080", None));
     }
 }

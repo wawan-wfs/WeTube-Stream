@@ -187,11 +187,21 @@ pub fn register_scheme() {
             crate::api::streams::hide_window(&mut c);
             c.output().map(|o| o.status.success()).unwrap_or(false)
         };
-        if reg(&["query", &format!(r"{key}\shell\open\command"), "/ve"]) {
-            return; // registered already (by the installer or an earlier run)
-        }
         let exe = exe.to_string_lossy();
         let cmd = format!("\"{exe}\" \"%1\"");
+        let existing_cmd = {
+            let mut c = Command::new("reg");
+            c.args(["query", &format!(r"{key}\shell\open\command"), "/ve"]);
+            crate::api::streams::hide_window(&mut c);
+            c.output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        if existing_cmd.contains(cmd.as_str()) {
+            return;
+        }
         let _ = reg(&["add", key, "/ve", "/d", "URL:WeTube Stream", "/f"])
             && reg(&["add", key, "/v", "URL Protocol", "/d", "", "/f"])
             && reg(&[

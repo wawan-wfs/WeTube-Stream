@@ -39,6 +39,52 @@ pub struct Segment {
     pub uuid: String,
 }
 
+fn split_host_port(auth: &str) -> Option<(&str, Option<u16>)> {
+    if auth.is_empty() || auth.contains('@') || auth.starts_with('[') {
+        return None;
+    }
+    let (host, port) = match auth.split_once(':') {
+        Some((h, p)) => {
+            if h.is_empty() || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed: u16 = p.parse().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            (h, Some(parsed))
+        }
+        None => (auth, None),
+    };
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn is_disallowed_remote_ip(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+                    || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+            }
+        };
+    }
+    false
+}
+
 fn is_safe_sb_server(server: &str) -> bool {
     let u = server.trim();
     if u.is_empty() || !u.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
@@ -46,11 +92,19 @@ fn is_safe_sb_server(server: &str) -> bool {
     }
     if let Some(rest) = u.strip_prefix("https://") {
         let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-        return !auth.is_empty() && !auth.contains('@');
+        let Some((host, _port)) = split_host_port(auth) else {
+            return false;
+        };
+        if host.eq_ignore_ascii_case("localhost") || is_disallowed_remote_ip(host) {
+            return false;
+        }
+        return !host.starts_with('.') && !host.ends_with('.') && !host.contains("..");
     }
     if let Some(rest) = u.strip_prefix("http://") {
         let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host = auth.split(':').next().unwrap_or("");
+        let Some((host, _port)) = split_host_port(auth) else {
+            return false;
+        };
         return host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
     }
     false
@@ -71,7 +125,7 @@ pub fn sponsor_segments(
         sha_prefix(video_id),
         http::urlencode(&cats)
     );
-    let (status, v) = http::get_json_status_fast(&url)?;
+    let (status, v) = http::get_json_status_fast_no_redirect(&url)?;
     if status == 404 {
         return Ok(Vec::new());
     }
@@ -138,7 +192,7 @@ pub fn sponsor_viewed(server: &str, uuid: &str) {
         server.trim().trim_end_matches('/'),
         http::urlencode(uuid)
     );
-    let _ = http::post_json(&url, &Value::Null, &[]);
+    let _ = http::post_json_fast_no_redirect(&url, &Value::Null, &[]);
 }
 
 // ───────────────────────── DeArrow ─────────────────────────
@@ -415,7 +469,7 @@ pub fn sponsor_vote(server: &str, uuid: &str, user_id: &str, up: bool) -> Result
         super::http::urlencode(user_id),
         if up { 1 } else { 0 }
     );
-    let (status, _) = super::http::post_json_status(&url, &serde_json::json!({}), &[])?;
+    let (status, _) = super::http::post_json_status_no_redirect(&url, &serde_json::json!({}), &[])?;
     if status >= 400 {
         anyhow::bail!("server answered {status}");
     }
@@ -453,7 +507,7 @@ pub fn sponsor_user_info(server: &str, private_id: &str) -> Result<SbUserInfo> {
         server.trim().trim_end_matches('/'),
         http::urlencode(private_id)
     );
-    let (status, v) = http::get_json_status_fast(&url)?;
+    let (status, v) = http::get_json_status_fast_no_redirect(&url)?;
     if status == 404 {
         // a fresh ID that never submitted anything
         return Ok(SbUserInfo::default());
@@ -500,5 +554,36 @@ pub fn compact_count(n: u64) -> String {
         0..=999 => n.to_string(),
         1_000..=999_999 => format!("{:.1}K", n as f64 / 1e3).replace(".0K", "K"),
         _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn safe_sb_server_blocks_userinfo_and_private_targets() {
+        assert!(is_safe_sb_server("https://sponsor.ajay.app"));
+        assert!(is_safe_sb_server("https://sponsor.ajay.app:443/"));
+        assert!(is_safe_sb_server("http://localhost:8080"));
+        assert!(is_safe_sb_server("http://127.0.0.1:9999"));
+        assert!(!is_safe_sb_server("http://localhost:80@attacker.example"));
+        assert!(!is_safe_sb_server("https://user@sponsor.ajay.app"));
+        assert!(!is_safe_sb_server("http://sponsor.ajay.app"));
+        assert!(!is_safe_sb_server("https://127.0.0.1/sb"));
+        assert!(!is_safe_sb_server("https://192.168.1.10/sb"));
+        assert!(!is_safe_sb_server("https://169.254.169.254/latest"));
+        assert!(!is_safe_sb_server("https://sponsor.ajay.app:notaport"));
+    }
+
+    #[test]
+    fn formatting_helpers_handle_boundaries() {
+        assert_eq!(format_saved_minutes(-5.0), "0 minutes");
+        assert_eq!(format_saved_minutes(61.0), "1 hour 1 minute");
+        assert_eq!(format_saved_minutes(1500.0), "1 day 1 hour");
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(1000), "1K");
+        assert_eq!(compact_count(1500), "1.5K");
+        assert_eq!(compact_count(2_000_000), "2M");
     }
 }

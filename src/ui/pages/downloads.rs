@@ -147,6 +147,7 @@ pub struct DownloadsPage {
     favorites: HashSet<String>,
     playlists: Vec<LocalMusicPlaylist>,
     cached_stats: Option<(String, usize, usize, u64, std::time::Instant)>,
+    stats_loading: bool,
     _music_sub: Subscription,
 }
 
@@ -178,17 +179,28 @@ impl DownloadsPage {
             }
         });
         let open_music = OPEN_MUSIC_TAB.swap(false, std::sync::atomic::Ordering::SeqCst);
-        Self {
+        let page = Self {
             scroll: ScrollHandle::new(),
             filter: if open_music { 4 } else { 0 },
-            music_tracks: scan_local_audio_tracks(&dir),
+            music_tracks: Vec::new(),
             music_search,
             music_subfilter: 0,
             favorites: load_music_favorites(),
             playlists: load_music_playlists(),
             cached_stats: None,
+            stats_loading: false,
             _music_sub: music_sub,
-        }
+        };
+        let dir2 = dir.clone();
+        cx.spawn(async move |this, cx| {
+            let tracks = crate::ui::blocking(move || scan_local_audio_tracks(&dir2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.music_tracks = tracks;
+                cx.notify();
+            });
+        })
+        .detach();
+        page
     }
 
     pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
@@ -198,18 +210,25 @@ impl DownloadsPage {
             .is_focused(window)
     }
 
-    fn refresh_music(&mut self) {
-        let dir = store::settings_snapshot().download_dir.clone();
-        self.music_tracks = scan_local_audio_tracks(&dir);
+    fn refresh_music(&mut self, cx: &mut Context<Self>) {
         self.favorites = load_music_favorites();
         self.playlists = load_music_playlists();
+        let dir = store::settings_snapshot().download_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let tracks = crate::ui::blocking(move || scan_local_audio_tracks(&dir)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.music_tracks = tracks;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
 impl Render for DownloadsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if OPEN_MUSIC_TAB.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            self.refresh_music();
+            self.refresh_music(cx);
             self.filter = 4;
         }
         let p = pal(cx);
@@ -513,7 +532,7 @@ impl Render for DownloadsPage {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh_music();
+                    this.refresh_music(cx);
                     this.filter = 4;
                     cx.notify();
                 })),
@@ -730,7 +749,7 @@ impl Render for DownloadsPage {
                         .child(
                             pill("mg-rescan", Some("refresh-cw"), "Rescan", cx).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.refresh_music();
+                                    this.refresh_music(cx);
                                     cx.notify();
                                 }),
                             ),
@@ -835,28 +854,25 @@ impl Render for DownloadsPage {
                                         }
                                         let pw2 = page_w.clone();
                                         let tp2 = track_path.clone();
-                                        items.push(MenuItem::new("plus", "Create new playlist…", move |_, cx| {
-                                            let Some(w) = crate::ui::app::main_window(cx) else { return };
+                                        items.push(MenuItem::new("plus", "Create new playlist…", move |window, cx| {
                                             let pw3 = pw2.clone();
                                             let tp3 = tp2.clone();
-                                            let _ = w.update(cx, |_, window, cx| {
-                                                prompt_text("New Music Playlist", "Playlist name", window, cx, move |name, _, cx| {
-                                                    let clean = name.trim().to_string();
-                                                    if clean.is_empty() {
-                                                        return;
-                                                    }
-                                                    if let Some(page) = pw3.upgrade() {
-                                                        page.update(cx, |this, cx| {
-                                                            this.playlists.push(LocalMusicPlaylist {
-                                                                name: clean.clone(),
-                                                                tracks: vec![tp3.clone()],
-                                                            });
-                                                            save_music_playlists(&this.playlists);
-                                                            cx.notify();
+                                            prompt_text("New Music Playlist", "Playlist name", window, cx, move |name, _, cx| {
+                                                let clean = name.trim().to_string();
+                                                if clean.is_empty() {
+                                                    return;
+                                                }
+                                                if let Some(page) = pw3.upgrade() {
+                                                    page.update(cx, |this, cx| {
+                                                        this.playlists.push(LocalMusicPlaylist {
+                                                            name: clean.clone(),
+                                                            tracks: vec![tp3.clone()],
                                                         });
-                                                    }
-                                                    toast(cx, format!("Added to “{clean}”"));
-                                                });
+                                                        save_music_playlists(&this.playlists);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                toast(cx, format!("Added to “{clean}”"));
                                             });
                                         }));
                                         open_menu(ev.position(), items, window, cx);
@@ -915,10 +931,11 @@ impl Render for DownloadsPage {
                                                     s.download_dir_chosen = true;
                                                 });
                                                 let _ = this.update(cx, |this, cx| {
-                                                    this.refresh_music();
+                                                    this.cached_stats = None;
+                                                    this.refresh_music(cx);
                                                     cx.notify();
                                                 });
-                                                cx.update(|cx| cx.refresh_windows());
+                                                cx.update(crate::ui::app::refresh_all_pages);
                                             }
                                         })
                                         .detach();
@@ -938,22 +955,35 @@ impl Render for DownloadsPage {
                             }
                             None => true,
                         };
-                        if need_refresh {
-                            let (file_n, file_bytes) = dir_storage_stats(&dir);
-                            self.cached_stats = Some((
-                                dir.clone(),
-                                done_n,
-                                file_n,
-                                file_bytes,
-                                std::time::Instant::now(),
-                            ));
+                        let dir_label = dir.clone();
+                        if need_refresh && !self.stats_loading {
+                            self.stats_loading = true;
+                            let dir_q = dir.clone();
+                            cx.spawn(async move |this, cx| {
+                                let (file_n, file_bytes) =
+                                    crate::ui::blocking(move || dir_storage_stats(&dir_q)).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.stats_loading = false;
+                                    this.cached_stats = Some((
+                                        dir,
+                                        done_n,
+                                        file_n,
+                                        file_bytes,
+                                        std::time::Instant::now(),
+                                    ));
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         }
-                        let (_, _, file_n, file_bytes, _) =
-                            self.cached_stats.as_ref().expect("just populated");
-                        let file_n = *file_n;
-                        let sz = store::format_bytes(*file_bytes);
+                        let (file_n, file_bytes) = self
+                            .cached_stats
+                            .as_ref()
+                            .map(|(_, _, n, b, _)| (*n, *b))
+                            .unwrap_or((0, 0));
+                        let sz = store::format_bytes(file_bytes);
                         div().text_sm().text_color(p.text2).child(format!(
-                            "Saving to {dir} ({file_n} files • {sz}). Engine: {}",
+                            "Saving to {dir_label} ({file_n} files • {sz}). Engine: {}",
                             if ytdlp { "yt-dlp (all qualities, SponsorBlock chapters)" } else { "built-in (combined 360p/720p or audio only — install yt-dlp for more)" }
                         ))
                     })

@@ -359,6 +359,10 @@ pub fn parse_srv3_xml(raw: &str) -> Vec<TranscriptCue> {
         };
         let attrs = &after_open[..gt];
         let body_and_tail = &after_open[gt + 1..];
+        if attrs.trim_end().ends_with('/') {
+            rest = body_and_tail;
+            continue;
+        }
         let Some(close) = body_and_tail.find("</p>") else {
             break;
         };
@@ -390,6 +394,10 @@ pub fn parse_legacy_xml(raw: &str) -> Vec<TranscriptCue> {
         };
         let attrs = &after_open[..gt];
         let body_and_tail = &after_open[gt + 1..];
+        if attrs.trim_end().ends_with('/') {
+            rest = body_and_tail;
+            continue;
+        }
         let Some(close) = body_and_tail.find("</text>") else {
             break;
         };
@@ -507,7 +515,8 @@ pub fn format_transcript_export(cues: &[TranscriptCue], title: &str, fmt: &str) 
 #[cfg(test)]
 mod tests {
     use super::{
-        format_transcript_text, is_safe_caption_url, parse_srv3_xml, parse_transcript, parse_vtt,
+        format_transcript_text, is_safe_caption_url, parse_legacy_xml, parse_srv3_xml,
+        parse_transcript, parse_vtt,
     };
 
     #[test]
@@ -608,5 +617,20 @@ line C
         let cues = parse_srv3_xml(srv3);
         assert_eq!(cues.len(), 1);
         assert!((cues[0].end - 3.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn xml_parsers_skip_self_closing_elements_cleanly() {
+        let srv3 = r#"<timedtext format="3"><body><p t="1000" d="500"/><p t="2000" d="1000">Spoken line</p></body></timedtext>"#;
+        let scues = parse_srv3_xml(srv3);
+        assert_eq!(scues.len(), 1);
+        assert!((scues[0].start - 2.0).abs() < 0.01);
+        assert_eq!(scues[0].text, "Spoken line");
+
+        let legacy = r#"<transcript><text start="1.0" dur="0.5"/><text start="3.5" dur="1.5">Legacy line</text></transcript>"#;
+        let xcues = parse_legacy_xml(legacy);
+        assert_eq!(xcues.len(), 1);
+        assert!((xcues[0].start - 3.5).abs() < 0.01);
+        assert_eq!(xcues[0].text, "Legacy line");
     }
 }

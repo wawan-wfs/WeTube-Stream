@@ -360,7 +360,6 @@ fun DownloadsScreen(
                                 onDelete = { pendingDelete = item }
                             )
                         }
-                        item { Spacer(Modifier.height(104.dp)) }
                     }
                 }
             }

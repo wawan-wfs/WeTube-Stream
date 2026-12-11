@@ -808,7 +808,7 @@ impl Render for LibraryPage {
                         cx,
                         |name, _, cx| {
                             store::playlist_create(&name);
-                            cx.refresh_windows();
+                            crate::ui::app::refresh_all_pages(cx);
                         },
                     );
                 })
@@ -976,7 +976,7 @@ impl Render for LibraryPage {
                                                         .update(cx, |p, _| {
                                                             p.refresh_note_markers()
                                                         });
-                                                    cx.refresh_windows();
+                                                    crate::ui::app::refresh_all_pages(cx);
                                                 }),
                                             ),
                                     )

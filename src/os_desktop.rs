@@ -59,7 +59,7 @@ mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
     const WM_APP: u32 = 0x8000;
     const WM_TRAY: u32 = WM_APP + 1;
@@ -74,7 +74,7 @@ mod win {
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_HOTKEY: u32 = 0x0312;
 
-    const HWND_MESSAGE: isize = -3;
+    static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
     const SW_HIDE: i32 = 0;
     const SW_SHOW: i32 = 5;
@@ -198,6 +198,7 @@ mod win {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn RegisterClassW(wc: *const WndClassW) -> u16;
+        fn RegisterWindowMessageW(name: *const u16) -> u32;
         fn CreateWindowExW(
             ex_style: u32,
             class_name: *const u16,
@@ -596,7 +597,8 @@ mod win {
             WM_TRAY => {
                 let ev = (lparam as u32) & 0xFFFF;
                 match ev {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => emit(DesktopEvent::ToggleWindow),
+                    WM_LBUTTONUP => emit(DesktopEvent::ToggleWindow),
+                    WM_LBUTTONDBLCLK => emit(DesktopEvent::ShowWindow),
                     WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_tray_menu(hwnd) },
                     _ => {}
                 }
@@ -628,7 +630,15 @@ mod win {
                 HOST_HWND.store(0, Ordering::SeqCst);
                 0
             },
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            _ => {
+                let tc = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+                if tc != 0 && msg == tc {
+                    RT.with(|rt| rt.borrow_mut().tray_added = false);
+                    unsafe { sync_tray(hwnd) };
+                    return 0;
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
     }
 
@@ -654,6 +664,9 @@ mod win {
                     lpsz_class_name: cls.as_ptr(),
                 };
                 RegisterClassW(&wc);
+                let tc_name = utf16_z("TaskbarCreated");
+                TASKBAR_CREATED_MSG
+                    .store(RegisterWindowMessageW(tc_name.as_ptr()), Ordering::SeqCst);
                 let hwnd = CreateWindowExW(
                     0,
                     cls.as_ptr(),
@@ -663,7 +676,7 @@ mod win {
                     0,
                     0,
                     0,
-                    HWND_MESSAGE,
+                    0,
                     0,
                     inst,
                     std::ptr::null_mut(),

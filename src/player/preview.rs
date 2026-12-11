@@ -239,10 +239,22 @@ impl Preview {
             while let Some(ev) = rx.next().await {
                 let mut frame = false;
                 let mut started = false;
+                let mut next_pos: Option<f64> = None;
+                let mut next_dur: Option<f64> = None;
                 for e in std::iter::once(ev).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
                     match e {
                         MpvEvent::Frame => frame = true,
                         MpvEvent::PlaybackRestart => started = true,
+                        MpvEvent::Prop("time-pos", super::mpv::PropValue::Double(t)) => {
+                            if t.is_finite() {
+                                next_pos = Some(t.max(0.0));
+                            }
+                        }
+                        MpvEvent::Prop("duration", super::mpv::PropValue::Double(d)) => {
+                            if d.is_finite() {
+                                next_dur = Some(d.max(0.0));
+                            }
+                        }
                         MpvEvent::Shutdown => return,
                         _ => {}
                     }
@@ -250,6 +262,14 @@ impl Preview {
                 let ok = this.update(cx, |p, cx| {
                     if started {
                         p.ready = p.id.is_some();
+                    }
+                    if p.ready {
+                        if let Some(t) = next_pos {
+                            p.pos = t;
+                        }
+                        if let Some(d) = next_dur {
+                            p.dur = d;
+                        }
                     }
                     if frame {
                         p.on_frame(cx);
@@ -293,8 +313,6 @@ impl Preview {
             // a late frame of the previous video
             return;
         }
-        self.pos = m.get_f64("time-pos").unwrap_or(self.pos);
-        self.dur = m.get_f64("duration").unwrap_or(self.dur);
         if self.id.is_none() {
             return;
         }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,7 +88,8 @@ fun PlaylistScreen(
     onBlockChannel: (channelId: String, channelName: String) -> Unit,
     onCastToDesktop: ((VideoItem) -> Unit)? = null,
     onQueueOnDesktop: ((VideoItem) -> Unit)? = null,
-    hideViewCounts: Boolean = false
+    hideViewCounts: Boolean = false,
+    defaultQuality: Int = 720
 ) {
     val scope = rememberCoroutineScope()
     var payload by remember(playlistId) { mutableStateOf<OnlinePlaylistPayload?>(null) }
@@ -97,6 +100,27 @@ fun PlaylistScreen(
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
     var statusNotice by remember(playlistId) { mutableStateOf<String?>(null) }
     var loadGen by remember(playlistId) { mutableIntStateOf(0) }
+    var showDownloadAllDialog by remember(playlistId) { mutableStateOf(false) }
+
+    fun enqueuePlaylistAll(quality: Int, audioOnly: Boolean, audioFormat: String) {
+        val vids = payload?.videos.orEmpty()
+        var count = 0
+        vids.forEach { v ->
+            if (downloadManager.findCompletedForVideo(v.id) == null &&
+                downloadManager.findActiveForVideo(v.id) == null
+            ) {
+                downloadManager.enqueueDownload(
+                    video = v,
+                    quality = quality,
+                    audioOnly = audioOnly,
+                    audioFormat = audioFormat
+                )
+                count++
+            }
+        }
+        statusNotice = tr("mobile.queued_downloads").replace("{n}", count.toString())
+        showDownloadAllDialog = false
+    }
 
     fun loadMore(manualRetry: Boolean = false) {
         val tok = payload?.continuation ?: return
@@ -323,18 +347,7 @@ fun PlaylistScreen(
                                     Text(tr("mobile.save_playlist"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        var count = 0
-                                        pl.videos.forEach { v ->
-                                            if (downloadManager.findCompletedForVideo(v.id) == null &&
-                                                downloadManager.findActiveForVideo(v.id) == null
-                                            ) {
-                                                downloadManager.enqueueDownload(v, 720, false)
-                                                count++
-                                            }
-                                        }
-                                        statusNotice = tr("mobile.queued_downloads").replace("{n}", count.toString())
-                                    },
+                                    onClick = { showDownloadAllDialog = true },
                                     enabled = pl.videos.isNotEmpty(),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
@@ -490,5 +503,41 @@ fun PlaylistScreen(
                 }
             }
         }
+    }
+
+    if (showDownloadAllDialog && payload != null) {
+        val videoQuality = if (defaultQuality > 0) defaultQuality else 720
+        AlertDialog(
+            onDismissRequest = { showDownloadAllDialog = false },
+            title = { Text(tr("mobile.download_all")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { enqueuePlaylistAll(quality = videoQuality, audioOnly = false, audioFormat = "m4a") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("MP4 (${videoQuality}p)")
+                    }
+                    OutlinedButton(
+                        onClick = { enqueuePlaylistAll(quality = videoQuality, audioOnly = true, audioFormat = "mp3") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("${tr("player.audio_only")} (MP3)")
+                    }
+                    OutlinedButton(
+                        onClick = { enqueuePlaylistAll(quality = videoQuality, audioOnly = true, audioFormat = "m4a") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("${tr("player.audio_only")} (M4A)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showDownloadAllDialog = false }) {
+                    Text(tr("common.cancel"))
+                }
+            }
+        )
     }
 }

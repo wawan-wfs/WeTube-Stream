@@ -131,14 +131,15 @@ pub fn close(window: &mut Window, cx: &mut App) {
 
 pub fn return_to_watch(window: &mut Window, cx: &mut App) {
     let vid = player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
+    let main = crate::ui::app::main_window(cx);
     close(window, cx);
-    let main = cx.windows().into_iter().find(|w| Some(*w) != handle(cx));
     if let Some(main) = main {
         let _ = main.update(cx, |_, win, cx| {
+            crate::os_desktop::show_main_window(win);
             crate::ui::app::restore_window(win);
             win.activate_window();
             if let Some(id) = vid {
-                crate::ui::app::navigate(
+                crate::ui::app::navigate_direct(
                     crate::ui::app::Route::Watch {
                         id,
                         playlist: None,

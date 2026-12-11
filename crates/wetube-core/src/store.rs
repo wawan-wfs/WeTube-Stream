@@ -17,6 +17,9 @@ pub fn incognito() -> bool {
 
 pub fn set_incognito(on: bool) {
     INCOGNITO.store(on, Ordering::Relaxed);
+    if on {
+        crate::api::web::reset_reporter();
+    }
 }
 
 pub fn toggle_incognito() -> bool {
@@ -410,7 +413,11 @@ pub(crate) fn merge_settings_value(cur: &Settings, raw: serde_json::Value) -> Se
 fn write_settings_file(s: &Settings) -> Result<()> {
     let path = settings_file();
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+    let bytes = serde_json::to_vec_pretty(s)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, &bytes)?;
+    let _ = f.sync_all();
+    drop(f);
     std::fs::rename(&tmp, &path)?;
     Ok(())
 }
@@ -480,6 +487,24 @@ fn normalize_settings(s: &mut Settings) {
     if s.remote_port == 0 {
         s.remote_port = 38422;
     }
+    if !s.sb_min_duration.is_finite() {
+        s.sb_min_duration = 0.0;
+    } else {
+        s.sb_min_duration = s.sb_min_duration.clamp(0.0, 60.0);
+    }
+    if !s.volume.is_finite() {
+        s.volume = 100.0;
+    } else {
+        s.volume = s.volume.clamp(0.0, 200.0);
+    }
+    if !s.thumb_radius.is_finite() {
+        s.thumb_radius = 0.0;
+    } else {
+        s.thumb_radius = s.thumb_radius.clamp(0.0, 24.0);
+    }
+    if !s.proxy.trim().is_empty() && crate::api::http::ensure_valid_proxy(&s.proxy).is_err() {
+        s.proxy.clear();
+    }
 }
 
 pub fn normalize_settings_in_place(s: &mut Settings) {
@@ -537,6 +562,10 @@ static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 pub fn set_data_dir(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
     let _ = DATA_DIR_OVERRIDE.set(dir);
+}
+
+pub fn is_data_dir_override_set() -> bool {
+    DATA_DIR_OVERRIDE.get().is_some()
 }
 
 pub fn data_dir() -> PathBuf {
@@ -953,10 +982,15 @@ pub fn profiles() -> Vec<Profile> {
 
 pub fn create_profile(name: &str, color: u32) -> i64 {
     let conn = db().lock();
-    let _ = conn.execute(
-        "INSERT INTO profiles(name, color) VALUES (?1, ?2)",
-        params![name, color as i64],
-    );
+    if conn
+        .execute(
+            "INSERT INTO profiles(name, color) VALUES (?1, ?2)",
+            params![name, color as i64],
+        )
+        .is_err()
+    {
+        return 0;
+    }
     conn.last_insert_rowid()
 }
 
@@ -1058,9 +1092,6 @@ pub fn history_progress(video_id: &str, progress: f64, duration: f64) {
         "UPDATE history SET progress=?2, duration=?3 WHERE video_id=?1",
         params![video_id, clean_progress, clean_duration],
     );
-    if clean_progress >= 30.0 {
-        continue_watching_undismiss(video_id);
-    }
 }
 
 /// Inserts or updates a history entry during backup restore, preserving `watched_at`
@@ -1332,10 +1363,15 @@ pub fn playlists() -> Vec<LocalPlaylist> {
 
 pub fn playlist_create(name: &str) -> i64 {
     let conn = db().lock();
-    let _ = conn.execute(
-        "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
-        params![name, crate::api::json::now()],
-    );
+    if conn
+        .execute(
+            "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
+            params![name, crate::api::json::now()],
+        )
+        .is_err()
+    {
+        return 0;
+    }
     conn.last_insert_rowid()
 }
 
@@ -1685,10 +1721,15 @@ pub fn video_note_add(v: &VideoItem, timestamp_secs: f64, note: &str) -> i64 {
     } else {
         v.thumbnail.clone()
     };
-    let _ = conn.execute(
-        "INSERT INTO video_notes(video_id, video_title, channel_name, thumbnail, timestamp_secs, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![v.id, v.title, v.channel_name, thumb, ts, body, crate::api::json::now()],
-    );
+    if conn
+        .execute(
+            "INSERT INTO video_notes(video_id, video_title, channel_name, thumbnail, timestamp_secs, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![v.id, v.title, v.channel_name, thumb, ts, body, crate::api::json::now()],
+        )
+        .is_err()
+    {
+        return 0;
+    }
     conn.last_insert_rowid()
 }
 
@@ -1803,13 +1844,28 @@ pub fn watch_insights() -> WatchInsights {
     compute_watch_insights(&history_list("", 5000), crate::api::json::now())
 }
 
-fn cw_dismissed_map() -> HashMap<String, i64> {
-    kv_get("cw_dismissed")
-        .and_then(|raw| serde_json::from_str::<HashMap<String, i64>>(&raw).ok())
-        .unwrap_or_default()
+fn read_cw_dismissed_locked(conn: &Connection) -> HashMap<String, i64> {
+    conn.query_row("SELECT value FROM kv WHERE key='cw_dismissed'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str::<HashMap<String, i64>>(&raw).ok())
+    .unwrap_or_default()
 }
 
-fn save_cw_dismissed_map(mut map: HashMap<String, i64>) {
+fn cw_dismissed_map() -> HashMap<String, i64> {
+    let conn = db().lock();
+    read_cw_dismissed_locked(&conn)
+}
+
+fn cw_dismissed_modify(f: impl FnOnce(&mut HashMap<String, i64>) -> bool) {
+    let conn = db().lock();
+    let mut map = read_cw_dismissed_locked(&conn);
+    if !f(&mut map) {
+        return;
+    }
     if map.len() > 250 {
         let mut entries: Vec<(String, i64)> = map.into_iter().collect();
         entries.sort_by_key(|(_, ts)| std::cmp::Reverse(*ts));
@@ -1817,7 +1873,10 @@ fn save_cw_dismissed_map(mut map: HashMap<String, i64>) {
         map = entries.into_iter().collect();
     }
     if let Ok(json) = serde_json::to_string(&map) {
-        kv_set("cw_dismissed", &json);
+        let _ = conn.execute(
+            "INSERT INTO kv(key, value) VALUES('cw_dismissed', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [json],
+        );
     }
 }
 
@@ -1825,16 +1884,16 @@ pub fn continue_watching_dismiss(video_id: &str) {
     if video_id.trim().is_empty() {
         return;
     }
-    let mut map = cw_dismissed_map();
-    map.insert(video_id.to_string(), crate::api::json::now());
-    save_cw_dismissed_map(map);
+    let vid = video_id.to_string();
+    let now = crate::api::json::now();
+    cw_dismissed_modify(|map| {
+        map.insert(vid, now);
+        true
+    });
 }
 
 pub fn continue_watching_undismiss(video_id: &str) {
-    let mut map = cw_dismissed_map();
-    if map.remove(video_id).is_some() {
-        save_cw_dismissed_map(map);
-    }
+    cw_dismissed_modify(|map| map.remove(video_id).is_some());
 }
 
 pub fn continue_watching_candidates_with_dismissed(

@@ -393,7 +393,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && watchOpenState && playerController.isPlaying) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            watchOpenState &&
+            playerController.isPlaying &&
+            !playerController.audioOnly
+        ) {
             enterPipIfPossible()
         }
     }
@@ -487,6 +491,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (!backgroundPlayEnabled && !isInPictureInPictureMode && !isChangingConfigurations) {
             playerController.pause()
+            playerController.flushWatchStopOnBackground()
         }
     }
 

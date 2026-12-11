@@ -377,9 +377,9 @@ fun WatchScreen(
         WeTubeRepository.getNotes(vid).onSuccess { notes = it }
     }
 
-    LaunchedEffect(controlsVisible, controller.isPlaying, isScrubbing) {
+    LaunchedEffect(controlsVisible, controller.isPlaying, isScrubbing, settings.controlsHideMs) {
         if (controlsVisible && controller.isPlaying && !isScrubbing) {
-            delay(3500)
+            delay(settings.controlsHideMs.coerceIn(1000L, 15000L))
             controlsVisible = false
         }
     }
@@ -457,6 +457,15 @@ fun WatchScreen(
     }
 
     val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    var lastHandledEndedSeq by remember { mutableIntStateOf(controller.endedEventSeq) }
+    LaunchedEffect(controller.endedEventSeq) {
+        if (controller.endedEventSeq > lastHandledEndedSeq) {
+            lastHandledEndedSeq = controller.endedEventSeq
+            if (settings.exitFullscreenAtEnd && currentIsFullscreen && !controller.repeatOne && !controller.autoplayNext) {
+                onSetFullscreen(false)
+            }
+        }
+    }
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) {
             val win = (context as? Activity)?.window
@@ -941,9 +950,6 @@ fun WatchScreen(
         return
     }
 
-    val totalMs = controller.durationMs.coerceAtLeast(1L)
-    val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-    val bufferedFraction = (controller.bufferedPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     val swipeThresholdPx = with(density) { 80.dp.toPx() }
 
     val playerBox: @Composable (Modifier) -> Unit = { frameWrapper ->
@@ -1350,53 +1356,13 @@ fun WatchScreen(
                     }
                 }
 
-                val activeSubtitle = controller.activeSubtitleText()
-                if (!activeSubtitle.isNullOrBlank()) {
-                    val captionBottomPad = when {
-                        isFullscreen && controlsVisible -> 84.dp
-                        isFullscreen -> 24.dp
-                        controlsVisible -> 56.dp
-                        else -> 12.dp
-                    }
-                    val scale = settings.captionSize.coerceIn(50, 220) / 100f
-                    val capFontSize = ((if (isFullscreen) 18f else 13f) * scale).sp
-                    val capLineHeight = ((if (isFullscreen) 24f else 18f) * scale).sp
-                    val capFontFamily = when (settings.captionFont) {
-                        "serif" -> FontFamily.Serif
-                        "mono" -> FontFamily.Monospace
-                        else -> FontFamily.SansSerif
-                    }
-                    val capColor = Color((0xFF000000L or (settings.captionColor and 0xFFFFFFL)).toInt())
-                    val bgAlpha = (settings.captionBgOpacity.coerceIn(0, 100) / 100f)
-                    val capShadow = when (settings.captionEdge) {
-                        "none" -> null
-                        "shadow", "outline-shadow" -> Shadow(Color.Black, Offset(1.5f, 1.5f), 4f)
-                        else -> Shadow(Color.Black, Offset(1f, 1f), 2f)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(start = 16.dp, end = 16.dp, bottom = captionBottomPad),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            color = Color.Black.copy(alpha = bgAlpha),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = activeSubtitle,
-                                color = capColor,
-                                fontSize = capFontSize,
-                                lineHeight = capLineHeight,
-                                fontFamily = capFontFamily,
-                                style = TextStyle(shadow = capShadow),
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
+                WatchSubtitleOverlay(
+                    controller = controller,
+                    settings = settings,
+                    isFullscreen = isFullscreen,
+                    controlsVisible = controlsVisible,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
 
                 val jumpTarget = if (!screenLocked) controller.jumpAheadTargetSecs() else null
                 if (jumpTarget != null && controller.error == null && !controller.loading) {
@@ -1451,20 +1417,10 @@ fun WatchScreen(
 
                 // Always-visible razor-thin 2dp progress hairline at bottom when controls are hidden (portrait)
                 if (!controlsVisible && !isFullscreen && controller.error == null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(Color(0x44FFFFFF))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(playedFraction)
-                                .height(2.dp)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
+                    WatchProgressHairline(
+                        controller = controller,
+                        modifier = Modifier.align(Alignment.BottomStart)
+                    )
                 }
 
                 // Official YouTube overlay with smooth fade
@@ -1592,10 +1548,36 @@ fun WatchScreen(
                         }
 
                         // Bottom controls + authentic YouTube thin scrubber
-                        val shownFrac = if (dragFrac >= 0f) dragFrac else playedFraction
-                        val shownPosMs = (shownFrac * totalMs).toLong()
-
-                        Column(
+                        WatchScrubberOverlay(
+                            controller = controller,
+                            bundle = bundle,
+                            settings = settings,
+                            isFullscreen = isFullscreen,
+                            dragFrac = dragFrac,
+                            onScrubStart = { isScrubbing = true },
+                            onScrubChange = { frac -> dragFrac = frac },
+                            onScrubEnd = { frac, totalMs ->
+                                isScrubbing = false
+                                dragFrac = -1f
+                                controller.seekToMs((frac * totalMs).toLong())
+                            },
+                            onOpenChapters = {
+                                if (isFullscreen) {
+                                    fullscreenDrawerTab = 0
+                                    showFullscreenDrawer = true
+                                } else {
+                                    showChaptersSheet = true
+                                }
+                            },
+                            onLockScreen = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                screenLocked = true
+                                unlockHintVisible = true
+                                controlsVisible = false
+                            },
+                            onEnterPip = onEnterPip,
+                            onToggleFullscreen = { onSetFullscreen(!isFullscreen) },
+                            tr = tr,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
@@ -1604,127 +1586,7 @@ fun WatchScreen(
                                     end = if (isFullscreen) 16.dp else 10.dp,
                                     bottom = if (isFullscreen) 10.dp else 2.dp
                                 )
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (bundle?.isLive == true) {
-                                    Surface(
-                                        color = YouTubeColors.LiveRed,
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier
-                                            .padding(start = 2.dp)
-                                            .clickable { controller.seekToLive() }
-                                    ) {
-                                        Text(
-                                            "● ${tr("mobile.live").uppercase()}",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = "${fmtSecs(shownPosMs / 1000L)} / ${fmtSecs(totalMs / 1000L)}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(start = 2.dp)
-                                    )
-                                }
-                                val currentSecs = shownPosMs / 1000L
-                                val chapterList = bundle?.chapters.orEmpty()
-                                val activeChapter = if (!settings.hideChapters && chapterList.isNotEmpty()) {
-                                    chapterList.lastOrNull { it.startSecs.toLong() <= currentSecs }
-                                        ?: chapterList.first()
-                                } else null
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    activeChapter?.let { ch ->
-                                        Surface(
-                                            color = Color(0x77000000),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.clickable {
-                                                if (isFullscreen) {
-                                                    fullscreenDrawerTab = 0
-                                                    showFullscreenDrawer = true
-                                                } else {
-                                                    showChaptersSheet = true
-                                                }
-                                            }
-                                        ) {
-                                            Text(
-                                                text = "• ${ch.title} ›",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                if (isFullscreen) {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            screenLocked = true
-                                            unlockHintVisible = true
-                                            controlsVisible = false
-                                        },
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Lock,
-                                            contentDescription = tr("mobile.lock_screen"),
-                                            tint = Color.White,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-                                if (!isFullscreen) {
-                                    IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
-                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = tr("mobile.pip"), tint = Color.White, modifier = Modifier.size(19.dp))
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { onSetFullscreen(!isFullscreen) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                        contentDescription = tr("mobile.fullscreen"),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-
-                            YouTubeSeekBar(
-                                playedFraction = shownFrac,
-                                bufferedFraction = bufferedFraction,
-                                durationSecs = totalMs / 1000.0,
-                                segments = bundle?.sponsorSegments.orEmpty(),
-                                chapters = bundle?.chapters.orEmpty(),
-                                heatmap = bundle?.heatmap.orEmpty(),
-                                storyboard = bundle?.storyboard,
-                                showHeatmap = settings.showHeatmap,
-                                showStoryboard = settings.showStoryboard,
-                                onScrubStart = { isScrubbing = true },
-                                onScrubChange = { frac -> dragFrac = frac },
-                                onScrubEnd = { frac ->
-                                    isScrubbing = false
-                                    dragFrac = -1f
-                                    controller.seekToMs((frac * totalMs).toLong())
-                                }
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -3482,6 +3344,7 @@ private fun TimestampLinkText(
     onSeekSecs: (Double) -> Unit
 ) {
     val context = LocalContext.current
+    val currentOnSeek by rememberUpdatedState(onSeekSecs)
     val annotated = remember(text, linkColor, context) {
         val tokenRegex = Regex("""(https?://[^\s<>\[\]()"]+)|(?<![\d:])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?![\d:])""")
         buildAnnotatedString {
@@ -3519,7 +3382,7 @@ private fun TimestampLinkText(
                         LinkAnnotation.Clickable(
                             tag = m.value,
                             styles = TextLinkStyles(style = SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold)),
-                            linkInteractionListener = { onSeekSecs(totalSecs) }
+                            linkInteractionListener = { currentOnSeek(totalSecs) }
                         )
                     ) {
                         append(m.value)
@@ -3816,5 +3679,211 @@ private fun SettingSheetItem(
         Spacer(Modifier.width(16.dp))
         Text(title, fontSize = 15.sp, modifier = Modifier.weight(1f))
         Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun WatchSubtitleOverlay(
+    controller: PlayerController,
+    settings: AppSettings,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val activeSubtitle = controller.activeSubtitleText()
+    if (activeSubtitle.isNullOrBlank()) return
+    val captionBottomPad = when {
+        isFullscreen && controlsVisible -> 84.dp
+        isFullscreen -> 24.dp
+        controlsVisible -> 56.dp
+        else -> 12.dp
+    }
+    val scale = settings.captionSize.coerceIn(50, 220) / 100f
+    val capFontSize = ((if (isFullscreen) 18f else 13f) * scale).sp
+    val capLineHeight = ((if (isFullscreen) 24f else 18f) * scale).sp
+    val capFontFamily = when (settings.captionFont) {
+        "serif" -> FontFamily.Serif
+        "mono" -> FontFamily.Monospace
+        else -> FontFamily.SansSerif
+    }
+    val capColor = Color((0xFF000000L or (settings.captionColor and 0xFFFFFFL)).toInt())
+    val bgAlpha = (settings.captionBgOpacity.coerceIn(0, 100) / 100f)
+    val capShadow = when (settings.captionEdge) {
+        "none" -> null
+        "shadow", "outline-shadow" -> Shadow(Color.Black, Offset(1.5f, 1.5f), 4f)
+        else -> Shadow(Color.Black, Offset(1f, 1f), 2f)
+    }
+    Box(
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, bottom = captionBottomPad),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color.Black.copy(alpha = bgAlpha),
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Text(
+                text = activeSubtitle,
+                color = capColor,
+                fontSize = capFontSize,
+                lineHeight = capLineHeight,
+                fontFamily = capFontFamily,
+                style = TextStyle(shadow = capShadow),
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WatchProgressHairline(
+    controller: PlayerController,
+    modifier: Modifier = Modifier
+) {
+    val totalMs = controller.durationMs.coerceAtLeast(1L)
+    val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(Color(0x44FFFFFF))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(playedFraction)
+                .height(2.dp)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+    }
+}
+
+@Composable
+private fun WatchScrubberOverlay(
+    controller: PlayerController,
+    bundle: com.wfsproject.wetubestream.core.WatchBundle?,
+    settings: AppSettings,
+    isFullscreen: Boolean,
+    dragFrac: Float,
+    onScrubStart: () -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float, Long) -> Unit,
+    onOpenChapters: () -> Unit,
+    onLockScreen: () -> Unit,
+    onEnterPip: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    tr: (String) -> String,
+    modifier: Modifier = Modifier
+) {
+    val totalMs = controller.durationMs.coerceAtLeast(1L)
+    val playedFraction = (controller.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val bufferedFraction = (controller.bufferedPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val shownFrac = if (dragFrac >= 0f) dragFrac else playedFraction
+    val shownPosMs = (shownFrac * totalMs).toLong()
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (bundle?.isLive == true) {
+                Surface(
+                    color = YouTubeColors.LiveRed,
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .clickable { controller.seekToLive() }
+                ) {
+                    Text(
+                        "● ${tr("mobile.live").uppercase()}",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "${fmtSecs(shownPosMs / 1000L)} / ${fmtSecs(totalMs / 1000L)}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 2.dp)
+                )
+            }
+            val currentSecs = shownPosMs / 1000L
+            val chapterList = bundle?.chapters.orEmpty()
+            val activeChapter = if (!settings.hideChapters && chapterList.isNotEmpty()) {
+                chapterList.lastOrNull { it.startSecs.toLong() <= currentSecs }
+                    ?: chapterList.first()
+            } else null
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                activeChapter?.let { ch ->
+                    Surface(
+                        color = Color(0x77000000),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.clickable(onClick = onOpenChapters)
+                    ) {
+                        Text(
+                            text = "• ${ch.title} ›",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            if (isFullscreen) {
+                IconButton(
+                    onClick = onLockScreen,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = tr("mobile.lock_screen"),
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            if (!isFullscreen) {
+                IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.PictureInPictureAlt, contentDescription = tr("mobile.pip"), tint = Color.White, modifier = Modifier.size(19.dp))
+                }
+            }
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = tr("mobile.fullscreen"),
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        YouTubeSeekBar(
+            playedFraction = shownFrac,
+            bufferedFraction = bufferedFraction,
+            durationSecs = totalMs / 1000.0,
+            segments = bundle?.sponsorSegments.orEmpty(),
+            chapters = bundle?.chapters.orEmpty(),
+            heatmap = bundle?.heatmap.orEmpty(),
+            storyboard = bundle?.storyboard,
+            showHeatmap = settings.showHeatmap,
+            showStoryboard = settings.showStoryboard,
+            onScrubStart = onScrubStart,
+            onScrubChange = onScrubChange,
+            onScrubEnd = { frac -> onScrubEnd(frac, totalMs) }
+        )
     }
 }

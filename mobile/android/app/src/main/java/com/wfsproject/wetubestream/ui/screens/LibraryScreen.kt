@@ -186,8 +186,6 @@ fun LibraryScreen(
 
     LaunchedEffect(refreshEpoch, progressRevision) { refreshAll() }
 
-    BackHandler(enabled = showFullHistory && selectedPlaylist == null) { showFullHistory = false }
-
     val selPlaylist = selectedPlaylist
     BackHandler(enabled = selPlaylist != null) { selectedPlaylist = null }
     if (selPlaylist != null) {
@@ -415,7 +413,7 @@ fun LibraryScreen(
         return
     }
 
-    BackHandler(enabled = showFullHistory) { showFullHistory = false }
+    BackHandler(enabled = showFullHistory && selectedPlaylist == null) { showFullHistory = false }
     if (showFullHistory) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -564,7 +562,7 @@ fun LibraryScreen(
         return
     }
 
-    val downloadedCount = downloadManager.items.count { it.status == DownloadStatus.COMPLETED }
+    val downloadedCount = downloadManager.completedByVideoId.size
     val storageLabel = DownloadManager.formatBytes(downloadManager.totalStorageBytes())
 
     if (initialLoading && history.isEmpty() && playlists.isEmpty()) {

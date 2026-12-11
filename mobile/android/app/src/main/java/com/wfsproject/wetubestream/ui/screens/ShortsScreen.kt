@@ -189,8 +189,9 @@ fun ShortsScreen(
             controller.endBoost2x()
             controller.setLooping(false)
             val curVid = controller.activeBundle?.video?.id
+            val reqVid = controller.lastRequestedVideoId
             val ownsActive = (curVid != null && (curVid == lastRequestedShortId || shorts.any { it.id == curVid })) ||
-                (lastRequestedShortId != null && controller.loading && curVid == null)
+                (lastRequestedShortId != null && (reqVid == lastRequestedShortId || (reqVid == null && controller.loading && curVid == null)))
             if (!handingOffToWatch && ownsActive) {
                 controller.stopAndClear()
             }

@@ -737,6 +737,15 @@ fun SettingsScreen(
                         ToggleSettingRow(tr("mobile.auto_advance"), settings.shortsAutoadvance) { v ->
                             onPatchSettings { put("shorts_autoadvance", v) }
                         }
+                        ToggleSettingRow(tr("mobile.autoplay_next"), settings.autoplayNext) { v ->
+                            onPatchSettings { put("autoplay_next", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.exit_fullscreen_at_end"), settings.exitFullscreenAtEnd) { v ->
+                            onPatchSettings { put("exit_fullscreen_at_end", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.original_audio"), settings.originalAudio) { v ->
+                            onPatchSettings { put("original_audio", v) }
+                        }
                         Spacer(Modifier.height(10.dp))
                         Text(tr("mobile.default_speed"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Spacer(Modifier.height(6.dp))
@@ -758,6 +767,18 @@ fun SettingsScreen(
                                     label = lbl,
                                     selected = kotlin.math.abs(settings.seekStep - sec) < 0.5,
                                     onClick = { onPatchSettings { put("seek_step", sec) } }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.controls_hide_delay"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1500L to "1.5s", 2500L to "2.5s", 3500L to "3.5s", 5000L to "5s", 8000L to "8s").forEach { (ms, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = kotlin.math.abs(settings.controlsHideMs - ms) < 250L,
+                                    onClick = { onPatchSettings { put("controls_hide_ms", ms) } }
                                 )
                             }
                         }
@@ -913,6 +934,9 @@ fun SettingsScreen(
                         ToggleSettingRow(tr("mobile.sb_autoskip"), settings.sponsorblock) { v ->
                             onPatchSettings { put("sponsorblock", v) }
                         }
+                        ToggleSettingRow(tr("mobile.sb_notify"), settings.sbNotify) { v ->
+                            onPatchSettings { put("sb_notify", v) }
+                        }
                         ToggleSettingRow(tr("mobile.dearrow_titles"), settings.dearrowTitles) { v ->
                             onPatchSettings { put("dearrow_titles", v) }
                         }
@@ -950,6 +974,18 @@ fun SettingsScreen(
                                             })
                                         }
                                     }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.sb_min_duration"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.0 to "0s", 2.0 to "2s", 5.0 to "5s", 10.0 to "10s").forEach { (secs, lbl) ->
+                                YouTubeCategoryChip(
+                                    label = lbl,
+                                    selected = kotlin.math.abs(settings.sbMinDuration - secs) < 0.25,
+                                    onClick = { onPatchSettings { put("sb_min_duration", secs) } }
                                 )
                             }
                         }
@@ -1023,6 +1059,9 @@ fun SettingsScreen(
                         }
                         ToggleSettingRow(tr("mobile.hide_live"), settings.hideLive) { v ->
                             onPatchSettings { put("hide_live", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.hide_upcoming"), settings.hideUpcoming) { v ->
+                            onPatchSettings { put("hide_upcoming", v) }
                         }
                         ToggleSettingRow(tr("mobile.hide_watched_feed"), settings.hideWatchedInFeed) { v ->
                             onPatchSettings { put("hide_watched_in_feed", v) }
@@ -1121,6 +1160,9 @@ fun SettingsScreen(
                         }
                         ToggleSettingRow(tr("mobile.save_history"), settings.historyEnabled) { v ->
                             onPatchSettings { put("history_enabled", v) }
+                        }
+                        ToggleSettingRow(tr("mobile.save_search_history"), settings.searchHistoryEnabled) { v ->
+                            onPatchSettings { put("search_history_enabled", v) }
                         }
                         ToggleSettingRow(tr("mobile.ipv4_only"), settings.ipv4Only) { v ->
                             onPatchSettings { put("ipv4_only", v) }

@@ -126,7 +126,7 @@ class DownloadManager(context: Context) {
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val pausedJobs = ConcurrentHashMap.newKeySet<Job>()
     private val cancellingJobs = ConcurrentHashMap.newKeySet<Job>()
-    private val activeConnections = ConcurrentHashMap<Job, MutableSet<HttpURLConnection>>()
+    private val activeConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
     private val lastNotifyMs = ConcurrentHashMap<String, Long>()
     private val downloadSemaphore = Semaphore(permits = 2)
     private val stateLock = Any()
@@ -386,9 +386,9 @@ class DownloadManager(context: Context) {
         }
     }
 
-    private fun closeJobConnections(job: Job?) {
-        if (job == null) return
-        activeConnections.remove(job)?.forEach { conn ->
+    private fun closeJobConnections(downloadId: String) {
+        if (downloadId.isBlank()) return
+        activeConnections.remove(downloadId)?.forEach { conn ->
             runCatching { conn.disconnect() }
         }
     }
@@ -532,7 +532,7 @@ class DownloadManager(context: Context) {
         completedByVideoId[videoId]
 
     fun findActiveForVideo(videoId: String): DownloadItem? =
-        snapshotItems().firstOrNull {
+        items.firstOrNull {
             it.videoId == videoId &&
                 (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED)
         }
@@ -647,9 +647,9 @@ class DownloadManager(context: Context) {
         pausedIds.add(id)
         jobs.remove(id)?.let { job ->
             pausedJobs.add(job)
-            closeJobConnections(job)
             job.cancel()
         }
+        closeJobConnections(id)
         updateItem(id) {
             val paused = it.copy(status = DownloadStatus.PAUSED, errorMessage = null)
             postDownloadNotification(paused)
@@ -743,9 +743,9 @@ class DownloadManager(context: Context) {
         val runningJob = jobs.remove(id)
         if (runningJob != null) {
             cancellingJobs.add(runningJob)
-            closeJobConnections(runningJob)
             runningJob.cancel()
         }
+        closeJobConnections(id)
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         updateItem(id) {
             it.copy(status = DownloadStatus.CANCELLED, errorMessage = "Cancelled")
@@ -767,9 +767,9 @@ class DownloadManager(context: Context) {
         val runningJob = jobs.remove(id)
         if (runningJob != null) {
             cancellingJobs.add(runningJob)
-            closeJobConnections(runningJob)
             runningJob.cancel()
         }
+        closeJobConnections(id)
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
         val item = snapshotItems().firstOrNull { it.id == id }
         removeFromIndex(id)
@@ -812,10 +812,10 @@ class DownloadManager(context: Context) {
             }
         }
         wifiCallback = null
-        jobs.values.forEach {
-            cancellingJobs.add(it)
-            closeJobConnections(it)
-            it.cancel()
+        jobs.forEach { (id, job) ->
+            cancellingJobs.add(job)
+            closeJobConnections(id)
+            job.cancel()
         }
         jobs.clear()
         scope.cancel()
@@ -919,6 +919,10 @@ class DownloadManager(context: Context) {
                 }
                 throw ce
             } catch (e: Throwable) {
+                val curJob = coroutineContext[Job]
+                if (curJob != null && (cancellingJobs.contains(curJob) || curJob.isCancelled)) {
+                    return@launch
+                }
                 if (pausedIds.remove(id)) {
                     updateItem(id) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
                 } else {
@@ -933,7 +937,9 @@ class DownloadManager(context: Context) {
                 }
             } finally {
                 val curJob = coroutineContext[Job]
-                closeJobConnections(curJob)
+                if (curJob == null || jobs[id] == null || jobs[id] == curJob) {
+                    closeJobConnections(id)
+                }
                 if (curJob != null) {
                     pausedJobs.remove(curJob)
                     cancellingJobs.remove(curJob)
@@ -1031,6 +1037,7 @@ class DownloadManager(context: Context) {
                 downloadSingleFile(
                     url = vUrl,
                     target = vTmp,
+                    downloadId = id,
                     onBytes = { downloaded, total ->
                         val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.65f else 0.1f
                         updateItem(id, persistImmediately = false) {
@@ -1045,6 +1052,7 @@ class DownloadManager(context: Context) {
             downloadSingleFile(
                 url = aUrl,
                 target = aTmp,
+                downloadId = id,
                 onBytes = { downloaded, total ->
                     val p = 0.65f + (if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.25f else 0.1f)
                     updateItem(id, persistImmediately = false) {
@@ -1092,6 +1100,7 @@ class DownloadManager(context: Context) {
 
     private suspend fun downloadAudioWithExport(initial: DownloadItem, bundle: WatchBundle, dir: File) {
         val id = initial.id
+        val myJob = coroutineContext[Job]
         val wantMp3 = initial.audioFormat.equals("mp3", ignoreCase = true)
         val rawSource = File(dir, "raw_audio.tmp")
         val assembledM4aFile = File(dir, "raw_assembled.m4a")
@@ -1102,6 +1111,7 @@ class DownloadManager(context: Context) {
             downloadSingleFile(
                 url = directUrl,
                 target = rawSource,
+                downloadId = id,
                 onBytes = { downloaded, total ->
                     val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * scale else 0.1f
                     updateItem(id, persistImmediately = false) {
@@ -1110,12 +1120,12 @@ class DownloadManager(context: Context) {
                         updated
                     }
                 },
-                preservePartOnCancel = { pausedIds.contains(id) }
+                preservePartOnCancel = { pausedIds.contains(id) || (myJob != null && pausedJobs.contains(myJob)) }
             )
         } else {
             // Fallback to HLS audio stream assembly when direct progressive audio isn't exposed
             val masterUrl = bundle.hlsUrl ?: error("No downloadable audio stream URL available")
-            val masterText = fetchTextWithRetry(masterUrl)
+            val masterText = fetchTextWithRetry(masterUrl, id)
             val lines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val audioEntry = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA") && it.contains("TYPE=AUDIO") }
             var audioUri = audioEntry?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
@@ -1135,7 +1145,7 @@ class DownloadManager(context: Context) {
                 }
             }
             val resolvedPlUrl = audioUri ?: masterUrl
-            val plText = if (resolvedPlUrl == masterUrl) masterText else fetchTextWithRetry(resolvedPlUrl)
+            val plText = if (resolvedPlUrl == masterUrl) masterText else fetchTextWithRetry(resolvedPlUrl, id)
             val (localLines, segTasks) = rewriteMediaPlaylist(plText, resolvedPlUrl, "a")
             executeSegmentTasks(id, dir, segTasks)
             val myJob = coroutineContext[Job]
@@ -1243,12 +1253,14 @@ class DownloadManager(context: Context) {
         }
         val actualLabel = if (audioOnly) "M4A" else "${actualQuality}p MP4"
 
+        val myJob = coroutineContext[Job]
         val ext = if (audioOnly) "m4a" else "mp4"
         val mime = if (audioOnly) "audio/mp4" else "video/mp4"
         val outFile = File(dir, "media.$ext")
         downloadSingleFile(
             url = url,
             target = outFile,
+            downloadId = id,
             onBytes = { downloaded, total ->
                 val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                 updateItem(id, persistImmediately = false) {
@@ -1257,7 +1269,7 @@ class DownloadManager(context: Context) {
                     updated
                 }
             },
-            preservePartOnCancel = { pausedIds.contains(id) }
+            preservePartOnCancel = { pausedIds.contains(id) || (myJob != null && pausedJobs.contains(myJob)) }
         )
         exportCompletedMedia(
             id = id,
@@ -1271,18 +1283,9 @@ class DownloadManager(context: Context) {
         )
     }
 
-    private fun parseHlsHeightClass(streamInfLine: String): Int {
-        val res = extractAttr(streamInfLine, "RESOLUTION") ?: return 0
-        val parts = res.split('x', 'X')
-        if (parts.size != 2) return 0
-        val w = parts[0].toIntOrNull() ?: return 0
-        val h = parts[1].toIntOrNull() ?: return 0
-        return minOf(w, h)
-    }
-
     private suspend fun downloadHls(id: String, bundle: WatchBundle, dir: File, audioOnly: Boolean, targetQuality: Int) {
         val masterUrl = bundle.hlsUrl ?: error("Missing HLS manifest")
-        val masterText = fetchTextWithRetry(masterUrl)
+        val masterText = fetchTextWithRetry(masterUrl, id)
         val masterLines = masterText.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
         if (masterText.contains("#EXT-X-STREAM-INF")) {
@@ -1325,7 +1328,7 @@ class DownloadManager(context: Context) {
             val audioPlaylistUrl = audioMediaLine?.let { extractAttr(it, "URI") }?.let { resolveRelativeUrl(masterUrl, it) }
 
             if (audioOnly && !audioPlaylistUrl.isNullOrBlank()) {
-                val audioPlText = fetchTextWithRetry(audioPlaylistUrl)
+                val audioPlText = fetchTextWithRetry(audioPlaylistUrl, id)
                 val (localAudioLines, segTasks) = rewriteMediaPlaylist(audioPlText, audioPlaylistUrl, "a")
                 executeSegmentTasks(id, dir, segTasks)
                 val audioM3u8 = File(dir, "audio.m3u8")
@@ -1344,11 +1347,11 @@ class DownloadManager(context: Context) {
 
             val vidUrl = videoPlaylistUrl ?: error("No video variant in HLS playlist")
             val chosenHeight = chosen?.third?.takeIf { it > 0 } ?: targetQuality
-            val videoPlText = fetchTextWithRetry(vidUrl)
+            val videoPlText = fetchTextWithRetry(vidUrl, id)
             val (localVideoLines, videoTasks) = rewriteMediaPlaylist(videoPlText, vidUrl, "v")
 
             val audioPair = audioPlaylistUrl?.let { aUrl ->
-                val aText = fetchTextWithRetry(aUrl)
+                val aText = fetchTextWithRetry(aUrl, id)
                 rewriteMediaPlaylist(aText, aUrl, "a")
             }
 
@@ -1433,21 +1436,59 @@ class DownloadManager(context: Context) {
             executeSegmentTasks(id, dir, tasks)
             val plFile = File(dir, "media.m3u8")
             plFile.writeText(localLines.joinToString("\n") + "\n")
-            updateItem(id) {
-                it.copy(
-                    status = DownloadStatus.COMPLETED,
-                    progress = 1f,
-                    localPlayPath = plFile.absolutePath,
-                    isHlsLocal = true,
-                    errorMessage = null
+            val chosenHeight = if (targetQuality > 0) targetQuality else 720
+            val mRaw = File(dir, "hls_m.tmp")
+            val mp4Out = File(dir, "media.mp4")
+            val hlsJob = coroutineContext[Job]
+            val hasInitMap = localLines.any { it.trim().startsWith("#EXT-X-MAP") }
+            val remuxed = withContext(Dispatchers.IO) {
+                MediaStorageExporter.remuxHlsTracksToMp4(
+                    dir = dir,
+                    localVideoLines = localLines,
+                    localAudioLines = null,
+                    outMp4 = mp4Out,
+                    shouldCancel = { !coroutineContext.isActive || (hlsJob != null && hlsJob.isCancelled) }
+                ) || (!hasInitMap && run {
+                    val okV = MediaStorageExporter.concatSegmentsToFile(dir, localLines, mRaw)
+                    okV && MediaStorageExporter.remuxToMp4(mRaw, null, mp4Out)
+                })
+            }
+            runCatching { mRaw.delete() }
+            ensureJobStillActive(id, hlsJob)
+            if (remuxed) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".ts") || f.name.endsWith(".m3u8") || f.name.startsWith("m_init_")) {
+                        runCatching { f.delete() }
+                    }
+                }
+                exportCompletedMedia(
+                    id = id,
+                    dir = dir,
+                    mediaFile = mp4Out,
+                    ext = "mp4",
+                    mimeType = "video/mp4",
+                    audioOnly = false,
+                    actualQuality = chosenHeight,
+                    qualityLabel = "${chosenHeight}p MP4"
                 )
+            } else {
+                runCatching { mp4Out.delete() }
+                updateItem(id) {
+                    it.copy(
+                        status = DownloadStatus.COMPLETED,
+                        progress = 1f,
+                        localPlayPath = plFile.absolutePath,
+                        isHlsLocal = true,
+                        errorMessage = null
+                    )
+                }
             }
         }
     }
 
-    private data class SegmentTask(val url: String, val filename: String)
+    internal data class SegmentTask(val url: String, val filename: String)
 
-    private fun rewriteMediaPlaylist(
+    internal fun rewriteMediaPlaylist(
         text: String,
         baseUrl: String,
         prefix: String
@@ -1481,6 +1522,7 @@ class DownloadManager(context: Context) {
 
     private suspend fun executeSegmentTasks(id: String, dir: File, tasks: List<SegmentTask>) {
         if (tasks.isEmpty()) error("Playlist contained zero downloadable segments")
+        val parentJob = coroutineContext[Job]
         val total = tasks.size
         val doneCounter = AtomicInteger(0)
         val totalBytes = AtomicLong(0L)
@@ -1499,7 +1541,10 @@ class DownloadManager(context: Context) {
                             downloadSingleFile(
                                 url = task.url,
                                 target = out,
-                                preservePartOnCancel = { pausedIds.contains(id) },
+                                downloadId = id,
+                                preservePartOnCancel = {
+                                    pausedIds.contains(id) || (parentJob != null && pausedJobs.contains(parentJob))
+                                },
                                 onBytes = null
                             )
                         }
@@ -1529,7 +1574,8 @@ class DownloadManager(context: Context) {
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         rangeHeader: String? = null,
-        ownerJob: Job? = null
+        ownerJob: Job? = null,
+        downloadId: String? = null
     ): HttpURLConnection {
         var cur = initialUrl
         repeat(6) {
@@ -1549,10 +1595,10 @@ class DownloadManager(context: Context) {
                 if (loc.isNullOrBlank()) error("Empty redirect location")
                 cur = URI(cur).resolve(loc).toString()
             } else {
-                if (ownerJob != null) {
-                    activeConnections.computeIfAbsent(ownerJob) { ConcurrentHashMap.newKeySet() }.add(conn)
-                    if (ownerJob.isCancelled) {
-                        activeConnections[ownerJob]?.remove(conn)
+                if (!downloadId.isNullOrBlank()) {
+                    activeConnections.computeIfAbsent(downloadId) { ConcurrentHashMap.newKeySet() }.add(conn)
+                    if (ownerJob?.isCancelled == true || pausedIds.contains(downloadId) || (ownerJob != null && cancellingJobs.contains(ownerJob))) {
+                        activeConnections[downloadId]?.remove(conn)
                         conn.disconnect()
                         throw CancellationException("Download cancelled")
                     }
@@ -1563,14 +1609,20 @@ class DownloadManager(context: Context) {
         error("Too many redirects during download")
     }
 
-    private suspend fun fetchTextWithRetry(url: String): String = withContext(Dispatchers.IO) {
+    private suspend fun fetchTextWithRetry(url: String, downloadId: String? = null): String = withContext(Dispatchers.IO) {
         val ownerJob = coroutineContext[Job]
         require(isSafeDownloadUrl(url)) { "Unsafe URL scheme or host for download" }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContext.ensureActive()
             val result = try {
-                val conn = openValidatedConnection(url, connectTimeoutMs = 15_000, readTimeoutMs = 30_000, ownerJob = ownerJob)
+                val conn = openValidatedConnection(
+                    url,
+                    connectTimeoutMs = 15_000,
+                    readTimeoutMs = 30_000,
+                    ownerJob = ownerJob,
+                    downloadId = downloadId
+                )
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299) error("HTTP $code")
@@ -1579,7 +1631,7 @@ class DownloadManager(context: Context) {
                     }
                     Result.success(text)
                 } finally {
-                    if (ownerJob != null) activeConnections[ownerJob]?.remove(conn)
+                    if (!downloadId.isNullOrBlank()) activeConnections[downloadId]?.remove(conn)
                     conn.disconnect()
                 }
             } catch (ce: CancellationException) {
@@ -1597,6 +1649,7 @@ class DownloadManager(context: Context) {
     private suspend fun downloadSingleFile(
         url: String,
         target: File,
+        downloadId: String? = null,
         onBytes: ((Long, Long) -> Unit)? = null,
         preservePartOnCancel: () -> Boolean = { false }
     ) = withContext(Dispatchers.IO) {
@@ -1614,7 +1667,8 @@ class DownloadManager(context: Context) {
                     connectTimeoutMs = 15_000,
                     readTimeoutMs = 45_000,
                     rangeHeader = range,
-                    ownerJob = ownerJob
+                    ownerJob = ownerJob,
+                    downloadId = downloadId
                 )
                 try {
                     val code = conn.responseCode
@@ -1662,7 +1716,7 @@ class DownloadManager(context: Context) {
                     }
                     Result.success(Unit)
                 } finally {
-                    if (ownerJob != null) activeConnections[ownerJob]?.remove(conn)
+                    if (!downloadId.isNullOrBlank()) activeConnections[downloadId]?.remove(conn)
                     conn.disconnect()
                 }
             } catch (ce: CancellationException) {
@@ -1683,25 +1737,6 @@ class DownloadManager(context: Context) {
         throw lastErr ?: IllegalStateException("Download failed")
     }
 
-    private fun extractAttr(line: String, key: String): String? {
-        val pattern = Regex("""(?:^|[,:])$key=("([^"]*)"|([^,\s]*))""")
-        val m = pattern.find(line) ?: return null
-        return m.groups[2]?.value ?: m.groups[3]?.value
-    }
-
-    private fun replaceAttr(line: String, key: String, newValue: String): String {
-        val quoted = Regex("""($key=")[^"]*(")""")
-        if (quoted.containsMatchIn(line)) {
-            return quoted.replaceFirst(line, "$1$newValue$2")
-        }
-        return line
-    }
-
-    private fun resolveRelativeUrl(baseUrl: String, ref: String): String {
-        if (ref.startsWith("http://") || ref.startsWith("https://")) return ref
-        return runCatching { URI(baseUrl).resolve(ref).toString() }.getOrDefault(ref)
-    }
-
     companion object {
         private const val CHANNEL_ID = "wetube_downloads"
         private val ALLOWED_HTTPS_DOMAINS = listOf(
@@ -1711,6 +1746,34 @@ class DownloadManager(context: Context) {
             "ggpht.com",
             "googleusercontent.com"
         )
+
+        internal fun parseHlsHeightClass(streamInfLine: String): Int {
+            val res = extractAttr(streamInfLine, "RESOLUTION") ?: return 0
+            val parts = res.split('x', 'X')
+            if (parts.size != 2) return 0
+            val w = parts[0].toIntOrNull() ?: return 0
+            val h = parts[1].toIntOrNull() ?: return 0
+            return minOf(w, h)
+        }
+
+        internal fun extractAttr(line: String, key: String): String? {
+            val pattern = Regex("""(?:^|[,:])$key=("([^"]*)"|([^,\s]*))""")
+            val m = pattern.find(line) ?: return null
+            return m.groups[2]?.value ?: m.groups[3]?.value
+        }
+
+        internal fun replaceAttr(line: String, key: String, newValue: String): String {
+            val quoted = Regex("""($key=")[^"]*(")""")
+            if (quoted.containsMatchIn(line)) {
+                return quoted.replaceFirst(line, "$1$newValue$2")
+            }
+            return line
+        }
+
+        internal fun resolveRelativeUrl(baseUrl: String, ref: String): String {
+            if (ref.startsWith("http://") || ref.startsWith("https://")) return ref
+            return runCatching { URI(baseUrl).resolve(ref).toString() }.getOrDefault(ref)
+        }
 
         internal fun isSafeDownloadUrl(url: String): Boolean {
             val trimmed = url.trim()

@@ -391,20 +391,20 @@ impl Render for ChannelPage {
                                             items.push(MenuItem::new("circle-check", "Unblock channel", move |_, cx| {
                                                 let id = info3.id.clone();
                                                 store::update_settings(|s| s.blocked_channels.retain(|(i, _)| *i != id));
-                                                cx.refresh_windows();
+                                                crate::ui::app::refresh_all_pages(cx);
                                             }));
                                         } else {
                                             items.push(MenuItem::new("ban", "Block channel (hide everywhere)", move |_, cx| {
                                                 let (id, name) = (info3.id.clone(), info3.name.clone());
                                                 store::update_settings(|s| s.blocked_channels.push((id, name)));
-                                                cx.refresh_windows();
+                                                crate::ui::app::refresh_all_pages(cx);
                                             }));
                                         }
                                         if store::speed_reset_available(&info2.id) {
                                             let id = info2.id.clone();
                                             items.push(MenuItem::new("gauge", "Reset remembered speed", move |_, cx| {
                                                 store::clear_channel_speed(&id);
-                                                cx.refresh_windows();
+                                                crate::ui::app::refresh_all_pages(cx);
                                             }));
                                         }
                                         open_menu(ev.position(), items, window, cx);

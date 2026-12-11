@@ -579,6 +579,7 @@ impl Player {
             Ok(m) => {
                 self.mpv = Some(m.clone());
                 self.apply_audio_filters();
+                self.clear_sb_mute();
                 self.apply_video_tuning();
                 cx.spawn(async move |this, cx| {
                     use futures::StreamExt;
@@ -1099,6 +1100,7 @@ impl Player {
         self.sub_delay = 0.0;
         self.secondary_caption = None;
         self.note_markers.clear();
+        self.clear_sb_mute();
         self.apply_video_tuning();
         self.apply_sync();
         self.time = 0.0;
@@ -1150,28 +1152,37 @@ impl Player {
             self.load_annotations(cx);
         }
         cx.spawn(async move |this, cx| {
-            let id2 = id.clone();
-            let streams_fut = blocking(move || streams::get_streams(&id2));
-            let id3 = id.clone();
             let sb = s.clone();
-            let seg_fut = blocking(move || {
-                if !sb.sponsorblock {
-                    return Vec::new();
-                }
-                let cats: Vec<String> = sb
-                    .sb_actions
-                    .iter()
-                    .filter(|(_, a)| a.as_str() != "off")
-                    .map(|(c, _)| c.clone())
-                    .collect();
-                services::sponsor_segments(&id3, &sb.sponsorblock_server, &cats).unwrap_or_default()
-            });
-            let (res, segs) = futures::join!(streams_fut, seg_fut);
+            let id_sb = id.clone();
+            if sb.sponsorblock {
+                let this_sb = this.clone();
+                cx.spawn(async move |cx| {
+                    let segs = blocking(move || {
+                        let cats: Vec<String> = sb
+                            .sb_actions
+                            .iter()
+                            .filter(|(_, a)| a.as_str() != "off")
+                            .map(|(c, _)| c.clone())
+                            .collect();
+                        services::sponsor_segments(&id_sb, &sb.sponsorblock_server, &cats)
+                            .unwrap_or_default()
+                    })
+                    .await;
+                    let _ = this_sb.update(cx, |p, cx| {
+                        if p.load_serial == serial {
+                            p.segments = segs;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            let id2 = id.clone();
+            let res = blocking(move || streams::get_streams(&id2)).await;
             let _ = this.update(cx, |p, cx| {
                 if p.load_serial != serial {
                     return;
                 }
-                p.segments = segs;
                 match res {
                     Ok(info) => {
                         let info = Arc::new(info);
@@ -1300,7 +1311,11 @@ impl Player {
             || (info.video.is_empty() && info.muxed.is_empty())
         {
             let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-            let max_h = if info.hls_only { hls_max } else { 0 };
+            let max_h = if info.hls_only || info.is_live {
+                hls_max
+            } else {
+                0
+            };
             info.hls_url.as_deref().and_then(|u| {
                 crate::player::proxy::local_hls(u, max_h, audio.as_deref(), self.audio_only)
             })
@@ -1526,6 +1541,8 @@ impl Player {
         self.time = 0.0;
         self.duration = video.duration_secs.unwrap_or(0) as f64;
         self.paused = false;
+        self.muted_by_sb = false;
+        mpv.set_flag("mute", self.muted);
         mpv.set("vid", "auto");
         mpv.set("video-rotate", "0");
         mpv.set_f64("video-zoom", 0.0);
@@ -1576,6 +1593,13 @@ impl Player {
         let Some(m) = &self.mpv else { return };
         m.set_f64("audio-delay", self.audio_delay);
         m.set_f64("sub-delay", self.sub_delay);
+    }
+
+    fn clear_sb_mute(&mut self) {
+        self.muted_by_sb = false;
+        if let Some(m) = &self.mpv {
+            m.set_flag("mute", self.muted);
+        }
     }
 
     pub fn set_picture(&mut self, brightness: f64, contrast: f64, saturation: f64, gamma: f64) {
@@ -1911,6 +1935,7 @@ impl Player {
             m.set("hwdec", if s.hwdec { "auto-copy" } else { "no" });
         }
         self.apply_audio_filters();
+        self.clear_sb_mute();
         self.apply_video_tuning();
         self.apply_sync();
         self.apply_caption_style();
@@ -2047,6 +2072,13 @@ impl Player {
         store::update_settings(|s| s.audio_only = on);
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
+        }
+        if self.local_file.is_some() {
+            if let Some(m) = &self.mpv {
+                m.set("vid", if on { "no" } else { "auto" });
+            }
+            cx.notify();
+            return;
         }
         let t = self.time;
         self.load_current(Some(t), true, cx);
@@ -2381,6 +2413,10 @@ impl Player {
     }
 
     pub fn screenshot(&mut self, cx: &mut Context<Self>) {
+        if self.audio_only {
+            toast(cx, "Screenshots are disabled in Audio Only mode");
+            return;
+        }
         if let Some(m) = &self.mpv {
             let dir = dirs::picture_dir()
                 .unwrap_or_else(std::env::temp_dir)
@@ -2401,8 +2437,12 @@ impl Player {
                     }
                 })
                 .collect();
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
             let name = format!(
-                "{}-{}.png",
+                "{}-{}-{millis}.png",
                 if safe_id.is_empty() {
                     "frame"
                 } else {
@@ -2411,8 +2451,10 @@ impl Player {
                 self.time as u64
             );
             let path = dir.join(name);
-            let _ = m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]);
-            toast(cx, format!("Screenshot saved to {}", path.display()));
+            match m.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]) {
+                Ok(_) => toast(cx, format!("Screenshot saved to {}", path.display())),
+                Err(e) => toast(cx, format!("Screenshot failed: {e}")),
+            }
         }
     }
 
@@ -2424,6 +2466,10 @@ impl Player {
             crate::api::web::report_stop(&v.id, self.time);
         }
         self.load_serial += 1;
+        self.muted_by_sb = false;
+        if let Some(m) = &self.mpv {
+            m.set_flag("mute", self.muted);
+        }
         self.auto_cap = 0;
         self.stall_since = None;
         self.stall_task = None;
@@ -2441,6 +2487,7 @@ impl Player {
         self.sub_delay = 0.0;
         self.secondary_caption = None;
         self.note_markers.clear();
+        self.clear_sb_mute();
         self.apply_video_tuning();
         self.apply_sync();
         self.sleep_task = None;

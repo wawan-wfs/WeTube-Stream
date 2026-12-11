@@ -122,7 +122,7 @@ object LocalMusicLibrary {
         list
     }
 
-    private fun extractFolderName(rawPath: String): String {
+    internal fun extractFolderName(rawPath: String): String {
         val clean = rawPath.trim().trimEnd('/', '\\')
         if (clean.isEmpty()) return "Music"
         return if (clean.contains('/') || clean.contains('\\')) {

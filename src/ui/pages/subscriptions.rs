@@ -427,7 +427,7 @@ impl Render for FeedPage {
                             )
                             .on_click(|_, _, cx| {
                                 store::update_settings(|s| s.hide_watched_in_feed ^= true);
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }),
                         )
                         .child(
@@ -602,7 +602,7 @@ impl Render for ChannelsPage {
                                 [0x3ea6ff, 0xff4e45, 0x2ba640, 0xffa000, 0xab47bc, 0x26c6da];
                             let c = colors[store::profiles().len() % colors.len()];
                             store::create_profile(&name, c);
-                            cx.refresh_windows();
+                            crate::ui::app::refresh_all_pages(cx);
                         },
                     );
                 }),
@@ -677,7 +677,7 @@ impl Render for ChannelsPage {
                             )
                             .on_click(move |_, _, cx| {
                                 store::set_profile_channel(pid, &cid3, !inp);
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }),
                         )
                     })
@@ -697,7 +697,7 @@ impl Render for ChannelsPage {
                                     format!("Profile: {}", pr.name),
                                     move |_, cx| {
                                         store::set_profile_channel(pr.id, &c, !member);
-                                        cx.refresh_windows();
+                                        crate::ui::app::refresh_all_pages(cx);
                                     },
                                 ));
                             }
@@ -707,7 +707,7 @@ impl Render for ChannelsPage {
                                 store::unsubscribe(&c);
                                 crate::ui::cards::sync_subscription(c.clone(), false, cx);
                                 toast(cx, format!("Unsubscribed from {n}"));
-                                cx.refresh_windows();
+                                crate::ui::app::refresh_all_pages(cx);
                             }));
                             open_menu(ev.position(), items, window, cx);
                         }),

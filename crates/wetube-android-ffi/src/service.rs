@@ -336,6 +336,14 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.saved_to_device",
     "mobile.converting_mp3",
     "mobile.muxing_mp4",
+    "common.allow",
+    "mobile.exit_fullscreen_at_end",
+    "mobile.original_audio",
+    "mobile.controls_hide_delay",
+    "mobile.sb_notify",
+    "mobile.sb_min_duration",
+    "mobile.hide_upcoming",
+    "mobile.save_search_history",
 ];
 
 #[derive(Serialize)]
@@ -414,6 +422,14 @@ pub struct SettingsDto {
     pub shorts_autoadvance: bool,
     pub show_continue_watching: bool,
     pub sb_actions: std::collections::HashMap<String, String>,
+    pub autoplay_next: bool,
+    pub hide_upcoming: bool,
+    pub search_history_enabled: bool,
+    pub sb_min_duration: f64,
+    pub sb_notify: bool,
+    pub controls_hide_ms: u64,
+    pub exit_fullscreen_at_end: bool,
+    pub original_audio: bool,
 }
 
 fn current_settings_dto() -> SettingsDto {
@@ -475,6 +491,14 @@ fn current_settings_dto() -> SettingsDto {
         shorts_autoadvance: s.shorts_autoadvance,
         show_continue_watching: s.show_continue_watching,
         sb_actions: s.sb_actions.clone(),
+        autoplay_next: s.autoplay_next,
+        hide_upcoming: s.hide_upcoming,
+        search_history_enabled: s.search_history_enabled,
+        sb_min_duration: s.sb_min_duration,
+        sb_notify: s.sb_notify,
+        controls_hide_ms: s.controls_hide_ms,
+        exit_fullscreen_at_end: s.exit_fullscreen_at_end,
+        original_audio: s.original_audio,
     }
 }
 
@@ -1120,6 +1144,7 @@ pub fn get_suggestions(query: &str) -> String {
 struct ChapterDto {
     title: String,
     start_secs: f64,
+    thumbnail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1405,6 +1430,7 @@ pub fn get_watch_bundle_inner(
         .map(|c| ChapterDto {
             title: c.title,
             start_secs: c.start,
+            thumbnail: c.thumbnail,
         })
         .collect();
     let captions = stream_info
@@ -1419,6 +1445,11 @@ pub fn get_watch_bundle_inner(
         .collect();
     let sponsor_segments = sb_res
         .into_iter()
+        .filter(|seg| {
+            seg.action == "poi"
+                || seg.action == "full"
+                || (seg.end - seg.start) >= s.sb_min_duration
+        })
         .map(|seg| {
             let act = s
                 .sb_actions
@@ -1694,6 +1725,9 @@ pub fn record_progress(video_json: &str, progress: f64, duration: f64) -> String
     let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
         return err_json("Invalid video JSON");
     };
+    if v.id.trim().is_empty() {
+        return err_json("Empty video ID");
+    }
     let clean_progress = if progress.is_finite() {
         progress.max(0.0)
     } else {
@@ -1791,6 +1825,7 @@ pub fn get_playlists() -> String {
                 "name": p.name,
                 "count": p.count,
                 "protected": p.protected,
+                "thumbnail": p.thumbnail,
             })
         })
         .collect();
@@ -1807,6 +1842,9 @@ pub fn create_playlist(name: &str) -> String {
         return err_json("Playlist name cannot be empty");
     }
     let id = store::playlist_create(clean);
+    if id <= 0 {
+        return err_json("Failed to persist playlist");
+    }
     ok_json(json!({ "id": id, "name": clean }))
 }
 
@@ -1814,6 +1852,9 @@ pub fn add_to_playlist(playlist_id: i64, video_json: &str) -> String {
     let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
         return err_json("Invalid video JSON");
     };
+    if v.id.trim().is_empty() {
+        return err_json("Empty video ID");
+    }
     store::playlist_add(playlist_id, &v);
     ok_json(true)
 }
@@ -1846,7 +1887,13 @@ pub fn add_note(video_json: &str, time_secs: f64, note: &str) -> String {
     let Ok(v) = serde_json::from_str::<VideoItem>(video_json) else {
         return err_json("Invalid video JSON");
     };
+    if v.id.trim().is_empty() {
+        return err_json("Empty video ID");
+    }
     let id = store::video_note_add(&v, time_secs, note);
+    if id <= 0 {
+        return err_json("Failed to persist note");
+    }
     ok_json(json!({ "id": id }))
 }
 
@@ -1909,6 +1956,14 @@ pub struct SettingsPatch {
     pub shorts_autoadvance: Option<bool>,
     pub show_continue_watching: Option<bool>,
     pub sb_actions: Option<std::collections::HashMap<String, String>>,
+    pub autoplay_next: Option<bool>,
+    pub hide_upcoming: Option<bool>,
+    pub search_history_enabled: Option<bool>,
+    pub sb_min_duration: Option<f64>,
+    pub sb_notify: Option<bool>,
+    pub controls_hide_ms: Option<u64>,
+    pub exit_fullscreen_at_end: Option<bool>,
+    pub original_audio: Option<bool>,
 }
 
 pub fn update_settings_patch(patch_json: &str) -> String {
@@ -2100,6 +2155,32 @@ pub fn update_settings_patch(patch_json: &str) -> String {
                 }
             }
         }
+        if let Some(v) = patch.autoplay_next {
+            s.autoplay_next = v;
+        }
+        if let Some(v) = patch.hide_upcoming {
+            s.hide_upcoming = v;
+        }
+        if let Some(v) = patch.search_history_enabled {
+            s.search_history_enabled = v;
+        }
+        if let Some(v) = patch.sb_min_duration
+            && v.is_finite()
+        {
+            s.sb_min_duration = v.clamp(0.0, 60.0);
+        }
+        if let Some(v) = patch.sb_notify {
+            s.sb_notify = v;
+        }
+        if let Some(v) = patch.controls_hide_ms {
+            s.controls_hide_ms = v.clamp(1000, 15000);
+        }
+        if let Some(v) = patch.exit_fullscreen_at_end {
+            s.exit_fullscreen_at_end = v;
+        }
+        if let Some(v) = patch.original_audio {
+            s.original_audio = v;
+        }
     });
     ok_json(current_settings_dto())
 }
@@ -2112,7 +2193,9 @@ pub fn get_translations(lang: &str) -> String {
 struct CommentDto {
     id: String,
     author: String,
+    author_id: Option<String>,
     author_avatar: Option<String>,
+    is_verified: bool,
     text: String,
     published: String,
     likes: String,
@@ -2159,7 +2242,9 @@ pub fn get_comments(token: &str) -> String {
                 .map(|c| CommentDto {
                     id: c.id,
                     author: c.author,
+                    author_id: c.author_id,
                     author_avatar: c.author_avatar,
+                    is_verified: c.is_verified,
                     text: c.text,
                     published: c.published,
                     likes: c.likes,
@@ -2290,6 +2375,9 @@ pub fn toggle_save_playlist(playlist_json: &str) -> String {
     let Ok(pl) = serde_json::from_str::<PlaylistItem>(playlist_json) else {
         return err_json("Invalid playlist JSON");
     };
+    if pl.id.trim().is_empty() {
+        return err_json("Empty playlist ID");
+    }
     let save = !store::is_playlist_saved(&pl.id);
     store::save_playlist(&pl, save);
     ok_json(json!({ "saved": save }))
@@ -2547,10 +2635,6 @@ pub fn web_report_watch(
     duration_secs: f64,
     playing: bool,
 ) -> String {
-    let vid = video_id.trim();
-    if vid.is_empty() {
-        return err_json("Empty video ID");
-    }
     let clean_pos = if position_secs.is_finite() {
         position_secs.max(0.0)
     } else {
@@ -2561,6 +2645,14 @@ pub fn web_report_watch(
     } else {
         0.0
     };
+    let vid = video_id.trim();
+    if event == "flush_stop" {
+        web::flush_stop(vid, clean_pos);
+        return ok_json(true);
+    }
+    if vid.is_empty() {
+        return err_json("Empty video ID");
+    }
     match event {
         "start" => web::report_start_at(vid, clean_dur, clean_pos),
         "progress" => web::report_progress(vid, clean_pos, playing),
@@ -2597,7 +2689,7 @@ pub fn sponsor_viewed(uuid: &str) -> String {
     let s = store::settings_snapshot();
     let server = s.sponsorblock_server.clone();
     let uid_owned = uid.to_string();
-    std::thread::spawn(move || {
+    enqueue_account_task(move || {
         services::sponsor_viewed(&server, &uid_owned);
     });
     ok_json(true)
@@ -2883,6 +2975,9 @@ pub fn create_profile(name: &str, color: u32) -> String {
         return err_json("Group name cannot be empty");
     }
     let id = store::create_profile(clean, color);
+    if id <= 0 {
+        return err_json("Failed to persist group");
+    }
     ok_json(json!({ "id": id, "name": clean }))
 }
 
@@ -3314,5 +3409,47 @@ mod tests {
         let dedup_res: Value = serde_json::from_str(&dedup_playlist(0)).unwrap();
         assert_eq!(dedup_res["ok"], true);
         assert_eq!(dedup_res["data"]["removed"], 0);
+    }
+
+    #[test]
+    fn rejects_empty_ids_and_roundtrips_parity_settings() {
+        ensure_test_dir();
+
+        let empty_prog: Value = serde_json::from_str(&record_progress("{}", 10.0, 100.0)).unwrap();
+        assert_eq!(empty_prog["ok"], false);
+        let empty_pl: Value = serde_json::from_str(&add_to_playlist(1, "{}")).unwrap();
+        assert_eq!(empty_pl["ok"], false);
+        let empty_note: Value = serde_json::from_str(&add_note("{}", 5.0, "hi")).unwrap();
+        assert_eq!(empty_note["ok"], false);
+        let empty_save: Value = serde_json::from_str(&toggle_save_playlist("{}")).unwrap();
+        assert_eq!(empty_save["ok"], false);
+        let flush_res: Value =
+            serde_json::from_str(&web_report_watch("flush_stop", "", 0.0, 0.0, false)).unwrap();
+        assert_eq!(flush_res["ok"], true);
+
+        let prev = store::settings_snapshot();
+        let patch = serde_json::json!({
+            "autoplay_next": false,
+            "hide_upcoming": true,
+            "search_history_enabled": false,
+            "sb_min_duration": 3.5,
+            "sb_notify": false,
+            "controls_hide_ms": 5000,
+            "exit_fullscreen_at_end": false,
+            "original_audio": false
+        })
+        .to_string();
+        let updated: Value = serde_json::from_str(&update_settings_patch(&patch)).unwrap();
+        assert_eq!(updated["ok"], true);
+        assert_eq!(updated["data"]["autoplay_next"], false);
+        assert_eq!(updated["data"]["hide_upcoming"], true);
+        assert_eq!(updated["data"]["search_history_enabled"], false);
+        assert_eq!(updated["data"]["sb_min_duration"], 3.5);
+        assert_eq!(updated["data"]["sb_notify"], false);
+        assert_eq!(updated["data"]["controls_hide_ms"], 5000);
+        assert_eq!(updated["data"]["exit_fullscreen_at_end"], false);
+        assert_eq!(updated["data"]["original_audio"], false);
+
+        store::update_settings(|s| *s = prev.as_ref().clone());
     }
 }

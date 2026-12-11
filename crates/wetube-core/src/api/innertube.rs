@@ -317,6 +317,9 @@ pub fn default_thumb(id: &str) -> String {
 }
 
 fn parse_reel_item(r: &Value) -> Option<VideoItem> {
+    if is_ad(r) {
+        return None;
+    }
     let id = r.get("videoId")?.as_str()?.to_string();
     Some(VideoItem {
         title: opt_text(r.get("headline")).unwrap_or_default(),
@@ -329,6 +332,9 @@ fn parse_reel_item(r: &Value) -> Option<VideoItem> {
 }
 
 fn parse_shorts_lockup(r: &Value) -> Option<VideoItem> {
+    if is_ad(r) {
+        return None;
+    }
     let id = r
         .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
         .and_then(Value::as_str)
@@ -711,9 +717,9 @@ pub fn shorts_feed(
     seed: Option<&str>,
 ) -> Result<(Vec<VideoItem>, Option<String>)> {
     let personal = crate::api::web::connected();
-    let call = |ep: &str, body: Value| {
+    let do_call = |ep: &str, body: Value| -> Result<Value> {
         if personal {
-            crate::api::web::web_call(ep, body)
+            crate::api::web::web_call(ep, body.clone()).or_else(|_| call(ep, body))
         } else {
             call(ep, body)
         }
@@ -731,7 +737,7 @@ pub fn shorts_feed(
         }
         None => {
             let body = json!({ "params": "CA8%3D", "disablePlayerResponse": true, "inputType": "REEL_WATCH_INPUT_TYPE_SEEDLESS" });
-            let r = call("reel/reel_item_watch", body)?;
+            let r = do_call("reel/reel_item_watch", body)?;
             if let Some(id) = r
                 .pointer("/replacementEndpoint/reelWatchEndpoint/videoId")
                 .and_then(Value::as_str)
@@ -744,7 +750,7 @@ pub fn shorts_feed(
                 .to_string()
         }
     };
-    let s = call("reel/reel_watch_sequence", json!({ "sequenceParams": seq }))?;
+    let s = do_call("reel/reel_watch_sequence", json!({ "sequenceParams": seq }))?;
     for e in s
         .get("entries")
         .and_then(Value::as_array)

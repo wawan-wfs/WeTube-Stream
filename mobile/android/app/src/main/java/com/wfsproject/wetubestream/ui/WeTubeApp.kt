@@ -85,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -500,8 +501,12 @@ fun WeTubeApp(
         }
     }
 
-    val activeDownloadCount = downloadManager.items.count {
-        it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+    val activeDownloadCount by remember {
+        derivedStateOf {
+            downloadManager.items.count {
+                it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+            }
+        }
     }
 
     BackHandler(
@@ -526,9 +531,12 @@ fun WeTubeApp(
     val isTablet = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletConfig)
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
     val useNavRail = TabletUiPrefs.resolveUseNavRail(isTablet, isLandscape, tabletConfig)
-    val showTopSearchPill = isTablet && tabletConfig.topSearchBar
+    val showTopSearchPill = isTablet && tabletConfig.topSearchBar && cfg.screenWidthDp >= 560
     val density = LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val imeState = WindowInsets.ime
+    val imeOpen by remember(density) {
+        derivedStateOf { imeState.getBottom(density) > 0 }
+    }
     val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
     val hasFloatingBottomBar = !useNavRail && (inMainTabsShell || (searchOpen && searchResultsVisible && !imeOpen))
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
@@ -610,7 +618,8 @@ fun WeTubeApp(
             onQueueOnDesktop = if (remoteController.isConnected) {
                 { v -> remoteController.queueAdd(v) }
             } else null,
-            hideViewCounts = settings.hideViewCounts
+            hideViewCounts = settings.hideViewCounts,
+            defaultQuality = settings.defaultQuality
         )
     } else if (activeChannelId != null) {
         ChannelScreen(
@@ -708,7 +717,7 @@ fun WeTubeApp(
                             YouTubeBrandLogo(
                                 modifier = if (showTopSearchPill) Modifier else Modifier.weight(1f),
                                 accentHex = settings.accent,
-                                compact = !isTablet
+                                compact = !isTablet || cfg.screenWidthDp < 600
                             )
                             if (showTopSearchPill) {
                                 Spacer(Modifier.width(16.dp))
@@ -781,7 +790,7 @@ fun WeTubeApp(
                                     Icon(Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                                 }
                             }
-                            if (isTablet) {
+                            if (isTablet && cfg.screenWidthDp >= 560) {
                                 Box {
                                     IconButton(onClick = { langMenuOpen = true }) {
                                         Icon(Icons.Default.Language, contentDescription = tr("set.ui_lang"))
@@ -1404,7 +1413,7 @@ fun WeTubeApp(
     }
 }
 
-private fun stripNonChangelogSections(raw: String): String {
+internal fun stripNonChangelogSections(raw: String): String {
     val lines = raw.replace("\r\n", "\n").lines()
     val out = mutableListOf<String>()
     var skipping = false

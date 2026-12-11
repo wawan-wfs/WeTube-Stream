@@ -21,11 +21,11 @@
 
 ---
 
-**WeTube Stream** is a fork of [Stream Tube by Avaneesh Inamdar](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop), expanded by **WFS Project** with a complete native **Android app**, a serverless **LAN Cast / Remote control** between Mobile and Desktop, an offline **Local Music Gallery**, full **Dark & Light themes** across both platforms, and an **in-app GitHub Releases auto-updater** with SHA-256 verification.
+**WeTube Stream** is a fork of [Stream Tube by Avaneesh Inamdar](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop), expanded by **WFS Project** with a complete native **Android app for both Phones and Tablets**, a serverless **LAN Cast / Remote control** between Mobile and Desktop, an offline **Local Music Gallery**, persistent public **MP4/MP3/M4A** downloads, full **Dark & Light themes** across every platform, and an **in-app GitHub Releases auto-updater** with SHA-256 verification.
 
 ## Visual Showcase
 
-### Desktop — Dark Mode vs Light Mode
+### Desktop — Dark Mode, Light Mode, Watch Player & Settings
 
 <table>
   <tr>
@@ -46,7 +46,7 @@
   </tr>
 </table>
 
-### Android Mobile — Dark Mode, Light Mode & Signature Features
+### Android Mobile — Floating Pill Navbar, Dark/Light Themes & Signature Features
 
 <table>
   <tr>
@@ -72,9 +72,30 @@
 </table>
 
 <p align="center">
-  <img src="docs/screenshots/mobile-settings-dark.png" alt="Mobile Settings & In-App Auto-Updater" width="260"><br>
-  <sub>Android Settings: Privacy defaults, ABI detection &amp; built-in GitHub Releases Auto-Updater</sub>
+  <img src="docs/screenshots/mobile-settings-dark.png" alt="Mobile Settings & Tablet Mode" width="260"><br>
+  <sub>Android Settings: Categorized preferences, Tablet Mode, Privacy defaults &amp; GitHub Releases Auto-Updater</sub>
 </p>
+
+### Android Tablet — Adaptive Portrait &amp; Landscape Layouts
+
+<table>
+  <tr>
+    <th width="42%">Tablet Portrait (Floating Bottom Pill &amp; 2-Column Grid)</th>
+    <th width="58%">Tablet Landscape (NavigationRail &amp; 3-Column Grid)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/tablet-home-portrait.png" alt="Android Tablet Home Portrait" width="280"></td>
+    <td align="center"><img src="docs/screenshots/tablet-home-landscape.png" alt="Android Tablet Home Landscape" width="460"></td>
+  </tr>
+  <tr>
+    <th width="50%">Two-Pane Tablet Watch Player</th>
+    <th width="50%">Two-Pane Tablet Settings &amp; Tablet Mode</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/tablet-watch-landscape.png" alt="Android Tablet Two-Pane Watch Player" width="420"></td>
+    <td align="center"><img src="docs/screenshots/tablet-settings-landscape.png" alt="Android Tablet Two-Pane Settings" width="420"></td>
+  </tr>
+</table>
 
 ---
 
@@ -82,22 +103,22 @@
 
 ### Shared Core & Community Integrations (`wetube-core`)
 - **Direct YouTube Browsing & Feeds:** Home categories, Explore tabs, Shorts feed, Search with live suggestions & filters (duration, upload date, sort order), Channel pages & playlists, Live streams with Jump-to-Live and Live Chat.
-- **Community Enhancements:** Built-in **SponsorBlock** auto-skip/notifications, **DeArrow** crowdsourced titles & thumbnails, **Return YouTube Dislike (RYD)** counts, and **Annotations Restored** archive support.
+- **Community Enhancements:** Built-in **SponsorBlock** auto-skip/skip notice/minimum segment duration, **DeArrow** crowdsourced titles & thumbnails, **Return YouTube Dislike (RYD)** counts, and **Annotations Restored** archive support.
 - **10 Interface Languages (Instant Hot-Reload):** English, Bahasa Indonesia, Japanese, Korean, Chinese (Simplified), Spanish, Portuguese, German, French, and Arabic.
 - **Appearance & Accessibility:** Instant **Dark**, **Light**, and **Follow system** modes, **OLED pure black**, **High contrast**, **Reduce motion**, and 7 customizable accent colors.
-- **Privacy-First Defaults:** Both Mobile and Desktop keep **Resume playback** and **Restore previous session tabs** **OFF by default** so opening the app starts cleanly from Home. Includes **Incognito mode**, channel/keyword filters, IPv4-only toggle, HTTP/SOCKS proxy support, local-only watch history (optional Google sign-in), and backup import/export (Takeout, NewPipe, FreeTube, OPML, JSON).
+- **Privacy-First Defaults & Cross-Platform Parity:** Both Mobile and Desktop keep **Resume playback** and **Restore previous session tabs** **OFF by default**, and share parity preferences (`autoplay_next`, `exit_fullscreen_at_end`, `original_audio`, `controls_hide_ms`, `sb_notify`, `sb_min_duration`, `hide_upcoming`, `search_history_enabled`). Includes **Incognito mode**, channel/keyword filters, IPv4-only toggle, fail-closed HTTP/SOCKS proxy support, local-only watch history (optional Google sign-in), and backup import/export (Takeout, NewPipe, FreeTube, OPML, JSON).
 
 ### Desktop Features (Windows, macOS & Linux)
-- **libmpv Engine & Studio Controls:** Hardware decoding, up to 4K + codec selection (`vp9`/`av1`/`h264`), Dual CC subtitles & `.srt`/`.vtt`/`.ass` import, clickable transcript search & export (`.txt`/`.srt`/`.md`), timestamp notes & seekbar bookmarks, chapters + 1-click Chapter Loop, A–B Loop & 1-click video/audio/GIF clip export (`yt-dlp` + `FFmpeg`), Stable Volume, Persistent Audio Boost (`+3/+6/+10 dB`), EQ presets, Podcast Compressor, Silence Skipper, Audio Sync ±50ms, Player Control Lock, Volume Boost up to 150%, Rotate/Mirror/Pan/Zoom/Sharpen Filters, and HDR Tone Mapping.
-- **Desktop Multitasking & Offline Music:** Multi-tab browsing with Pinned tabs & `Ctrl+Shift+T` reopen, Command Palette (`Ctrl+Shift+P`), Keyboard Shortcuts overlay (`?`), resizable floating Picture-in-Picture (`Shift+O`), Focus/Zen mode (`Z`), Theater mode, **Offline Music Gallery** tab in Downloads (`Play All` / `Shuffle All` local audio queues), Windows system tray & global hardware media keys, taskbar download progress, and OBS `now_playing.json` output.
-- **Browser Handoff:** Included [Tampermonkey/Violentmonkey userscript](userscript/wetube-stream.user.js) (`wetube-stream://open|queue|pip|audio|search|clip`).
+- **libmpv Engine & Studio Controls:** Hardware decoding, up to 4K + codec selection (`vp9`/`av1`/`h264`), Dual CC subtitles & `.srt`/`.vtt`/`.ass` import, clickable transcript search & export (`.txt`/`.srt`/`.md`), timestamp notes & seekbar bookmarks, chapters + 1-click Chapter Loop, A–B Loop & 1-click video/audio/GIF clip export (`yt-dlp` + `FFmpeg` + MP3 download option), Stable Volume, Persistent Audio Boost (`+3/+6/+10 dB`), EQ presets, Podcast Compressor, Silence Skipper, Audio Sync ±50ms, Player Control Lock, Volume Boost up to 150%, Rotate/Mirror/Pan/Zoom/Sharpen Filters, and HDR Tone Mapping.
+- **Desktop Multitasking & Offline Music:** Multi-tab browsing with Pinned tabs & `Ctrl+Shift+T` reopen, live multi-tab UI invalidation, Command Palette (`Ctrl+Shift+P`), Keyboard Shortcuts overlay (`?`), resizable floating Picture-in-Picture (`Shift+O`), Focus/Zen mode (`Z`), Theater mode, **Offline Music Gallery** tab in Downloads (`Play All` / `Shuffle All` with background-offloaded folder/storage scans), Windows system tray with Explorer `TaskbarCreated` recovery & global hardware media keys, taskbar download progress, and OBS `now_playing.json` output.
+- **Browser Handoff & Self-Updater:** Included [Tampermonkey/Violentmonkey userscript](userscript/wetube-stream.user.js) (`wetube-stream://open|queue|pip|audio|search|clip`) and SHA-256 verified ZIP/installer/AppImage self-updater.
 - **Autoplay & Cast Target:** Receives remote playback, queue actions, search queries, and transport commands from WeTube Stream Mobile, with unfocused/minimized autoplay continuity and ping-pong loop prevention.
 
-### Android Mobile Features (Kotlin + Jetpack Compose + Media3)
-- **Native Jetpack Compose UI:** Edge-to-edge Dark/Light/OLED/High-Contrast UI with 5-tab navigation (`Home`, `Shorts`, `Subscriptions`, `Downloads`, `You`).
-- **Media3 ExoPlayer + Gestures:** Auto-PiP on Android 12+, resilient background playback with WakeLock + network retry + next-track prefetch, MediaSession lock-screen notification controls, 2x long-press boost, double-tap seek, swipe-to-seek/brightness/volume in fullscreen, zoom-to-fill, direct Fullscreen Screen Lock button, Sleep Timer, A–B Loop & 1-click Chapter Loop, Playback Queue, Equalizer + Persistent Loudness Boost (`0..+10 dB`), Interactive Transcript (WebVTT/JSON3/XML + `TXT`/`SRT`/`MD` export/share) & Live Chat.
-- **Offline Video & Audio Downloads:** Multi-quality MP4/HLS/Audio-only downloader with Wi-Fi-only switch, Smart Downloads, `.nomedia` privacy guard, storage breakdown, and offline playback directly in the app.
-- **Local Music Gallery:** Accessible from **Downloads → Music Gallery** — scans all local audio tracks across the phone (plus downloaded WeTube audio), supports **Grid (Thumbnail)** & **List** views, category tabs (`Songs`, `Albums`, `Artists`, `Folders`, `Downloads`), Shuffle, Repeat, Queue drawer, and persistent mini-player.
+### Android Mobile & Tablet Features (Kotlin + Jetpack Compose + Media3)
+- **Adaptive Phone & Tablet Compose UI:** Edge-to-edge Dark/Light/OLED/High-Contrast UI featuring a **Floating Neon Pill bottom navigation bar** on Phones and **Tablet Portrait** (including after search submission), shifting cleanly to an adaptive left **NavigationRail** + top centered Search pill + **two-pane split layouts** (Watch, Settings, Library, Playlist) on **Tablet Landscape**, plus dedicated **Tablet Mode** controls in Settings.
+- **Media3 ExoPlayer + Gestures:** Auto-PiP on Android 12+, resilient background playback with WakeLock + network retry + next-track prefetch, MediaSession lock-screen notification controls, 2x long-press boost, double-tap seek, swipe-to-seek/brightness/volume in fullscreen, zoom-to-fill, configurable controls auto-hide delay & exit-fullscreen-on-end, direct Fullscreen Screen Lock button, Sleep Timer, A–B Loop & 1-click Chapter Loop, Playback Queue, Equalizer + Persistent Loudness Boost (`0..+10 dB`), Interactive Transcript (WebVTT/JSON3/XML + `TXT`/`SRT`/`MD` export/share) & Live Chat.
+- **Persistent Public Video & Audio Downloads (MP4 / MP3 / M4A):** Multi-quality MP4 (with single-variant HLS-to-MP4 remux), M4A, and pure-Rust LAME-free **MP3** encoder (`wetube-android-ffi`), exported directly to public **`Movies/WeTube`** and **`Music/WeTube`** via MediaStore so downloaded media **survives app uninstallation** and plays natively in third-party players, plus a Playlist **"Download All"** format/quality picker, Wi-Fi-only switch, Smart Downloads, `.nomedia` guard on temp staging, and **16 KB ELF page-aligned** native libraries (`arm64-v8a`, `x86_64`).
+- **Local Music Gallery:** Accessible from **Downloads → Music Gallery** — scans all local audio tracks across the device (plus downloaded WeTube MP3/M4A tracks), supports **Grid (Thumbnail)** & **List** views, category tabs (`All`, `Favorites`, `Playlists`, `Albums`, `Artists`, `Folders`), Shuffle, Repeat, Queue drawer, and persistent mini-player.
 - **Serverless WeTube Cast & Remote Control:** Automatically discovers WeTube Desktop on the same Wi-Fi/LAN via UDP (`38421`) or manual `IP:Port` without any external server, pairs via a 6-digit PIN, and controls Play/Pause, Seek, Volume, Speed, Loop, Audio-Only, Fullscreen, Queue, Search on Desktop, and 1-tap **Cast phone video** (`Keep position`).
 
 ---

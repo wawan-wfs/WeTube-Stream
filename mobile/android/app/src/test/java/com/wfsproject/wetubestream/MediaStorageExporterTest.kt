@@ -96,4 +96,63 @@ class MediaStorageExporterTest {
         val convFloat = MediaStorageExporter.convertPcmToS16Le(pcmFloat, pcmFloat.size, AudioFormat.ENCODING_PCM_FLOAT)
         assertArrayEquals(byteArrayOf(0xFF.toByte(), 0x7F), convFloat)
     }
+
+    @Test
+    fun sanitizeFilename_stripsIllegalCharsAndFallsBack() {
+        assertEquals("Hello World Test", MediaStorageExporter.sanitizeFilename("  Hello: /\\*World? \"Test\"  "))
+        assertEquals("wetube_media", MediaStorageExporter.sanitizeFilename("...:::**///   "))
+        assertEquals(12, MediaStorageExporter.sanitizeFilename("a".repeat(50), maxLen = 12).length)
+    }
+
+    @Test
+    fun buildDiscoveredItem_preservesAudioAndMp4Formats() {
+        val mp4Item = MediaStorageExporter.buildDiscoveredItem(
+            uniqueKey = "k1",
+            playPath = "/storage/emulated/0/Movies/WeTube/Clip [abcDEF123_1080p].mp4",
+            displayPath = "Movies/WeTube/Clip [abcDEF123_1080p].mp4",
+            fileName = "Clip [abcDEF123_1080p].mp4",
+            title = "Clip [abcDEF123_1080p]",
+            artist = "Creator",
+            size = 1024L,
+            durMs = 60_000L,
+            createdAtMs = 1700000000000L,
+            isAudio = false
+        )
+        assertEquals(false, mp4Item.audioOnly)
+        assertEquals("mp4", mp4Item.audioFormat)
+        assertEquals("abcDEF123", mp4Item.videoId)
+        assertEquals(1080, mp4Item.quality)
+        assertEquals("1080p MP4", mp4Item.qualityLabel)
+
+        val mp3Item = MediaStorageExporter.buildDiscoveredItem(
+            uniqueKey = "k2",
+            playPath = "/storage/emulated/0/Music/WeTube/Song [xyz987654].mp3",
+            displayPath = "Music/WeTube/Song [xyz987654].mp3",
+            fileName = "Song [xyz987654].mp3",
+            title = "Song [xyz987654]",
+            artist = "",
+            size = 512L,
+            durMs = 180_000L,
+            createdAtMs = 1700000000000L,
+            isAudio = true
+        )
+        assertEquals(true, mp3Item.audioOnly)
+        assertEquals("mp3", mp3Item.audioFormat)
+        assertEquals("MP3", mp3Item.qualityLabel)
+
+        val m4aItem = MediaStorageExporter.buildDiscoveredItem(
+            uniqueKey = "k3",
+            playPath = "/storage/emulated/0/Music/WeTube/Track [m4aId1234].m4a",
+            displayPath = "Music/WeTube/Track [m4aId1234].m4a",
+            fileName = "Track [m4aId1234].m4a",
+            title = "Track",
+            artist = "Band",
+            size = 256L,
+            durMs = 90_000L,
+            createdAtMs = 1700000000000L,
+            isAudio = true
+        )
+        assertEquals(true, m4aItem.audioOnly)
+        assertEquals("m4a", m4aItem.audioFormat)
+    }
 }

@@ -43,11 +43,16 @@ impl ShortsPage {
     pub fn new(start: Option<String>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sub = cx.subscribe(
             &player(cx),
-            |this: &mut Self, _, ev: &crate::player::controller::PlayerEvent, cx| {
+            |this: &mut Self, pl, ev: &crate::player::controller::PlayerEvent, cx| {
                 if matches!(ev, crate::player::controller::PlayerEvent::Ended)
+                    && crate::ui::app::is_shorts_active(cx)
                     && store::settings_snapshot().shorts_autoadvance
                 {
-                    this.advance(cx);
+                    let cur_id = this.list.get(this.idx).map(|v| v.id.as_str());
+                    let playing_id = pl.read(cx).video.as_ref().map(|v| v.id.as_str());
+                    if cur_id.is_some() && cur_id == playing_id {
+                        this.advance(cx);
+                    }
                 } else if matches!(ev, crate::player::controller::PlayerEvent::Loaded) {
                     cx.notify();
                 }
@@ -924,56 +929,53 @@ impl Render for ShortsPage {
                     .overflow_hidden()
                     .bg(black())
                     .child(crate::ui::slot::player_slot(cx))
-                    .child(
-                        deferred(
-                            div()
-                                .id("shorts-video-overlay")
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom(px(70.))
-                                .px_4()
-                                .py_3()
-                                .bg(hsla(0., 0., 0., 0.45))
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("sh-chan")
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(c) = cid.clone() {
-                                                navigate(Route::Channel(c), window, cx);
-                                            }
-                                        })
-                                        .child(avatar(
-                                            v.channel_avatar.as_deref(),
-                                            px(32.),
-                                            &v.channel_name,
-                                            cx,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(white())
-                                                .child(v.channel_name.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(white())
-                                        .line_clamp(2)
-                                        .child(v.title.clone()),
-                                ),
-                        )
-                        .with_priority(1),
-                    ),
+                    .child(deferred(
+                        div()
+                            .id("shorts-video-overlay")
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom(px(70.))
+                            .px_4()
+                            .py_3()
+                            .bg(hsla(0., 0., 0., 0.45))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("sh-chan")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(c) = cid.clone() {
+                                            navigate(Route::Channel(c), window, cx);
+                                        }
+                                    })
+                                    .child(avatar(
+                                        v.channel_avatar.as_deref(),
+                                        px(32.),
+                                        &v.channel_name,
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(white())
+                                            .child(v.channel_name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(white())
+                                    .line_clamp(2)
+                                    .child(v.title.clone()),
+                            ),
+                    )),
             )
             .child(
                 div()
@@ -1166,12 +1168,14 @@ impl Render for ShortsPage {
                                     if p.caption.is_some() {
                                         p.set_caption(None, cx);
                                         Some(false)
-                                    } else if p
-                                        .streams
-                                        .as_ref()
-                                        .is_some_and(|s| !s.captions.is_empty())
-                                    {
-                                        p.set_caption(Some(0), cx);
+                                    } else if let Some(track) = p.streams.as_ref().and_then(|s| {
+                                        let lang = store::settings_snapshot().captions_lang.clone();
+                                        s.captions
+                                            .iter()
+                                            .position(|c| c.lang.starts_with(&lang))
+                                            .or_else(|| (!s.captions.is_empty()).then_some(0))
+                                    }) {
+                                        p.set_caption(Some(track), cx);
                                         Some(true)
                                     } else {
                                         None

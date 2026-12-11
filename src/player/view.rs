@@ -11,6 +11,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+fn is_audio_only_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Main,
@@ -169,6 +176,8 @@ impl Render for PlayerView {
         let video = pl.video.clone();
         let mpv = pl.mpv();
         let vsize = pl.video_size;
+        let area = self.area.clone();
+        let can_show_video = !pl.local_file.as_deref().is_some_and(is_audio_only_file);
         let show = self.controls_visible(paused) || mini && self.hovering;
         let ui = *cx.global::<UiState>();
         let scale = window.scale_factor();
@@ -181,6 +190,7 @@ impl Render for PlayerView {
             .child(
                 canvas(
                     move |bounds, _, _| {
+                        area.set(bounds);
                         if let Some(m) = &mpv {
                             // Render at the video's own resolution (capped at 1080p): mpv then
                             // only converts colors, and the GPU scales the image for display.
@@ -361,33 +371,39 @@ impl Render for PlayerView {
                                                             )
                                                             .child("Audio"),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .id("ao-show-video")
-                                                            .focusable()
-                                                            .tab_index(0)
-                                                            .role(Role::Button)
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_full()
-                                                            .bg(hsla(0., 0., 1., 0.18))
-                                                            .hover(|s| s.bg(hsla(0., 0., 1., 0.28)))
-                                                            .cursor_pointer()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(white())
-                                                            .child("Show video")
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                |_, _, cx| cx.stop_propagation(),
-                                                            )
-                                                            .on_click(move |_, _, cx| {
-                                                                cx.stop_propagation();
-                                                                pp_ao.update(cx, |p, cx| {
-                                                                    p.set_audio_only(false, cx)
-                                                                });
-                                                            }),
-                                                    ),
+                                                    .when(can_show_video, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id("ao-show-video")
+                                                                .focusable()
+                                                                .tab_index(0)
+                                                                .role(Role::Button)
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_full()
+                                                                .bg(hsla(0., 0., 1., 0.18))
+                                                                .hover(|s| {
+                                                                    s.bg(hsla(0., 0., 1., 0.28))
+                                                                })
+                                                                .cursor_pointer()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(white())
+                                                                .child("Show video")
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
+                                                                        cx.stop_propagation()
+                                                                    },
+                                                                )
+                                                                .on_click(move |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    pp_ao.update(cx, |p, cx| {
+                                                                        p.set_audio_only(false, cx)
+                                                                    });
+                                                                }),
+                                                        )
+                                                    }),
                                             ),
                                     ),
                             ),
@@ -576,32 +592,34 @@ impl Render for PlayerView {
                                                 .child(rem),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .id("ao-show-video")
-                                            .focusable()
-                                            .tab_index(0)
-                                            .role(Role::Button)
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_full()
-                                            .bg(hsla(0., 0., 1., 0.18))
-                                            .hover(|s| s.bg(hsla(0., 0., 1., 0.28)))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(white())
-                                            .child("Show video (A)")
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                pp_ao.update(cx, |p, cx| {
-                                                    p.set_audio_only(false, cx)
-                                                });
-                                            }),
-                                    ),
+                                    .when(can_show_video, |d| {
+                                        d.child(
+                                            div()
+                                                .id("ao-show-video")
+                                                .focusable()
+                                                .tab_index(0)
+                                                .role(Role::Button)
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_full()
+                                                .bg(hsla(0., 0., 1., 0.18))
+                                                .hover(|s| s.bg(hsla(0., 0., 1., 0.28)))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(white())
+                                                .child("Show video (A)")
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    pp_ao.update(cx, |p, cx| {
+                                                        p.set_audio_only(false, cx)
+                                                    });
+                                                }),
+                                        )
+                                    }),
                             ),
                     )
                 }
@@ -785,7 +803,7 @@ impl Render for PlayerView {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                        if this.mini || this.locked {
+                        if this.mini || this.pip || this.locked {
                             return;
                         }
                         cx.stop_propagation();
@@ -828,7 +846,11 @@ impl Render for PlayerView {
                         .map(|t| now.duration_since(t) < Duration::from_millis(300))
                         .unwrap_or(false);
                     this.last_click = Some(now);
-                    if dbl && store::settings_snapshot().double_click_fullscreen {
+                    if dbl && this.pip {
+                        this.player.update(cx, |p, _| p.toggle_pause());
+                        crate::ui::pip::return_to_watch(window, cx);
+                        return;
+                    } else if dbl && store::settings_snapshot().double_click_fullscreen {
                         crate::ui::app::toggle_fullscreen(window, cx);
                         // undo the pause toggle from the first click
                         this.player.update(cx, |p, _| p.toggle_pause());
@@ -880,10 +902,12 @@ impl Render for PlayerView {
                 .clone()
                 .filter(|o| Instant::now() < o.until)
         {
+            let pip = self.pip;
             root = root.child(
                 div()
                     .absolute()
-                    .top_4()
+                    .when(pip, |d| d.top_8())
+                    .when(!pip, |d| d.top_4())
                     .left_0()
                     .right_0()
                     .flex()
@@ -1062,6 +1086,7 @@ impl Render for PlayerView {
                         services::sponsor_category_name(&seg.category)
                     ))
                     .child(icon("skip-forward").size_4().text_color(white()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         pp.update(cx, |p, _| p.seek_to(end))
@@ -1088,6 +1113,7 @@ impl Render for PlayerView {
                     .cursor_pointer()
                     .child(icon("sparkles").size_4().text_color(rgb(0xff1684)))
                     .child("Jump to highlight")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         pp.update(cx, |p, _| p.seek_to(start))
@@ -2675,28 +2701,6 @@ impl PlayerView {
             .text_color(white())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                match ev.keystroke.key.as_str() {
-                    "down" => {
-                        window.focus_next(cx);
-                        cx.stop_propagation();
-                    }
-                    "up" => {
-                        window.focus_prev(cx);
-                        cx.stop_propagation();
-                    }
-                    "left" | "backspace" if this.menu != Some(Menu::Main) => {
-                        this.menu = Some(Menu::Main);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "escape" => {
-                        this.close_menu(cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }))
             .child(
                 div()
                     .id("stats-close")

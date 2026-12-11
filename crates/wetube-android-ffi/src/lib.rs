@@ -32,7 +32,7 @@ fn to_jstring(env: &mut JNIEnv, out: String) -> jstring {
     }
 }
 
-fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) -> jstring {
+fn guarded_raw<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) -> jstring {
     match catch_unwind(AssertUnwindSafe(|| {
         let out = f(env);
         to_jstring(env, out)
@@ -45,13 +45,21 @@ fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) 
     }
 }
 
+fn guarded<'a>(env: &mut JNIEnv<'a>, f: impl FnOnce(&mut JNIEnv<'a>) -> String) -> jstring {
+    #[cfg(target_os = "android")]
+    if !wetube_core::store::is_data_dir_override_set() {
+        return to_jstring(env, service::err_json("Core not initialized"));
+    }
+    guarded_raw(env, f)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_initCore(
     mut env: JNIEnv,
     _this: JObject,
     data_dir: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match get_str(env, data_dir) {
+    guarded_raw(&mut env, |env| match get_str(env, data_dir) {
         Ok(dir) => service::init_core(&dir),
         Err(e) => service::err_json(e),
     })
@@ -333,7 +341,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getTra
     _this: JObject,
     lang: JString,
 ) -> jstring {
-    guarded(&mut env, |env| match get_str(env, lang) {
+    guarded_raw(&mut env, |env| match get_str(env, lang) {
         Ok(l) => service::get_translations(&l),
         Err(e) => service::err_json(e),
     })
@@ -1088,7 +1096,7 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_encode
     artist: JString,
     album: JString,
 ) -> jstring {
-    guarded(&mut env, |env| {
+    guarded_raw(&mut env, |env| {
         let res = (|| -> anyhow::Result<u64> {
             let pcm = get_str(env, pcm_path).map_err(anyhow::Error::msg)?;
             let out = get_str(env, mp3_path).map_err(anyhow::Error::msg)?;

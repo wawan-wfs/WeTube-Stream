@@ -14,7 +14,15 @@ const SEARCHES: usize = 3;
 /// A finished feed is reused for a while; building one takes ~8 requests.
 const KEEP: Duration = Duration::from_secs(20 * 60);
 
-static CACHE: Mutex<Option<(Vec<Item>, Instant, u64)>> = Mutex::new(None);
+struct CachedRecs {
+    items: Vec<Item>,
+    at: Instant,
+    mark: u64,
+    region: String,
+    language: String,
+}
+
+static CACHE: Mutex<Option<CachedRecs>> = Mutex::new(None);
 
 /// Whether there's anything to base recommendations on.
 pub fn available() -> bool {
@@ -22,23 +30,31 @@ pub fn available() -> bool {
         && !crate::store::history_list("", 1).is_empty()
 }
 
+fn sum_history_marks(timestamps: impl Iterator<Item = i64>) -> u64 {
+    timestamps.fold(0u64, |acc, ts| acc.wrapping_add(ts as u64))
+}
+
 /// A fingerprint of the newest history entries, so a fresh watch rebuilds the feed.
 fn history_mark() -> u64 {
-    crate::store::history_list("", 3)
-        .iter()
-        .map(|h| h.watched_at as u64)
-        .sum()
+    sum_history_marks(
+        crate::store::history_list("", 3)
+            .into_iter()
+            .map(|h| h.watched_at),
+    )
 }
 
 /// Videos related to the local watch and search history, newest interests first,
 /// without anything already watched. Empty when there's no history.
 pub fn for_you() -> Vec<Item> {
     let mark = history_mark();
-    if let Some((items, at, m)) = CACHE.lock().as_ref()
-        && at.elapsed() < KEEP
-        && *m == mark
+    let st = crate::store::settings_snapshot();
+    if let Some(c) = CACHE.lock().as_ref()
+        && c.at.elapsed() < KEEP
+        && c.mark == mark
+        && c.region == st.region
+        && c.language == st.language
     {
-        return items.clone();
+        return c.items.clone();
     }
     let history = crate::store::history_list("", 400);
     if history.is_empty() {
@@ -116,7 +132,13 @@ pub fn for_you() -> Vec<Item> {
         }
     }
     if !out.is_empty() {
-        *CACHE.lock() = Some((out.clone(), Instant::now(), mark));
+        *CACHE.lock() = Some(CachedRecs {
+            items: out.clone(),
+            at: Instant::now(),
+            mark,
+            region: st.region.clone(),
+            language: st.language.clone(),
+        });
     }
     out
 }
@@ -129,4 +151,15 @@ fn videos(items: Vec<Item>) -> Vec<VideoItem> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sum_history_marks;
+
+    #[test]
+    fn sum_history_marks_wraps_without_overflow_panic() {
+        let sum = sum_history_marks([i64::MAX, i64::MAX, 42].into_iter());
+        assert_ne!(sum, 0);
+    }
 }

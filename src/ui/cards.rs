@@ -63,7 +63,7 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
                     blocking(move || crate::api::services::dearrow_branding(&id2)).await;
                     // cached now; dropping the mark lets it be looked up again if the cache is trimmed
                     pending().lock().remove(&id);
-                    cx.update(|cx| cx.refresh_windows());
+                    cx.update(crate::ui::app::refresh_all_pages);
                 })
                 .detach();
             }
@@ -263,7 +263,7 @@ pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
                     }
                 });
                 toast(cx, "Channel blocked. Manage in Settings → Content filters");
-                cx.refresh_windows();
+                crate::ui::app::refresh_all_pages(cx);
             },
         ));
     }
@@ -275,7 +275,7 @@ pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
             move |_, cx| {
                 store::history_remove(&id3);
                 cx.default_global::<Watched>().0.remove(&id3);
-                cx.refresh_windows();
+                crate::ui::app::refresh_all_pages(cx);
             },
         ));
     }
@@ -751,7 +751,7 @@ pub fn subscribe_button(
                 toast(cx, format!("Unsubscribed from {}", c.name));
             }
             sync_subscription(c.id.clone(), on, cx);
-            cx.refresh_windows();
+            crate::ui::app::refresh_all_pages(cx);
         })
         .into_any_element()
 }

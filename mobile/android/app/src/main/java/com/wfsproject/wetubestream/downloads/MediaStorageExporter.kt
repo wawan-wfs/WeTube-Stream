@@ -808,7 +808,7 @@ object MediaStorageExporter {
         }
     }
 
-    private fun buildDiscoveredItem(
+    internal fun buildDiscoveredItem(
         uniqueKey: String,
         playPath: String,
         displayPath: String,
@@ -821,7 +821,7 @@ object MediaStorageExporter {
         isAudio: Boolean
     ): DownloadItem {
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        val idMatch = Regex("""\[([A-Za-z0-9_-]{6,16})(?:_(\d{3,4}p|video))?\]""").find(fileName)
+        val idMatch = Regex("""\[([A-Za-z0-9_-]{6,16}?)(?:_(\d{3,4}p|video))?\]""").find(fileName)
         val extractedVid = idMatch?.groupValues?.getOrNull(1).orEmpty().ifBlank { "local_${uniqueKey}" }
         val extractedQ = idMatch?.groupValues?.getOrNull(2)?.removeSuffix("p")?.toIntOrNull() ?: if (isAudio) 0 else 720
         val cleanTitle = title.ifBlank { fileName.substringBeforeLast('.') }
@@ -842,7 +842,7 @@ object MediaStorageExporter {
             quality = extractedQ,
             qualityLabel = label,
             audioOnly = isAudio,
-            audioFormat = if (ext == "mp3") "mp3" else "m4a",
+            audioFormat = if (isAudio) (if (ext == "mp3") "mp3" else "m4a") else ext.ifBlank { "mp4" },
             status = DownloadStatus.COMPLETED,
             progress = 1f,
             downloadedBytes = size,

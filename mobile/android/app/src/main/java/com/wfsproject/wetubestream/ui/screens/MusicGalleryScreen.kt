@@ -93,6 +93,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -117,6 +118,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.downloads.DownloadStatus
 import com.wfsproject.wetubestream.downloads.LocalAudioTrack
 import com.wfsproject.wetubestream.downloads.LocalMusicLibrary
 import com.wfsproject.wetubestream.downloads.LrcParser
@@ -224,8 +226,19 @@ fun MusicGalleryScreen(
         scanAll()
     }
 
-    val offlineAudioTracks = remember(downloadManager.items) {
-        LocalMusicLibrary.fromOfflineDownloads(downloadManager.items)
+    var offlineAudioTracks by remember { mutableStateOf<List<LocalAudioTrack>>(emptyList()) }
+    val completedAudioKey by remember {
+        derivedStateOf {
+            downloadManager.items
+                .filter { it.status == DownloadStatus.COMPLETED }
+                .map { it.id to it.localPlayPath }
+        }
+    }
+    LaunchedEffect(completedAudioKey) {
+        val itemsSnapshot = downloadManager.items
+        offlineAudioTracks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalMusicLibrary.fromOfflineDownloads(itemsSnapshot)
+        }
     }
 
     val allCombined = remember(deviceTracks, offlineAudioTracks) {

@@ -732,7 +732,7 @@ fn rewrite_playlist(p: &Proxy, text: &str, max_height: u32, base_url: &str) -> S
     out
 }
 
-fn get_following_allowed_redirects(
+pub(crate) fn get_following_allowed_redirects(
     start_url: &str,
     headers: &[(&str, &str)],
 ) -> Result<ureq::http::Response<ureq::Body>, ()> {
