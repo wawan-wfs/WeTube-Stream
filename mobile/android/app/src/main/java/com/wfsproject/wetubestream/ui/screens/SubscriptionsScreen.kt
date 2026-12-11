@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,18 +109,18 @@ fun SubscriptionsScreen(
     tabletGridColumns: Int = 0
 ) {
     val scope = rememberCoroutineScope()
-    var selectedChannelId by remember { mutableStateOf<String?>(null) }
-    var typeFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Videos, 2=Shorts, 3=Live
-    var unwatchedOnly by remember { mutableStateOf(false) }
-    var durationFilter by remember { mutableIntStateOf(0) } // 0=All, 1=<5m, 2=5-20m, 3=>20m
-    var sortMode by remember { mutableIntStateOf(0) } // 0=Newest, 1=Oldest, 2=Longest, 3=Shortest
+    var selectedChannelId by rememberSaveable { mutableStateOf<String?>(null) }
+    var typeFilter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Videos, 2=Shorts, 3=Live
+    var unwatchedOnly by rememberSaveable { mutableStateOf(false) }
+    var durationFilter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=<5m, 2=5-20m, 3=>20m
+    var sortMode by rememberSaveable { mutableIntStateOf(0) } // 0=Newest, 1=Oldest, 2=Longest, 3=Shortest
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var feedQuery by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
+    var feedQuery by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var watchedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var historyProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var profiles by remember { mutableStateOf<List<ProfileDto>>(emptyList()) }
-    var selectedProfileId by remember { mutableStateOf<Long?>(null) }
+    var selectedProfileId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
     var newGroupChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -171,8 +172,15 @@ fun SubscriptionsScreen(
         }
     }
 
-    LaunchedEffect(refreshEpoch, progressRevision) {
-        if (!loadedOnce || refreshEpoch > 0) load(refreshEpoch > 0)
+    var lastHandledRefreshEpoch by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(refreshEpoch, loadedOnce) {
+        val forceRefresh = refreshEpoch > 0 && refreshEpoch != lastHandledRefreshEpoch
+        if (!loadedOnce || forceRefresh) {
+            lastHandledRefreshEpoch = refreshEpoch
+            load(forceRefresh)
+        }
+    }
+    LaunchedEffect(progressRevision) {
         loadProfilesAndHistory()
     }
     LaunchedEffect(hideShorts) {
@@ -465,23 +473,23 @@ fun SubscriptionsScreen(
                     )
                 }
             }
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = feedQuery,
-                    onValueChange = { feedQuery = it },
-                    placeholder = { Text(tr("topbar.search_placeholder")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (searchOpen) {
+            OutlinedTextField(
+                value = feedQuery,
+                onValueChange = { feedQuery = it },
+                placeholder = { Text(tr("topbar.search_placeholder")) },
+                singleLine = true,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
         if (loading || visible.isEmpty()) {
             headerContent()
         }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -203,6 +204,7 @@ fun SettingsScreen(
         refreshSbStats()
     }
 
+    BackHandler(enabled = searchQuery.isNotBlank()) { searchQuery = "" }
     if (!isTablet && selectedPhoneCategory != null) {
         BackHandler { selectedPhoneCategory = null }
     }
@@ -414,8 +416,18 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     if (authStatus.webConnected) {
-                                        OutlinedButton(onClick = onDisconnectWeb) {
-                                            Text(tr("mobile.disconnect"))
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (authStatus.webExpired) {
+                                                OutlinedButton(onClick = onConnectWebHistory) {
+                                                    Text(tr("mobile.connect"))
+                                                }
+                                            }
+                                            OutlinedButton(onClick = onDisconnectWeb) {
+                                                Text(tr("mobile.disconnect"))
+                                            }
                                         }
                                     } else {
                                         OutlinedButton(onClick = onConnectWebHistory) {
@@ -574,86 +586,105 @@ fun SettingsScreen(
                                 YouTubeCategoryChip(
                                     label = label,
                                     selected = tabletConfig.layoutMode == key,
-                                    onClick = { onTabletConfigChange(tabletConfig.copy(layoutMode = key)) }
+                                    onClick = {
+                                        selectedTabletCategory = SettingsCategory.TabletMode
+                                        selectedPhoneCategory = SettingsCategory.TabletMode
+                                        onTabletConfigChange(tabletConfig.copy(layoutMode = key))
+                                    }
                                 )
                             }
                         }
                     }
                     item {
-                        Text(tr("mobile.tablet_nav_style"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "auto" to tr("mobile.tablet_nav_auto"),
-                                "bottom" to tr("mobile.tablet_nav_bottom"),
-                                "rail" to tr("mobile.tablet_nav_rail")
-                            ).forEach { (key, label) ->
-                                YouTubeCategoryChip(
-                                    label = label,
-                                    selected = tabletConfig.navStyle == key,
-                                    onClick = { onTabletConfigChange(tabletConfig.copy(navStyle = key)) }
-                                )
+                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
+                            Text(tr("mobile.tablet_nav_style"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "auto" to tr("mobile.tablet_nav_auto"),
+                                    "bottom" to tr("mobile.tablet_nav_bottom"),
+                                    "rail" to tr("mobile.tablet_nav_rail")
+                                ).forEach { (key, label) ->
+                                    YouTubeCategoryChip(
+                                        label = label,
+                                        selected = tabletConfig.navStyle == key,
+                                        onClick = { onTabletConfigChange(tabletConfig.copy(navStyle = key)) }
+                                    )
+                                }
                             }
                         }
                     }
                     item {
-                        Text(tr("mobile.tablet_grid_columns"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                0 to tr("player.quality_auto"),
-                                2 to "2",
-                                3 to "3",
-                                4 to "4"
-                            ).forEach { (cols, label) ->
-                                YouTubeCategoryChip(
-                                    label = label,
-                                    selected = tabletConfig.gridColumns == cols,
-                                    onClick = { onTabletConfigChange(tabletConfig.copy(gridColumns = cols)) }
-                                )
+                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
+                            Text(tr("mobile.tablet_grid_columns"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    0 to tr("player.quality_auto"),
+                                    2 to "2",
+                                    3 to "3",
+                                    4 to "4"
+                                ).forEach { (cols, label) ->
+                                    YouTubeCategoryChip(
+                                        label = label,
+                                        selected = tabletConfig.gridColumns == cols,
+                                        onClick = { onTabletConfigChange(tabletConfig.copy(gridColumns = cols)) }
+                                    )
+                                }
                             }
                         }
                     }
                     item {
-                        Text(tr("mobile.tablet_watch_layout"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "auto" to tr("player.quality_auto"),
-                                "two_pane" to tr("mobile.tablet_watch_two_pane"),
-                                "single" to tr("mobile.tablet_watch_single")
-                            ).forEach { (key, label) ->
-                                YouTubeCategoryChip(
-                                    label = label,
-                                    selected = tabletConfig.watchLayout == key,
-                                    onClick = { onTabletConfigChange(tabletConfig.copy(watchLayout = key)) }
-                                )
+                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
+                            Text(tr("mobile.tablet_watch_layout"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "auto" to tr("player.quality_auto"),
+                                    "two_pane" to tr("mobile.tablet_watch_two_pane"),
+                                    "single" to tr("mobile.tablet_watch_single")
+                                ).forEach { (key, label) ->
+                                    YouTubeCategoryChip(
+                                        label = label,
+                                        selected = tabletConfig.watchLayout == key,
+                                        onClick = { onTabletConfigChange(tabletConfig.copy(watchLayout = key)) }
+                                    )
+                                }
                             }
                         }
                     }
                     item {
-                        Text(tr("mobile.tablet_pip_size"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "compact" to "240dp",
-                                "standard" to "308dp",
-                                "large" to "364dp"
-                            ).forEach { (key, label) ->
-                                YouTubeCategoryChip(
-                                    label = label,
-                                    selected = tabletConfig.pipSize == key,
-                                    onClick = { onTabletConfigChange(tabletConfig.copy(pipSize = key)) }
-                                )
+                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
+                            Text(tr("mobile.tablet_pip_size"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "compact" to "240dp",
+                                    "standard" to "308dp",
+                                    "large" to "364dp"
+                                ).forEach { (key, label) ->
+                                    YouTubeCategoryChip(
+                                        label = label,
+                                        selected = tabletConfig.pipSize == key,
+                                        onClick = { onTabletConfigChange(tabletConfig.copy(pipSize = key)) }
+                                    )
+                                }
                             }
                         }
                     }
                     item {
-                        ToggleSettingRow(
-                            title = tr("mobile.tablet_top_search"),
-                            checked = tabletConfig.topSearchBar
-                        ) { checked ->
-                            onTabletConfigChange(tabletConfig.copy(topSearchBar = checked))
+                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        Box(modifier = Modifier.alpha(tabletDimsAlpha)) {
+                            ToggleSettingRow(
+                                title = tr("mobile.tablet_top_search"),
+                                checked = tabletConfig.topSearchBar
+                            ) { checked ->
+                                onTabletConfigChange(tabletConfig.copy(topSearchBar = checked))
+                            }
                         }
                     }
                 }
@@ -1283,6 +1314,10 @@ fun SettingsScreen(
                                 Text(tr("mobile.diagnostic_report"), maxLines = 1)
                             }
                         }
+                        statusMessage?.let { msg ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
@@ -1294,7 +1329,7 @@ fun SettingsScreen(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
-        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
             val activePhoneCat = if (!isTablet) selectedPhoneCategory else null
             if (onBack != null || activePhoneCat != null) {
                 Row(
@@ -1440,7 +1475,7 @@ fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         modifier = Modifier.weight(0.36f).fillMaxHeight(),
-                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp)
                     ) {
                         val categories = SettingsCategory.entries
                         categories.forEachIndexed { idx, cat ->
@@ -1580,7 +1615,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(modifier = Modifier.fillMaxWidth().height(340.dp)) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
                     items(filteredOpts, key = { it.code }) { opt ->
                         val active = if (mode == "region") settings.region == opt.code else settings.contentLanguage == opt.code
                         Row(

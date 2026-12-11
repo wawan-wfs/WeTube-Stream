@@ -352,6 +352,9 @@ fun WeTubeApp(
     val refreshAuthAndFeed: () -> Unit = {
         homeVideosByTab.clear()
         homeContByTab.clear()
+        shortsItemsCache = emptyList()
+        shortsContCache = null
+        shortsPageIdx = 0
         subsLoadedOnce = false
         feedEpoch++
         libraryEpoch++
@@ -473,6 +476,7 @@ fun WeTubeApp(
                     val existing = homeVideosByTab[tabKey] ?: return@forEach
                     homeVideosByTab[tabKey] = existing.filterNot { it.channelId == cid }
                 }
+                shortsItemsCache = shortsItemsCache.filterNot { it.channelId == cid }
                 subsFeed = subsFeed.filterNot { it.channelId == cid }
                 notifyUser(tr("mobile.channel_blocked"))
             }
@@ -699,7 +703,11 @@ fun WeTubeApp(
                                 .padding(start = 12.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            YouTubeBrandLogo(accentHex = settings.accent, compact = !isTablet)
+                            YouTubeBrandLogo(
+                                modifier = if (showTopSearchPill) Modifier else Modifier.weight(1f),
+                                accentHex = settings.accent,
+                                compact = !isTablet
+                            )
                             if (showTopSearchPill) {
                                 Spacer(Modifier.width(16.dp))
                                 Box(
@@ -740,7 +748,7 @@ fun WeTubeApp(
                                 }
                                 Spacer(Modifier.width(12.dp))
                             } else {
-                                Spacer(Modifier.weight(1f))
+                                Spacer(Modifier.width(4.dp))
                             }
                             if (settings.incognito) {
                                 IconButton(onClick = { onPatchSettings { put("incognito", false) } }) {
@@ -863,7 +871,8 @@ fun WeTubeApp(
                         ) {
                             NavigationRail(
                                 containerColor = Color.Transparent,
-                                windowInsets = WindowInsets(0, 0, 0, 0)
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                modifier = Modifier.verticalScroll(rememberScrollState())
                             ) {
                                 Spacer(Modifier.height(10.dp))
                                 railItems.forEach { (idx, icons, lbl) ->
@@ -977,7 +986,7 @@ fun WeTubeApp(
                         onOpenChannel = openChannel,
                         onSubscriptionChanged = { subsLoadedOnce = false },
                         onPatchSettings = onPatchSettings,
-                        bottomOverlayPadding = if (useNavRail) 0.dp else 84.dp
+                        bottomOverlayPadding = if (useNavRail) 0.dp else 68.dp
                     )
                     2 -> SubscriptionsScreen(
                         subs = subsList,
@@ -1016,12 +1025,18 @@ fun WeTubeApp(
                         downloadManager = downloadManager,
                         tr = tr,
                         onPlayOffline = { item ->
-                            playerController.playOffline(item)
-                            onWatchOpenChange(true)
+                            if (playerController.playOffline(item)) {
+                                onWatchOpenChange(true)
+                            } else {
+                                notifyUser(playerController.error ?: "Downloaded file not found on device")
+                            }
                         },
                         onPlayOfflineQueue = { items, startIdx, shuffle ->
-                            playerController.playOfflineQueue(items, startIdx, shuffle)
-                            onWatchOpenChange(true)
+                            if (playerController.playOfflineQueue(items, startIdx, shuffle)) {
+                                onWatchOpenChange(true)
+                            } else {
+                                notifyUser("No playable offline files found on device")
+                            }
                         },
                         onOpenMusicGallery = { musicGalleryOpen = true }
                     )
@@ -1550,7 +1565,8 @@ private fun PersistentMiniPlayerOverlay(
     val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
     val tuckLeftX = -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
     val maxUpDragPx = with(density) {
-        (cfg.screenHeightDp.dp - pipVideoHeightDp - bottomClearance - remoteOffsetDp - 84.dp).toPx().coerceAtLeast(80f)
+        val barExtra = if (isTablet) 66.dp else 0.dp
+        (cfg.screenHeightDp.dp - pipVideoHeightDp - barExtra - bottomClearance - remoteOffsetDp - 84.dp).toPx().coerceAtLeast(80f)
     }
     val pipDismissDownPx = with(density) { 64.dp.toPx() }
 
@@ -1832,47 +1848,49 @@ private fun PersistentMiniPlayerOverlay(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .size(48.dp)
-                                .clickable { playerController.togglePlayPause() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                color = Color(0x99000000),
-                                shape = CircleShape,
-                                modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                        if (tuckedSide == 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .size(48.dp)
+                                    .clickable { playerController.togglePlayPause() },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = tr("mobile.play_pause"),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
-                                    )
+                                Surface(
+                                    color = Color(0x99000000),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (playerController.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = tr("mobile.play_pause"),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(if (isTablet) 20.dp else 18.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(48.dp)
-                                .clickable { playerController.stopAndClear() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                color = Color(0x99000000),
-                                shape = CircleShape,
-                                modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(48.dp)
+                                    .clickable { playerController.stopAndClear() },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = tr("common.cancel"),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
-                                    )
+                                Surface(
+                                    color = Color(0x99000000),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(if (isTablet) 36.dp else 30.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = tr("common.cancel"),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2090,48 +2108,48 @@ private fun YouTubeNavItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 46.dp)
-                    .height(26.dp)
-                    .then(
-                        if (selected) {
-                            Modifier
-                                .drawBehind {
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            listOf(Color(0x70FF1E3D), Color.Transparent)
+            val pillBox = @Composable {
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 46.dp)
+                        .height(26.dp)
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .drawBehind {
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                listOf(Color(0x70FF1E3D), Color.Transparent)
+                                            ),
+                                            radius = size.maxDimension * 0.72f
+                                        )
+                                    }
+                                    .clip(pillShape)
+                                    .background(
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                Color(0xFFFF2746),
+                                                Color(0xFFD9102E),
+                                                Color(0xFF9F0A22)
+                                            )
+                                        )
+                                    )
+                                    .border(
+                                        width = 0.8.dp,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.42f),
+                                                Color(0xFFFF6B81).copy(alpha = 0.18f)
+                                            )
                                         ),
-                                        radius = size.maxDimension * 0.72f
+                                        shape = pillShape
                                     )
-                                }
-                                .clip(pillShape)
-                                .background(
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            Color(0xFFFF2746),
-                                            Color(0xFFD9102E),
-                                            Color(0xFF9F0A22)
-                                        )
-                                    )
-                                )
-                                .border(
-                                    width = 0.8.dp,
-                                    brush = Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = 0.42f),
-                                            Color(0xFFFF6B81).copy(alpha = 0.18f)
-                                        )
-                                    ),
-                                    shape = pillShape
-                                )
-                        } else {
-                            Modifier.clip(pillShape)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                val iconContent: @Composable () -> Unit = {
+                            } else {
+                                Modifier.clip(pillShape)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = if (selected) selectedIcon else unselectedIcon,
                         contentDescription = label,
@@ -2139,19 +2157,19 @@ private fun YouTubeNavItem(
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                if (badgeCount > 0) {
-                    BadgedBox(
-                        badge = {
-                            Badge {
-                                Text(if (badgeCount > 99) "99+" else badgeCount.toString())
-                            }
+            }
+            if (badgeCount > 0) {
+                BadgedBox(
+                    badge = {
+                        Badge {
+                            Text(if (badgeCount > 99) "99+" else badgeCount.toString())
                         }
-                    ) {
-                        iconContent()
                     }
-                } else {
-                    iconContent()
+                ) {
+                    pillBox()
                 }
+            } else {
+                pillBox()
             }
             Spacer(Modifier.height(1.dp))
             Text(

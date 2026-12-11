@@ -38,6 +38,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -123,6 +124,7 @@ class DownloadManager(context: Context) {
     private val prefs by lazy { appContext.getSharedPreferences("wetube_download_prefs", Context.MODE_PRIVATE) }
     private val jobs = ConcurrentHashMap<String, Job>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
+    private val pausedJobs = ConcurrentHashMap.newKeySet<Job>()
     private val lastNotifyMs = ConcurrentHashMap<String, Long>()
     private val downloadSemaphore = Semaphore(permits = 2)
     private val stateLock = Any()
@@ -487,6 +489,9 @@ class DownloadManager(context: Context) {
         }
     }
 
+    fun activeItemsSnapshot(): List<DownloadItem> =
+        snapshotItems().filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+
     fun findCompletedForVideo(videoId: String): DownloadItem? =
         completedByVideoId[videoId]
 
@@ -495,6 +500,20 @@ class DownloadManager(context: Context) {
             it.videoId == videoId &&
                 (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED)
         }
+
+    private fun findActiveVariant(videoId: String, audioOnly: Boolean, quality: Int, audioFormat: String): DownloadItem? {
+        val normAudio = if (audioFormat.equals("mp3", ignoreCase = true)) "mp3" else "m4a"
+        val normQ = if (quality > 0) quality else 720
+        return snapshotItems().firstOrNull {
+            val sameStatus = it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED
+            if (!sameStatus || it.videoId != videoId || it.audioOnly != audioOnly) return@firstOrNull false
+            if (audioOnly) {
+                it.audioFormat.equals(normAudio, ignoreCase = true)
+            } else {
+                it.quality == normQ
+            }
+        }
+    }
 
     fun refreshStorageBytes() {
         val snapshot = snapshotItems().filter { it.status == DownloadStatus.COMPLETED }
@@ -530,7 +549,7 @@ class DownloadManager(context: Context) {
 
     fun startDownload(video: VideoItem, quality: Int, audioOnly: Boolean, audioFormat: String = "m4a") {
         if (video.id.isBlank()) return
-        val existingActive = findActiveForVideo(video.id)
+        val existingActive = findActiveVariant(video.id, audioOnly, quality, audioFormat)
         if (existingActive != null) return
 
         val normAudioFmt = if (audioFormat.equals("mp3", ignoreCase = true)) "mp3" else "m4a"
@@ -587,10 +606,13 @@ class DownloadManager(context: Context) {
     }
 
     fun pauseDownload(id: String) {
-        val target = items.firstOrNull { it.id == id } ?: return
+        val target = snapshotItems().firstOrNull { it.id == id } ?: return
         if (target.status != DownloadStatus.DOWNLOADING && target.status != DownloadStatus.QUEUED) return
         pausedIds.add(id)
-        jobs.remove(id)?.cancel()
+        jobs.remove(id)?.let { job ->
+            pausedJobs.add(job)
+            job.cancel()
+        }
         updateItem(id) {
             val paused = it.copy(status = DownloadStatus.PAUSED, errorMessage = null)
             postDownloadNotification(paused)
@@ -600,10 +622,11 @@ class DownloadManager(context: Context) {
     }
 
     fun resumeDownload(id: String) {
-        val item = items.firstOrNull { it.id == id } ?: return
+        val item = snapshotItems().firstOrNull { it.id == id } ?: return
         if (item.status != DownloadStatus.PAUSED && item.status != DownloadStatus.FAILED) return
         pausedIds.remove(id)
-        jobs.remove(id)?.cancel()
+        val oldJob = jobs.remove(id)
+        oldJob?.cancel()
         if (wifiOnlyDownloads && !isOnWifi()) {
             updateItem(id) {
                 val blocked = it.copy(
@@ -618,24 +641,30 @@ class DownloadManager(context: Context) {
         }
         val queued = item.copy(status = DownloadStatus.QUEUED, errorMessage = null)
         insertOrReplace(queued)
-        launchDownloadJob(queued)
+        launchDownloadJob(queued, awaitJob = oldJob)
         syncForegroundService()
     }
 
     fun pauseAllActive() {
-        val ids = items.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }.map { it.id }
+        val ids = snapshotItems()
+            .filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+            .map { it.id }
         ids.forEach { pauseDownload(it) }
     }
 
     fun cancelAllActive() {
-        val ids = items.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED }.map { it.id }
+        val ids = snapshotItems()
+            .filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED }
+            .map { it.id }
         ids.forEach { cancelDownload(it) }
     }
 
     fun retryDownload(id: String) {
-        val item = items.firstOrNull { it.id == id } ?: return
+        val item = snapshotItems().firstOrNull { it.id == id } ?: return
+        if (item.status == DownloadStatus.COMPLETED) return
         pausedIds.remove(id)
-        jobs.remove(id)?.cancel()
+        val oldJob = jobs.remove(id)
+        oldJob?.cancel()
         if (wifiOnlyDownloads && !isOnWifi()) {
             updateItem(id) {
                 val blocked = it.copy(
@@ -666,20 +695,21 @@ class DownloadManager(context: Context) {
             localPlayPath = ""
         )
         insertOrReplace(resetItem)
-        launchDownloadJob(resetItem)
+        launchDownloadJob(resetItem, awaitJob = oldJob)
         syncForegroundService()
     }
 
     fun cancelDownload(id: String) {
+        val target = snapshotItems().firstOrNull { it.id == id } ?: return
+        if (target.status == DownloadStatus.COMPLETED) return
         pausedIds.remove(id)
         val runningJob = jobs.remove(id)
         runningJob?.cancel()
         runCatching { NotificationManagerCompat.from(appContext).cancel(id.hashCode()) }
-        val target = items.firstOrNull { it.id == id }
         updateItem(id) {
             it.copy(status = DownloadStatus.CANCELLED, errorMessage = "Cancelled")
         }
-        if (target != null && target.status != DownloadStatus.COMPLETED && target.localDir.isNotBlank()) {
+        if (target.localDir.isNotBlank()) {
             scope.launch {
                 if (runningJob != null) {
                     withTimeoutOrNull(1500L) { runningJob.join() }
@@ -732,8 +762,12 @@ class DownloadManager(context: Context) {
         scope.cancel()
     }
 
-    private fun launchDownloadJob(initial: DownloadItem) {
+    private fun launchDownloadJob(initial: DownloadItem, awaitJob: Job? = null) {
         val job = scope.launch {
+            if (awaitJob != null) {
+                withTimeoutOrNull(2000L) { awaitJob.join() }
+            }
+            val myJob = coroutineContext[Job]
             val id = initial.id
             val dir = File(initial.localDir).apply { mkdirs() }
             try {
@@ -840,7 +874,12 @@ class DownloadManager(context: Context) {
                 }
             } finally {
                 val curJob = coroutineContext[Job]
-                if (curJob != null) jobs.remove(id, curJob) else jobs.remove(id)
+                if (curJob != null) {
+                    pausedJobs.remove(curJob)
+                    jobs.remove(id, curJob)
+                } else {
+                    jobs.remove(id)
+                }
                 syncForegroundService()
             }
         }
@@ -924,19 +963,22 @@ class DownloadManager(context: Context) {
         val aTmp = File(dir, "dash_audio.tmp")
         val mp4Out = File(dir, "media.mp4")
         return try {
-            downloadSingleFile(
-                url = vUrl,
-                target = vTmp,
-                onBytes = { downloaded, total ->
-                    val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.65f else 0.1f
-                    updateItem(id, persistImmediately = false) {
-                        val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = targetQuality, qualityLabel = "${targetQuality}p MP4")
-                        postDownloadNotification(updated)
-                        updated
-                    }
-                },
-                preservePartOnCancel = { pausedIds.contains(id) }
-            )
+            val myJob = coroutineContext[Job]
+            if (!vTmp.exists() || vTmp.length() == 0L) {
+                downloadSingleFile(
+                    url = vUrl,
+                    target = vTmp,
+                    onBytes = { downloaded, total ->
+                        val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 0.65f else 0.1f
+                        updateItem(id, persistImmediately = false) {
+                            val updated = it.copy(downloadedBytes = downloaded, progress = p, quality = targetQuality, qualityLabel = "${targetQuality}p MP4")
+                            postDownloadNotification(updated)
+                            updated
+                        }
+                    },
+                    preservePartOnCancel = { pausedIds.contains(id) || (myJob != null && pausedJobs.contains(myJob)) }
+                )
+            }
             downloadSingleFile(
                 url = aUrl,
                 target = aTmp,
@@ -948,7 +990,7 @@ class DownloadManager(context: Context) {
                         updated
                     }
                 },
-                preservePartOnCancel = { pausedIds.contains(id) }
+                preservePartOnCancel = { pausedIds.contains(id) || (myJob != null && pausedJobs.contains(myJob)) }
             )
             updateItem(id, persistImmediately = false) {
                 it.copy(progress = 0.94f, qualityLabel = "${targetQuality}p MP4")
@@ -1032,12 +1074,20 @@ class DownloadManager(context: Context) {
             val plText = if (resolvedPlUrl == masterUrl) masterText else fetchTextWithRetry(resolvedPlUrl)
             val (localLines, segTasks) = rewriteMediaPlaylist(plText, resolvedPlUrl, "a")
             executeSegmentTasks(id, dir, segTasks)
+            val myJob = coroutineContext[Job]
             val remuxedFull = withContext(Dispatchers.IO) {
-                MediaStorageExporter.remuxHlsSegmentsToM4a(dir, localLines, assembledM4aFile)
+                MediaStorageExporter.remuxHlsSegmentsToM4a(
+                    dir = dir,
+                    localPlaylistLines = localLines,
+                    outM4a = assembledM4aFile,
+                    shouldCancel = { !coroutineContext.isActive || (myJob != null && myJob.isCancelled) }
+                )
             }
             if (remuxedFull) {
                 assembledM4a = assembledM4aFile
             } else {
+                val hasInitMap = localLines.any { it.trim().startsWith("#EXT-X-MAP") }
+                if (hasInitMap) error("Failed to remux fMP4 HLS audio segments")
                 val okConcat = withContext(Dispatchers.IO) {
                     MediaStorageExporter.concatSegmentsToFile(dir, localLines, rawSource)
                 }
@@ -1059,12 +1109,14 @@ class DownloadManager(context: Context) {
                 it.copy(progress = 0.80f, qualityLabel = "MP3...")
             }
             val mp3Out = File(dir, "media.mp3")
+            val mp3Job = coroutineContext[Job]
             val okMp3 = withContext(Dispatchers.IO) {
                 MediaStorageExporter.transcodeAudioToMp3(
                     sourceFile = decodeSource,
                     outMp3 = mp3Out,
                     title = title,
-                    artist = artist
+                    artist = artist,
+                    shouldCancel = { !coroutineContext.isActive || (mp3Job != null && mp3Job.isCancelled) }
                 )
             }
             if (okMp3) {
@@ -1260,14 +1312,23 @@ class DownloadManager(context: Context) {
             val vRaw = File(dir, "hls_v.tmp")
             val aRaw = if (audioPair != null) File(dir, "hls_a.tmp") else null
             val mp4Out = File(dir, "media.mp4")
+            val hlsJob = coroutineContext[Job]
+            val hasInitMap = localVideoLines.any { it.trim().startsWith("#EXT-X-MAP") } ||
+                (audioPair?.first?.any { it.trim().startsWith("#EXT-X-MAP") } == true)
             val remuxed = withContext(Dispatchers.IO) {
-                MediaStorageExporter.remuxHlsTracksToMp4(dir, localVideoLines, audioPair?.first, mp4Out) || run {
+                MediaStorageExporter.remuxHlsTracksToMp4(
+                    dir = dir,
+                    localVideoLines = localVideoLines,
+                    localAudioLines = audioPair?.first,
+                    outMp4 = mp4Out,
+                    shouldCancel = { !coroutineContext.isActive || (hlsJob != null && hlsJob.isCancelled) }
+                ) || (!hasInitMap && run {
                     val okV = MediaStorageExporter.concatSegmentsToFile(dir, localVideoLines, vRaw)
                     val okA = if (audioPair != null && aRaw != null) {
                         MediaStorageExporter.concatSegmentsToFile(dir, audioPair.first, aRaw)
                     } else true
                     okV && okA && MediaStorageExporter.remuxToMp4(vRaw, aRaw, mp4Out)
-                }
+                })
             }
             runCatching { vRaw.delete() }
             if (aRaw != null) runCatching { aRaw.delete() }

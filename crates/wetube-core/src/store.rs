@@ -644,7 +644,11 @@ fn open_checked(path: &std::path::Path) -> Connection {
         let from = PathBuf::from(format!("{}{ext}", path.display()));
         let _ = std::fs::rename(&from, PathBuf::from(format!("{}{ext}", damaged.display())));
     }
-    let _ = std::fs::rename(&fresh, path);
+    if std::fs::rename(&fresh, path).is_err() {
+        let _ = std::fs::rename(&damaged, path);
+        let _ = std::fs::remove_file(&fresh);
+        return Connection::open(path).expect("open db");
+    }
     Connection::open(path).expect("open db")
 }
 
@@ -1403,7 +1407,9 @@ pub fn playlist_move(id: i64, video_id: &str, delta: i64) {
     let Some(idx) = ids.iter().position(|v| v == video_id) else {
         return;
     };
-    let target = idx as i64 + delta;
+    let Some(target) = (idx as i64).checked_add(delta) else {
+        return;
+    };
     if target < 0 || target >= ids.len() as i64 {
         return;
     }
@@ -1642,7 +1648,11 @@ pub fn video_notes_all(query: &str, limit: usize) -> Vec<VideoNote> {
 
 pub fn video_note_add(v: &VideoItem, timestamp_secs: f64, note: &str) -> i64 {
     let conn = db().lock();
-    let ts = timestamp_secs.max(0.0);
+    let ts = if timestamp_secs.is_finite() {
+        timestamp_secs.max(0.0)
+    } else {
+        0.0
+    };
     let clean = note.trim();
     let body = if clean.is_empty() {
         format!(

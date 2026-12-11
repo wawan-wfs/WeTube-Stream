@@ -219,8 +219,13 @@ fn access_token_inner(force_refresh: bool) -> Option<String> {
         }
         return Some(tok.to_string());
     }
-    // the grant was revoked from the Google account page (only clear if still same refresh_token)
-    if status == 400 || status == 401 {
+    // Only clear credentials when Google explicitly reports a revoked/invalid grant
+    if (status == 400 || status == 401)
+        && matches!(
+            v.get("error").and_then(Value::as_str),
+            Some("invalid_grant" | "unauthorized_client")
+        )
+    {
         let still_same = state()
             .lock()
             .as_ref()
@@ -901,6 +906,7 @@ pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result
 pub fn sync_history(max_pages: usize) -> Result<usize> {
     use crate::api::json::{find_all, parse_duration, text};
     let mut r = tv_call("browse", json!({ "browseId": "FEhistory" }))?;
+    harvest_removal_tokens(&r);
     let now = crate::api::json::now();
     let mut added = 0;
     let mut n = 0i64;
@@ -955,6 +961,7 @@ pub fn sync_history(max_pages: usize) -> Result<usize> {
             break;
         }
         r = tv_call("browse", json!({ "continuation": tok }))?;
+        harvest_removal_tokens(&r);
     }
     Ok(added)
 }

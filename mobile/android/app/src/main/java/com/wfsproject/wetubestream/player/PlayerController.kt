@@ -202,6 +202,7 @@ class PlayerController(context: Context) {
     var endedEventSeq: Int by mutableIntStateOf(0)
         private set
     private var offlineQueueMap: Map<String, DownloadItem> = emptyMap()
+    private var offlineQueueIds: List<String> = emptyList()
     val abLoopSummary: String?
         get() {
             val a = abLoopStartSecs ?: return null
@@ -248,6 +249,7 @@ class PlayerController(context: Context) {
     private var pendingBundle: WatchBundle? = null
     private var pendingResumeSecs: Double = 0.0
     private var pendingOfflineItem: DownloadItem? = null
+    private var pendingOfflineClearQueue: Boolean = true
     private var pendingLocalTrack: LocalAudioTrack? = null
 
     private val playerListener = object : Player.Listener {
@@ -320,6 +322,8 @@ class PlayerController(context: Context) {
                 if (repeatOne || suppressAutoplayForShorts) return
                 if (queueIndex in 0 until queue.lastIndex) {
                     playQueueAt(queueIndex + 1)
+                } else if (queueIndex == -1 && queue.isNotEmpty()) {
+                    playQueueAt(0)
                 } else {
                     val b = activeBundle
                     if (autoplayNext && b != null && b.related.isNotEmpty()) {
@@ -340,6 +344,12 @@ class PlayerController(context: Context) {
                 durationMs = if (exo.duration > 0) exo.duration else trk.durationMs
                 positionMs = exo.currentPosition.coerceAtLeast(0L)
                 if (changed) {
+                    if (sleepEndOfVideo) {
+                        exo.pause()
+                        sleepEndOfVideo = false
+                        exo.repeatMode = exoRepeatModeForMusic()
+                        return
+                    }
                     loadMusicLyricsFor(trk)
                 }
             }
@@ -367,19 +377,23 @@ class PlayerController(context: Context) {
                     return
                 }
                 Log.w("WeTubePlayer", "Invalidating stream cache and re-resolving ${bundle.video.id}")
+                val expectedGen = loadGeneration
                 scope.launch {
                     loading = true
                     WeTubeRepository.invalidateStream(bundle.video.id)
                     WeTubeRepository.getWatchBundle(bundle.video.id, currentQuality, audioOnly).fold(
                         onSuccess = { fresh ->
+                            if (expectedGen != loadGeneration || isOfflineMode) return@fold
                             loading = false
                             activeBundle = fresh
                             currentQuality = fresh.selectedQuality
                             exoPlayer?.let { attachMedia(it, fresh, positionMs / 1000.0) }
                         },
                         onFailure = { e ->
-                            loading = false
-                            error = "Playback failed (${playbackException.errorCodeName}): ${e.message}"
+                            if (expectedGen == loadGeneration) {
+                                loading = false
+                                error = "Playback failed (${playbackException.errorCodeName}): ${e.message}"
+                            }
                         }
                     )
                 }
@@ -435,7 +449,11 @@ class PlayerController(context: Context) {
         val future = MediaController.Builder(appContext, token).buildAsync()
         future.addListener({
             connectingService = false
-            sessionController = runCatching { future.get() }.getOrNull()
+            val newController = runCatching { future.get() }.getOrNull()
+            if (newController != null && newController !== sessionController) {
+                sessionController?.release()
+                sessionController = newController
+            }
             ensureListenerAttached()
             val exo = exoPlayer
             if (exo != null) {
@@ -451,8 +469,10 @@ class PlayerController(context: Context) {
                         attachLocalMusicMediaSingle(exo, trk)
                     }
                 } ?: pendingOfflineItem?.let { item ->
+                    val clr = pendingOfflineClearQueue
                     pendingOfflineItem = null
-                    playOffline(item)
+                    pendingOfflineClearQueue = true
+                    playOffline(item, clearOfflineQueue = clr)
                 } ?: pendingBundle?.let { b ->
                     val res = pendingResumeSecs
                     pendingBundle = null
@@ -510,7 +530,15 @@ class PlayerController(context: Context) {
                 progressRevision++
             }
         }
+        if (prevBundle != null && prevBundle.video.id != videoId) {
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+            isPlaying = false
+            positionMs = 0L
+            durationMs = 0L
+        }
         offlineQueueMap = emptyMap()
+        offlineQueueIds = emptyList()
         isLocalMusicMode = false
         isOfflineMode = false
         lastOfflineItem = null
@@ -618,13 +646,14 @@ class PlayerController(context: Context) {
         }
     }
 
-    fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true) {
+    fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true): Boolean {
         if (item.localPlayPath.isBlank() || !MediaStorageExporter.existsUriOrFile(appContext, item.localPlayPath)) {
             error = "Downloaded file not found on device"
-            return
+            return false
         }
         if (clearOfflineQueue) {
             offlineQueueMap = emptyMap()
+            offlineQueueIds = emptyList()
         }
         loadJob?.cancel()
         loadGeneration++
@@ -686,7 +715,8 @@ class PlayerController(context: Context) {
         val exo = exoPlayer
         if (exo == null) {
             pendingOfflineItem = item
-            return
+            pendingOfflineClearQueue = clearOfflineQueue
+            return true
         }
         playerReady = true
         val metadata = MediaMetadata.Builder()
@@ -723,18 +753,26 @@ class PlayerController(context: Context) {
         exo.seekTo(0L)
         exo.prepare()
         exo.playWhenReady = true
+        return true
     }
 
-    fun playOfflineQueue(items: List<DownloadItem>, startIndex: Int = 0, shuffle: Boolean = false) {
+    fun playOfflineQueue(items: List<DownloadItem>, startIndex: Int = 0, shuffle: Boolean = false): Boolean {
         val valid = items.filter {
             it.videoId.isNotBlank() &&
                 it.localPlayPath.isNotBlank() &&
                 MediaStorageExporter.existsUriOrFile(appContext, it.localPlayPath)
-        }.distinctBy { it.videoId }
-        if (valid.isEmpty()) return
+        }.distinctBy { it.id }
+        if (valid.isEmpty()) return false
+        val targetId = items.getOrNull(startIndex)?.id
         val list = if (shuffle) valid.shuffled() else valid
-        val idx = startIndex.coerceIn(0, list.lastIndex)
-        offlineQueueMap = list.associateBy { it.videoId }
+        val idx = if (shuffle) {
+            0
+        } else {
+            targetId?.let { tid -> list.indexOfFirst { it.id == tid } }?.takeIf { it >= 0 }
+                ?: startIndex.coerceIn(0, list.lastIndex)
+        }
+        offlineQueueMap = list.associateBy { it.id }
+        offlineQueueIds = list.map { it.id }
         queue = list.map { d ->
             VideoItem(
                 id = d.videoId,
@@ -746,7 +784,7 @@ class PlayerController(context: Context) {
             )
         }
         queueIndex = idx
-        playOffline(list[idx], clearOfflineQueue = false)
+        return playOffline(list[idx], clearOfflineQueue = false)
     }
 
     fun retryCurrent() {
@@ -1000,8 +1038,14 @@ class PlayerController(context: Context) {
 
     fun enqueueNext(video: VideoItem) {
         if (video.id.isBlank()) return
-        val currentId = queue.getOrNull(queueIndex)?.id
-        val cleaned = queue.filterNot { it.id == video.id }.toMutableList()
+        val base = if (queue.isEmpty() || queueIndex !in queue.indices) {
+            val cur = activeBundle?.video?.takeIf { it.id.isNotBlank() && it.id != video.id }
+            if (cur != null) listOf(cur) else queue
+        } else {
+            queue
+        }
+        val currentId = base.getOrNull(if (queueIndex in base.indices) queueIndex else 0)?.id
+        val cleaned = base.filterNot { it.id == video.id }.toMutableList()
         val curIdx = if (currentId != null) cleaned.indexOfFirst { it.id == currentId } else -1
         val insertIdx = if (curIdx >= 0) (curIdx + 1).coerceAtMost(cleaned.size) else 0
         cleaned.add(insertIdx, video)
@@ -1011,8 +1055,14 @@ class PlayerController(context: Context) {
 
     fun enqueueLast(video: VideoItem) {
         if (video.id.isBlank()) return
-        val currentId = queue.getOrNull(queueIndex)?.id
-        val cleaned = queue.filterNot { it.id == video.id }.toMutableList()
+        val base = if (queue.isEmpty() || queueIndex !in queue.indices) {
+            val cur = activeBundle?.video?.takeIf { it.id.isNotBlank() && it.id != video.id }
+            if (cur != null) listOf(cur) else queue
+        } else {
+            queue
+        }
+        val currentId = base.getOrNull(if (queueIndex in base.indices) queueIndex else 0)?.id
+        val cleaned = base.filterNot { it.id == video.id }.toMutableList()
         cleaned.add(video)
         queue = cleaned
         if (currentId != null) {
@@ -1059,10 +1109,16 @@ class PlayerController(context: Context) {
     }
 
     fun playQueue(videos: List<VideoItem>, startIndex: Int = 0, shuffle: Boolean = false) {
+        val targetId = videos.getOrNull(startIndex)?.id
         val distinct = videos.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (distinct.isEmpty()) return
         val list = if (shuffle) distinct.shuffled() else distinct
-        val idx = startIndex.coerceIn(0, list.lastIndex)
+        val idx = if (shuffle) {
+            0
+        } else {
+            targetId?.let { tid -> list.indexOfFirst { it.id == tid } }?.takeIf { it >= 0 }
+                ?: startIndex.coerceIn(0, list.lastIndex)
+        }
         queue = list
         queueIndex = idx
         playVideo(list[idx].id)
@@ -1072,7 +1128,10 @@ class PlayerController(context: Context) {
         if (index !in queue.indices) return
         queueIndex = index
         val vid = queue[index].id
-        val offlineItem = if (isOfflineMode) offlineQueueMap[vid] else null
+        val offlineId = offlineQueueIds.getOrNull(index)
+        val offlineItem = if (isOfflineMode) {
+            offlineId?.let { offlineQueueMap[it] } ?: offlineQueueMap.values.firstOrNull { it.videoId == vid }
+        } else null
         if (offlineItem != null) {
             playOffline(offlineItem, clearOfflineQueue = false)
         } else {
@@ -1085,6 +1144,11 @@ class PlayerController(context: Context) {
         val removedActive = index == queueIndex
         val next = queue.toMutableList()
         next.removeAt(index)
+        if (index in offlineQueueIds.indices) {
+            val nextIds = offlineQueueIds.toMutableList()
+            nextIds.removeAt(index)
+            offlineQueueIds = nextIds
+        }
         queue = next
         queueIndex = when {
             next.isEmpty() -> -1
@@ -1107,6 +1171,12 @@ class PlayerController(context: Context) {
         val next = queue.toMutableList()
         val item = next.removeAt(from)
         next.add(to, item)
+        if (from in offlineQueueIds.indices && to in offlineQueueIds.indices) {
+            val nextIds = offlineQueueIds.toMutableList()
+            val movedId = nextIds.removeAt(from)
+            nextIds.add(to, movedId)
+            offlineQueueIds = nextIds
+        }
         queue = next
         if (currentId != null) {
             queueIndex = next.indexOfFirst { it.id == currentId }
@@ -1115,6 +1185,7 @@ class PlayerController(context: Context) {
 
     fun clearQueue() {
         offlineQueueMap = emptyMap()
+        offlineQueueIds = emptyList()
         queue = emptyList()
         queueIndex = -1
     }
@@ -1134,6 +1205,8 @@ class PlayerController(context: Context) {
     fun playNext() {
         if (queueIndex in 0 until queue.lastIndex) {
             playQueueAt(queueIndex + 1)
+        } else if (queueIndex == -1 && queue.isNotEmpty()) {
+            playQueueAt(0)
         } else {
             playNextRelated()
         }
@@ -1186,7 +1259,13 @@ class PlayerController(context: Context) {
         sleepRemainingSecs = null
         sleepEndOfVideo = false
         restoreSleepVolume()
-        exoPlayer?.let { applyPlayerOptions(it) }
+        exoPlayer?.let { exo ->
+            if (isLocalMusicMode) {
+                exo.repeatMode = exoRepeatModeForMusic()
+            } else {
+                applyPlayerOptions(exo)
+            }
+        }
     }
 
     fun updateZoomToFill(fill: Boolean) {
@@ -1257,7 +1336,7 @@ class PlayerController(context: Context) {
         val b = activeBundle ?: return null
         val posSecs = positionMs / 1000.0
         for (seg in b.sponsorSegments) {
-            if (posSecs >= (seg.startSecs - 2.0) && posSecs < seg.endSecs - 1.5) {
+            if (seg.action != "off" && !skippedUuids.contains(seg.uuid) && posSecs >= (seg.startSecs - 2.0) && posSecs < seg.endSecs - 1.5) {
                 return seg.endSecs
             }
         }
@@ -1307,6 +1386,7 @@ class PlayerController(context: Context) {
 
     fun setLooping(enabled: Boolean) {
         repeatOne = enabled
+        if (enabled) sleepEndOfVideo = false
         exoPlayer?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
@@ -1388,6 +1468,7 @@ class PlayerController(context: Context) {
 
     fun toggleAudioOnly() {
         val b = activeBundle ?: return
+        if (isOfflineMode && lastOfflineItem?.audioOnly == true && audioOnly) return
         audioOnly = !audioOnly
         videoAudioOnlyPref = audioOnly
         val exo = exoPlayer
@@ -1508,6 +1589,7 @@ class PlayerController(context: Context) {
             }
         }
         offlineQueueMap = emptyMap()
+        offlineQueueIds = emptyList()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         activeBundle = null
@@ -1519,7 +1601,7 @@ class PlayerController(context: Context) {
         musicQueueIndex = -1
         lyricsJob?.cancel()
         activeMusicLyrics = emptyList()
-        restoreSleepVolume()
+        cancelSleepTimer()
         hasRenderedFirstFrame = false
         isPortraitVideo = false
         captionJob?.cancel()
@@ -1574,12 +1656,15 @@ class PlayerController(context: Context) {
 
     fun playLocalMusicQueue(tracks: List<LocalAudioTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        loadJob?.cancel()
+        loadGeneration++
+        clearAbLoop()
         musicShuffle = shuffle
         musicGalleryPrefs.edit().putBoolean("music_shuffle", musicShuffle).apply()
         val list = if (shuffle) {
-            val target = tracks.getOrNull(startIndex)
-            val rest = tracks.filterNot { it == target }.shuffled()
-            if (target != null) listOf(target) + rest else tracks.shuffled()
+            val target = if (startIndex in tracks.indices) tracks[startIndex] else null
+            val rest = if (target != null) tracks.filterNot { it == target }.shuffled() else tracks.shuffled()
+            if (target != null) listOf(target) + rest else rest
         } else {
             tracks
         }
@@ -1644,7 +1729,7 @@ class PlayerController(context: Context) {
         val sources = musicQueue.map { buildLocalMusicMediaSource(it) }
         exo.setMediaSources(sources, safeIdx, 0L)
         applyPlayerOptions(exo)
-        exo.repeatMode = exoRepeatModeForMusic()
+        exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
         exo.prepare()
         exo.playWhenReady = true
         loadMusicLyricsFor(musicQueue[safeIdx])
@@ -1887,7 +1972,12 @@ class PlayerController(context: Context) {
                 if (nowSecs >= seg.startSecs && nowSecs < seg.endSecs - 0.35) {
                     skippedUuids.add(seg.uuid)
                     lastSkippedBackToSecs = seg.startSecs
-                    exo.seekTo((seg.endSecs * 1000.0).toLong())
+                    val targetMs = if (durationMs > 0L) {
+                        minOf((seg.endSecs * 1000.0).toLong(), (durationMs - 500L).coerceAtLeast(0L))
+                    } else {
+                        (seg.endSecs * 1000.0).toLong()
+                    }
+                    exo.seekTo(targetMs)
                     lastSkippedNotice = seg.categoryName
                     lastSkippedUuid = seg.uuid
                     scope.launch { runCatching { WeTubeRepository.sponsorViewed(seg.uuid) } }

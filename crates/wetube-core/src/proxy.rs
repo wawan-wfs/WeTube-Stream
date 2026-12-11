@@ -217,7 +217,7 @@ pub fn local_hls(url: &str, max_height: u32, audio: Option<&str>) -> String {
     }
 }
 
-fn hls_attr_span(line: &str, key: &str) -> Option<(usize, usize)> {
+pub(crate) fn hls_attr_span(line: &str, key: &str) -> Option<(usize, usize)> {
     // match KEY= at an attribute boundary (so AUDIO= doesn't hit "VIDEO-RANGE=..."-like names)
     let needle = format!("{key}=");
     let mut offset = 0usize;
@@ -226,7 +226,7 @@ fn hls_attr_span(line: &str, key: &str) -> Option<(usize, usize)> {
         let idx = offset + rel;
         let before = line[..idx].chars().last();
         let rest_start = idx + needle.len();
-        if matches!(before, Some(':') | Some(',')) {
+        if matches!(before, Some(':') | Some(',') | Some(' ')) {
             let rest = &line[rest_start..];
             if let Some(q) = rest.strip_prefix('"') {
                 let end_rel = q.find('"')?;
@@ -240,16 +240,59 @@ fn hls_attr_span(line: &str, key: &str) -> Option<(usize, usize)> {
     }
 }
 
-fn hls_attr(line: &str, key: &str) -> Option<String> {
+pub(crate) fn hls_attr(line: &str, key: &str) -> Option<String> {
     let (s, e) = hls_attr_span(line, key)?;
     Some(line[s..e].to_string())
+}
+
+fn resolve_hls_url(base_url: &str, ref_url: &str) -> String {
+    let r = ref_url.trim();
+    if r.starts_with("https://") || r.starts_with("http://") {
+        return r.to_string();
+    }
+    let Some(rest) = base_url.strip_prefix("https://") else {
+        return r.to_string();
+    };
+    let (auth, path_and_q) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if r.starts_with('/') {
+        return format!("https://{auth}{r}");
+    }
+    let path_only = path_and_q.split(['?', '#']).next().unwrap_or("/");
+    let dir = match path_only.rfind('/') {
+        Some(idx) => &path_only[..=idx],
+        None => "/",
+    };
+    format!("https://{auth}{dir}{r}")
+}
+
+fn ensure_hls_media_default(line: &str) -> String {
+    let mut s = if hls_attr_span(line, "DEFAULT").is_some() {
+        line.replacen("DEFAULT=NO", "DEFAULT=YES", 1)
+    } else {
+        format!("{line},DEFAULT=YES")
+    };
+    if hls_attr_span(&s, "AUTOSELECT").is_some() {
+        s = s.replacen("AUTOSELECT=NO", "AUTOSELECT=YES", 1);
+    } else {
+        s.push_str(",AUTOSELECT=YES");
+    }
+    s
 }
 
 /// Reduces a master playlist to the one variant mpv should play (best fit for
 /// `max_height` and the codec preference) plus its default audio rendition.
 /// ffmpeg opens every playlist a master lists before starting, so serving the
 /// full master (often 30+ playlists) delays the start by many seconds.
-fn rewrite_master(p: &Proxy, text: &str, max_height: u32, audio_name: Option<&str>) -> String {
+fn rewrite_master(
+    p: &Proxy,
+    text: &str,
+    max_height: u32,
+    audio_name: Option<&str>,
+    base_url: &str,
+) -> String {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -380,11 +423,11 @@ fn rewrite_master(p: &Proxy, text: &str, max_height: u32, audio_name: Option<&st
         };
         match chosen {
             Some(&pair) => vec![pair],
-            None => return rewrite_playlist(p, text, max_height),
+            None => return rewrite_playlist(p, text, max_height, base_url),
         }
     };
     if kept.is_empty() {
-        return rewrite_playlist(p, text, max_height);
+        return rewrite_playlist(p, text, max_height, base_url);
     }
 
     let mut seen_groups: Vec<String> = Vec::new();
@@ -421,22 +464,22 @@ fn rewrite_master(p: &Proxy, text: &str, max_height: u32, audio_name: Option<&st
             .copied();
         if let Some(m) = audio {
             if let Some((val_start, val_end)) = hls_attr_span(m, "URI") {
-                let mapped = local_pl(&m[val_start..val_end]);
+                let resolved = resolve_hls_url(base_url, &m[val_start..val_end]);
+                let mapped = local_pl(&resolved);
                 if !mapped.is_empty() {
-                    out.push_str(&m[..val_start]);
-                    out.push_str(&mapped);
-                    out.push_str(&m[val_end..]);
-                } else {
-                    out.push_str(m);
+                    let rewritten = format!("{}{}{}", &m[..val_start], mapped, &m[val_end..]);
+                    out.push_str(&ensure_hls_media_default(&rewritten));
+                    out.push('\n');
                 }
             } else {
-                out.push_str(m);
+                out.push_str(&ensure_hls_media_default(m));
+                out.push('\n');
             }
-            out.push('\n');
         }
     }
     for (inf, uri) in kept {
-        let mapped = local_pl(uri);
+        let resolved = resolve_hls_url(base_url, uri);
+        let mapped = local_pl(&resolved);
         if mapped.is_empty() {
             continue;
         }
@@ -450,29 +493,30 @@ fn rewrite_master(p: &Proxy, text: &str, max_height: u32, audio_name: Option<&st
 
 /// Rewrites one playlist so all its URLs point back at the proxy. Whether a
 /// URI is another playlist or media is decided by the tag it belongs to.
-fn rewrite_playlist(p: &Proxy, text: &str, max_height: u32) -> String {
+fn rewrite_playlist(p: &Proxy, text: &str, max_height: u32, base_url: &str) -> String {
     let local = |u: &str, playlist: bool| -> String {
-        if !is_allowed_media_url(u) {
+        let resolved = resolve_hls_url(base_url, u);
+        if !is_allowed_media_url(&resolved) {
             return String::new();
         }
         if playlist {
             format!(
                 "http://127.0.0.1:{}/h/{}.m3u8?max=0",
                 p.port,
-                register(p, u, None, HLS)
+                register(p, &resolved, None, HLS)
             )
         } else {
             format!(
                 "http://127.0.0.1:{}/p/{}",
                 p.port,
-                register(p, u, None, PASS)
+                register(p, &resolved, None, PASS)
             )
         }
     };
     let lines: Vec<&str> = text.lines().collect();
     // which variants fit the quality limit (if none do, keep them all)
     let height_of = |l: &str| -> Option<u32> {
-        let r = l.split("RESOLUTION=").nth(1)?.split(',').next()?;
+        let r = hls_attr(l, "RESOLUTION")?;
         let (w, h) = r.split_once('x')?;
         Some(crate::api::streams::quality_class(
             w.parse().ok()?,
@@ -487,30 +531,49 @@ fn rewrite_playlist(p: &Proxy, text: &str, max_height: u32) -> String {
     let mut out = String::with_capacity(text.len());
     let mut skip_next_uri = false;
     let mut next_is_playlist = false;
+    let mut pending_tag: Option<&str> = None;
     for line in lines {
         let t = line.trim();
         if t.is_empty() {
             continue;
         }
         if t.starts_with("#EXT-X-STREAM-INF") {
+            pending_tag = None;
             if any_fits && max_height > 0 && height_of(t).map(|h| h > max_height).unwrap_or(false) {
                 skip_next_uri = true;
                 continue;
             }
             next_is_playlist = true;
+            pending_tag = Some(t);
+            continue;
+        }
+        if t.starts_with("#EXTINF") {
+            pending_tag = Some(t);
+            continue;
         }
         if !t.starts_with('#') {
             if skip_next_uri {
                 skip_next_uri = false;
+                pending_tag = None;
                 continue;
             }
             let mapped = local(t, next_is_playlist);
             next_is_playlist = false;
             if !mapped.is_empty() {
+                if let Some(tag) = pending_tag.take() {
+                    out.push_str(tag);
+                    out.push('\n');
+                }
                 out.push_str(&mapped);
                 out.push('\n');
+            } else {
+                pending_tag = None;
             }
             continue;
+        }
+        if let Some(tag) = pending_tag.take() {
+            out.push_str(tag);
+            out.push('\n');
         }
         // tags carrying URIs: renditions / i-frame lists are playlists, EXT-X-MAP and keys are media
         if let Some(i) = t.find("URI=\"") {
@@ -575,9 +638,9 @@ fn serve_playlist(
         return Ok(());
     };
     let body = if text.contains("#EXT-X-STREAM-INF") {
-        rewrite_master(p, &text, max_height, audio)
+        rewrite_master(p, &text, max_height, audio, url)
     } else {
-        rewrite_playlist(p, &text, max_height)
+        rewrite_playlist(p, &text, max_height, url)
     };
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -707,8 +770,18 @@ fn probe_len(url: &str) -> Option<u64> {
         .header("Range", "bytes=0-0")
         .call()
         .ok()?;
-    let cr = r.headers().get("content-range")?.to_str().ok()?.to_string();
-    cr.rsplit('/').next()?.trim().parse().ok()
+    let st = r.status().as_u16();
+    if st == 206 {
+        let cr = r.headers().get("content-range")?.to_str().ok()?;
+        let len: u64 = cr.rsplit('/').next()?.trim().parse().ok()?;
+        return (len > 0).then_some(len);
+    }
+    if st == 200 {
+        let cl = r.headers().get("content-length")?.to_str().ok()?;
+        let len: u64 = cl.trim().parse().ok()?;
+        return (len > 0).then_some(len);
+    }
+    None
 }
 
 fn read_line_limited<R: BufRead>(
@@ -872,10 +945,11 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
             "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
         )
     };
-    conn.write_all(head.as_bytes())?;
     if method == "HEAD" {
+        conn.write_all(head.as_bytes())?;
         return Ok(());
     }
+    let mut head_sent = false;
     let mut pos = start;
     let mut first = true;
     let mut stalls = 0;
@@ -883,8 +957,10 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
     while pos <= end {
         let size = if first { FIRST_CHUNK } else { CHUNK };
         first = false;
-        let chunk_end = (pos + size - 1).min(end);
+        let chunk_end = pos.saturating_add(size - 1).min(end);
+        let before = pos;
         let mut attempt = 0;
+        let mut client_fail: Option<u16> = None;
         loop {
             let resp = agent()
                 .get(&url)
@@ -899,9 +975,14 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
             }
             match resp {
                 Ok(r) if r.status().as_u16() == 206 || (pos == 0 && r.status().as_u16() == 200) => {
+                    if !head_sent {
+                        conn.write_all(head.as_bytes())?;
+                        head_sent = true;
+                    }
                     let mut body = r.into_body().into_reader();
-                    loop {
-                        let n = match body.read(&mut buf) {
+                    while pos <= end {
+                        let remain = ((end - pos + 1) as usize).min(buf.len());
+                        let n = match body.read(&mut buf[..remain]) {
                             Ok(n) => n,
                             Err(e) => {
                                 if crate::perf::on() {
@@ -924,15 +1005,39 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
                     }
                     break;
                 }
+                Ok(r)
+                    if !head_sent
+                        && (400..500).contains(&r.status().as_u16())
+                        && r.status().as_u16() != 429 =>
+                {
+                    client_fail = Some(r.status().as_u16());
+                    break;
+                }
                 _ if attempt < 3 => {
                     attempt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(300 * attempt));
                 }
-                _ => return Ok(()),
+                _ => {
+                    if !head_sent {
+                        conn.write_all(
+                            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )?;
+                    }
+                    return Ok(());
+                }
             }
         }
-        if pos <= chunk_end {
-            // upstream ended early; retry from where we are (but don't spin forever)
+        if let Some(code) = client_fail {
+            let h = format!(
+                "HTTP/1.1 {code} Upstream Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            conn.write_all(h.as_bytes())?;
+            return Ok(());
+        }
+        if pos > before {
+            stalls = 0;
+        } else if pos <= chunk_end {
+            // upstream produced zero progress; retry a few times without spinning forever
             stalls += 1;
             if stalls > 5 {
                 return Ok(());
@@ -988,14 +1093,15 @@ https://manifest.googlevideo.com/720.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\",AUDIO=\"a0\"
 https://manifest.googlevideo.com/1080.m3u8
 ";
-        let auto_out = rewrite_master(&p, sample, 0, None);
+        let base = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8";
+        let auto_out = rewrite_master(&p, sample, 0, None, base);
         assert_eq!(auto_out.matches("#EXT-X-STREAM-INF:").count(), 3);
         assert!(auto_out.contains("RESOLUTION=640x360"));
         assert!(auto_out.contains("RESOLUTION=1280x720"));
         assert!(auto_out.contains("RESOLUTION=1920x1080"));
         assert_eq!(auto_out.matches("http://127.0.0.1:45123/h/").count(), 4);
 
-        let fixed_out = rewrite_master(&p, sample, 720, None);
+        let fixed_out = rewrite_master(&p, sample, 720, None, base);
         assert_eq!(fixed_out.matches("#EXT-X-STREAM-INF:").count(), 1);
         assert!(fixed_out.contains("RESOLUTION=1280x720"));
         assert!(!fixed_out.contains("RESOLUTION=1920x1080"));
@@ -1037,7 +1143,13 @@ https://manifest.googlevideo.com/1080.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f\",AUDIO=\"a0\"
 https://manifest.googlevideo.com/720.m3u8
 ";
-        let out = rewrite_master(&p, sample, 720, None);
+        let out = rewrite_master(
+            &p,
+            sample,
+            720,
+            None,
+            "https://manifest.googlevideo.com/master.m3u8",
+        );
         assert!(
             out.contains("X-URI=\"a\",NAME=\"日本語\",DEFAULT=YES,URI=\"http://127.0.0.1:45123/h/")
         );

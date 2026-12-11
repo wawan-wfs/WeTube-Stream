@@ -80,6 +80,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -143,6 +148,7 @@ fun SearchScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var searchGen by remember { mutableIntStateOf(0) }
 
     var showFilterSheet by remember { mutableStateOf(false) }
     var filterSort by remember { mutableIntStateOf(0) }
@@ -171,15 +177,20 @@ fun SearchScreen(
             return
         }
         query = clean
-        submitted = clean
         suggestions = emptyList()
         continuation = null
         loadMoreError = null
+        val gen = ++searchGen
+        val isUrl = YouTubeUrlHelpers.isLikelyYouTubeUrl(clean)
+        if (!isUrl) {
+            submitted = clean
+        }
         scope.launch {
             loading = true
             error = null
-            if (YouTubeUrlHelpers.isLikelyYouTubeUrl(clean)) {
+            if (isUrl) {
                 val resolved = WeTubeRepository.resolveYouTubeUrl(clean).getOrNull()
+                if (gen != searchGen) return@launch
                 when (resolved?.kind) {
                     "video" -> if (resolved.id.isNotBlank()) {
                         loading = false
@@ -203,19 +214,26 @@ fun SearchScreen(
                         return@launch
                     }
                 }
+                submitted = clean
             }
             WeTubeRepository.searchVideosFilteredV2(clean, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask).fold(
                 onSuccess = {
-                    channels = it.channels.distinctBy { c -> c.id }
-                    playlists = it.playlists.distinctBy { p -> p.id }
-                    results = it.videos.distinctBy { v -> v.id }
-                    continuation = it.continuation
-                    loading = false
-                    WeTubeRepository.getSearchHistory("").onSuccess { h -> searchHistory = h }
+                    if (gen == searchGen) {
+                        channels = it.channels.distinctBy { c -> c.id }
+                        playlists = it.playlists.distinctBy { p -> p.id }
+                        results = it.videos.distinctBy { v -> v.id }
+                        continuation = it.continuation
+                        loading = false
+                        WeTubeRepository.getSearchHistory("").onSuccess { h ->
+                            if (gen == searchGen) searchHistory = h
+                        }
+                    }
                 },
                 onFailure = {
-                    error = it.message ?: "Search failed"
-                    loading = false
+                    if (gen == searchGen) {
+                        error = it.message ?: "Search failed"
+                        loading = false
+                    }
                 }
             )
         }
@@ -232,12 +250,16 @@ fun SearchScreen(
         }
     }
 
+    val hasVoiceSearch = remember(context) {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).resolveActivity(context.packageManager) != null
+    }
+
     fun launchVoiceSearch() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PROMPT, tr("mobile.voice_search"))
         }
-        if (intent.resolveActivity(context.packageManager) != null) {
+        if (hasVoiceSearch) {
             runCatching { voiceLauncher.launch(intent) }
         }
     }
@@ -246,20 +268,27 @@ fun SearchScreen(
         val tok = continuation ?: return
         if (loadingMore || submitted.isBlank()) return
         if (!manualRetry && loadMoreError != null) return
+        val gen = searchGen
         loadMoreError = null
         scope.launch {
             loadingMore = true
             WeTubeRepository.searchVideosFilteredV2(submitted, filterSort, filterDate, filterDuration, filterKind, filterFeaturesMask, tok).fold(
                 onSuccess = { next ->
-                    val existingIds = results.map { it.id }.toHashSet()
-                    results = results + next.videos.filter { it.id !in existingIds }
-                    continuation = next.continuation
+                    if (gen == searchGen) {
+                        val existingIds = results.map { it.id }.toHashSet()
+                        results = results + next.videos.filter { it.id !in existingIds }
+                        continuation = next.continuation
+                    }
                 },
                 onFailure = { e ->
-                    loadMoreError = e.message ?: tr("common.retry")
+                    if (gen == searchGen) {
+                        loadMoreError = e.message ?: tr("common.retry")
+                    }
                 }
             )
-            loadingMore = false
+            if (gen == searchGen) {
+                loadingMore = false
+            }
         }
     }
 
@@ -338,18 +367,35 @@ fun SearchScreen(
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { submit(query) }),
-                                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.key == Key.Enter || ev.key == Key.NumPadEnter) {
+                                            if (ev.type == KeyEventType.KeyUp) {
+                                                submit(query)
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                             )
                         }
                         if (query.isNotEmpty()) {
                             IconButton(
                                 onClick = {
+                                    searchGen++
                                     query = ""
                                     submitted = ""
                                     channels = emptyList()
                                     playlists = emptyList()
                                     results = emptyList()
                                     continuation = null
+                                    loading = false
+                                    loadingMore = false
+                                    error = null
+                                    loadMoreError = null
                                 },
                                 modifier = Modifier.size(40.dp)
                             ) {
@@ -358,8 +404,10 @@ fun SearchScreen(
                         }
                     }
                 }
-                IconButton(onClick = { launchVoiceSearch() }) {
-                    Icon(Icons.Default.Mic, contentDescription = tr("mobile.voice_search"))
+                if (hasVoiceSearch) {
+                    IconButton(onClick = { launchVoiceSearch() }) {
+                        Icon(Icons.Default.Mic, contentDescription = tr("mobile.voice_search"))
+                    }
                 }
                 val hasFilters = filterSort != 0 || filterDate != 0 || filterDuration != 0 || filterKind != 0 || filterFeaturesMask != 0
                 IconButton(onClick = { showFilterSheet = true }) {
@@ -375,8 +423,9 @@ fun SearchScreen(
                 if (filterSort != 0) add(
                     tr(
                         when (filterSort) {
-                            1 -> "mobile.sort_date"
-                            2 -> "mobile.sort_views"
+                            1 -> "mobile.sort_rating"
+                            2 -> "mobile.sort_date"
+                            3 -> "mobile.sort_views"
                             else -> "mobile.sort_relevance"
                         }
                     ) to { filterSort = 0 }
@@ -384,9 +433,11 @@ fun SearchScreen(
                 if (filterDate != 0) add(
                     tr(
                         when (filterDate) {
-                            1 -> "mobile.filter_today"
-                            2 -> "mobile.filter_week"
-                            else -> "mobile.filter_month"
+                            1 -> "mobile.filter_hour"
+                            2 -> "mobile.filter_today"
+                            3 -> "mobile.filter_week"
+                            4 -> "mobile.filter_month"
+                            else -> "mobile.filter_year"
                         }
                     ) to { filterDate = 0 }
                 )
@@ -394,15 +445,35 @@ fun SearchScreen(
                     tr(
                         when (filterDuration) {
                             1 -> "mobile.filter_short"
-                            2 -> "mobile.filter_medium"
+                            3 -> "mobile.filter_medium"
                             else -> "mobile.filter_long"
                         }
                     ) to { filterDuration = 0 }
                 )
                 if (filterKind != 0) add(
-                    tr(if (filterKind == 1) "nav.channel" else "nav.playlists") to { filterKind = 0 }
+                    tr(
+                        when (filterKind) {
+                            1 -> "mobile.videos"
+                            2 -> "nav.channel"
+                            else -> "nav.playlists"
+                        }
+                    ) to { filterKind = 0 }
                 )
-                if (filterFeaturesMask != 0) add("HD / 4K / CC" to { filterFeaturesMask = 0 })
+                if (filterFeaturesMask != 0) {
+                    val featureLabels = listOf(
+                        1 to tr("mobile.hd"),
+                        4 to tr("mobile.four_k"),
+                        2 to tr("mobile.subtitles_filter"),
+                        8 to tr("live.badge"),
+                        16 to tr("mobile.creative_commons"),
+                        32 to "HDR"
+                    )
+                    featureLabels.forEach { (flag, lbl) ->
+                        if ((filterFeaturesMask and flag) != 0) {
+                            add(lbl to { filterFeaturesMask = filterFeaturesMask and flag.inv() })
+                        }
+                    }
+                }
             }
             if (activeFilters.isNotEmpty()) {
                 LazyRow(
@@ -515,6 +586,41 @@ fun SearchScreen(
                         }
                     }
                 }
+            } else if (submitted.isBlank()) {
+                val matchedHistory = remember(searchHistory, query) {
+                    val q = query.trim()
+                    if (q.isEmpty()) searchHistory
+                    else searchHistory.filter { it.contains(q, ignoreCase = true) }
+                }
+                if (matchedHistory.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 104.dp)
+                    ) {
+                        items(matchedHistory) { itemQ ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { submit(itemQ) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(14.dp))
+                                Text(itemQ, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { query = itemQ }) {
+                                    Icon(
+                                        Icons.Default.NorthWest,
+                                        contentDescription = tr("topbar.search_placeholder"),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize())
+                }
             } else {
                 val visibleResults = remember(results, hideShorts) {
                     if (hideShorts) results.filterNot { it.isShort } else results
@@ -545,7 +651,7 @@ fun SearchScreen(
                         state = listState,
                         modifier = Modifier
                             .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 200.dp)
                     ) {
                         itemsIndexed(channels, key = { idx, ch -> "ch_${ch.id}_$idx" }) { _, ch ->
                             Surface(

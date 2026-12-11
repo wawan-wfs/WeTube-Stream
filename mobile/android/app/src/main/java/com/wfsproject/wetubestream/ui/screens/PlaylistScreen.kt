@@ -46,6 +46,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,48 +95,60 @@ fun PlaylistScreen(
     var loadingMore by remember(playlistId) { mutableStateOf(false) }
     var loadMoreError by remember(playlistId) { mutableStateOf<String?>(null) }
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember(playlistId) { mutableStateOf<String?>(null) }
+    var loadGen by remember(playlistId) { mutableIntStateOf(0) }
 
     fun loadMore(manualRetry: Boolean = false) {
         val tok = payload?.continuation ?: return
         if (loadingMore) return
         if (!manualRetry && loadMoreError != null) return
+        val gen = loadGen
         loadMoreError = null
         loadingMore = true
         scope.launch {
             WeTubeRepository.getOnlinePlaylistMore(tok).fold(
                 onSuccess = { more ->
-                    payload = payload?.let { cur ->
-                        val seen = cur.videos.map { it.id }.toHashSet()
-                        cur.copy(
-                            videos = cur.videos + more.videos.filter { it.id !in seen },
-                            continuation = more.continuation
-                        )
+                    if (gen == loadGen) {
+                        payload = payload?.let { cur ->
+                            val seen = cur.videos.map { it.id }.toHashSet()
+                            cur.copy(
+                                videos = cur.videos + more.videos.filter { it.id !in seen },
+                                continuation = more.continuation
+                            )
+                        }
+                        loadingMore = false
                     }
-                    loadingMore = false
                 },
                 onFailure = { e ->
-                    loadMoreError = e.message ?: tr("common.retry")
-                    loadingMore = false
+                    if (gen == loadGen) {
+                        loadMoreError = e.message ?: tr("common.retry")
+                        loadingMore = false
+                    }
                 }
             )
         }
     }
 
     fun load() {
+        val gen = ++loadGen
         scope.launch {
             loading = true
             error = null
             loadMoreError = null
+            loadingMore = false
             WeTubeRepository.getOnlinePlaylist(playlistId).fold(
                 onSuccess = {
-                    payload = it
-                    isSaved = it.isSaved
-                    loading = false
+                    if (gen == loadGen) {
+                        payload = it
+                        isSaved = it.isSaved
+                        loading = false
+                    }
                 },
                 onFailure = {
-                    error = it.message ?: "Failed to load playlist"
-                    loading = false
+                    if (gen == loadGen) {
+                        error = it.message ?: "Failed to load playlist"
+                        loading = false
+                    }
                 }
             )
         }
@@ -259,6 +272,7 @@ fun PlaylistScreen(
                                 Button(
                                     onClick = { onPlayQueue(pl.videos, 0, false) },
                                     enabled = pl.videos.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.onBackground,
                                         contentColor = MaterialTheme.colorScheme.background
@@ -267,16 +281,17 @@ fun PlaylistScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(tr("mobile.play_all"), maxLines = 1)
+                                    Text(tr("mobile.play_all"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = { onPlayQueue(pl.videos, 0, true) },
                                     enabled = pl.videos.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(tr("mobile.shuffle"), maxLines = 1)
+                                    Text(tr("mobile.shuffle"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -292,6 +307,7 @@ fun PlaylistScreen(
                                             }
                                         }
                                     },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     ),
@@ -304,7 +320,7 @@ fun PlaylistScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(tr("mobile.save_playlist"), maxLines = 1)
+                                    Text(tr("mobile.save_playlist"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -320,11 +336,12 @@ fun PlaylistScreen(
                                         statusNotice = tr("mobile.queued_downloads").replace("{n}", count.toString())
                                     },
                                     enabled = pl.videos.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(tr("mobile.download_all"), maxLines = 1)
+                                    Text(tr("mobile.download_all"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             statusNotice?.let { msg ->
@@ -450,6 +467,7 @@ fun PlaylistScreen(
                                         .fillMaxHeight()
                                         .verticalScroll(rememberScrollState())
                                         .navigationBarsPadding()
+                                        .padding(bottom = 120.dp)
                                 ) {
                                     PlaylistHeaderContent()
                                 }

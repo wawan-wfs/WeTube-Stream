@@ -67,9 +67,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,10 +144,10 @@ fun LibraryScreen(
     var savedPlaylists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
     var selectedPlaylist by remember { mutableStateOf<LocalPlaylistSummary?>(null) }
     var playlistVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var showFullHistory by remember { mutableStateOf(false) }
-    var historyQuery by remember { mutableStateOf("") }
+    var showFullHistory by rememberSaveable { mutableStateOf(false) }
+    var historyQuery by rememberSaveable { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<VideoNoteDto>>(emptyList()) }
-    var notesQuery by remember { mutableStateOf("") }
+    var notesQuery by rememberSaveable { mutableStateOf("") }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var newPlName by remember { mutableStateOf("") }
     var showRenamePlaylist by remember { mutableStateOf(false) }
@@ -154,6 +156,7 @@ fun LibraryScreen(
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var dedupMessage by remember { mutableStateOf<String?>(null) }
     var initialLoading by remember { mutableStateOf(true) }
+    var playlistLoadGen by remember { mutableIntStateOf(0) }
 
     fun refreshAll() {
         scope.launch {
@@ -170,14 +173,20 @@ fun LibraryScreen(
     }
 
     fun openLocalPlaylist(pl: LocalPlaylistSummary) {
+        val gen = ++playlistLoadGen
         selectedPlaylist = pl
+        playlistVideos = emptyList()
         dedupMessage = null
         scope.launch {
-            WeTubeRepository.getPlaylistVideos(pl.id).onSuccess { playlistVideos = it }
+            WeTubeRepository.getPlaylistVideos(pl.id).onSuccess {
+                if (gen == playlistLoadGen) playlistVideos = it
+            }
         }
     }
 
     LaunchedEffect(refreshEpoch, progressRevision) { refreshAll() }
+
+    BackHandler(enabled = showFullHistory && selectedPlaylist == null) { showFullHistory = false }
 
     val selPlaylist = selectedPlaylist
     BackHandler(enabled = selPlaylist != null) { selectedPlaylist = null }
@@ -525,6 +534,11 @@ fun LibraryScreen(
                         }
                     }
                 }
+                if (filteredHistory.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
                 LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)) {
                     if (cols == 1) {
                         itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
@@ -543,6 +557,7 @@ fun LibraryScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -973,12 +988,12 @@ fun LibraryScreen(
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        InsightStat(insights.totalVideos.toString(), tr("hist.videos"))
-                        InsightStat(formatMinutes(insights.totalWatchedSecs), tr("hist.watch_time"))
-                        InsightStat(insights.completedVideos.toString(), tr("hist.completed"))
-                        InsightStat("${insights.streakDays}d", tr("hist.streak"))
+                        InsightStat(insights.totalVideos.toString(), tr("hist.videos"), Modifier.weight(1f))
+                        InsightStat(formatMinutes(insights.totalWatchedSecs), tr("hist.watch_time"), Modifier.weight(1f))
+                        InsightStat(insights.completedVideos.toString(), tr("hist.completed"), Modifier.weight(1f))
+                        InsightStat("${insights.streakDays}d", tr("hist.streak"), Modifier.weight(1f))
                     }
                     if (insights.topChannels.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -1162,7 +1177,9 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = newPlName,
                     onValueChange = { newPlName = it },
-                    placeholder = { Text(tr("lib.new_playlist")) }
+                    placeholder = { Text(tr("lib.new_playlist")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -1184,9 +1201,21 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun InsightStat(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun InsightStat(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

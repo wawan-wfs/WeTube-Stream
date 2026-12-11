@@ -90,8 +90,34 @@ object MediaStorageExporter {
         }.getOrDefault(false)
     }
 
+    private fun readSampleSafe(
+        extractor: MediaExtractor,
+        bufHolder: Array<ByteBuffer>,
+        maxCap: Int = 8 * 1024 * 1024
+    ): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val need = extractor.sampleSize
+            if (need > bufHolder[0].capacity().toLong() && need <= maxCap.toLong()) {
+                bufHolder[0] = ByteBuffer.allocateDirect((need + 65_536L).coerceAtMost(maxCap.toLong()).toInt())
+            }
+        }
+        while (true) {
+            val buf = bufHolder[0]
+            buf.clear()
+            return try {
+                extractor.readSampleData(buf, 0)
+            } catch (iae: IllegalArgumentException) {
+                val cur = buf.capacity()
+                if (cur >= maxCap) throw iae
+                val next = (cur * 2).coerceAtMost(maxCap)
+                bufHolder[0] = ByteBuffer.allocateDirect(next)
+                continue
+            }
+        }
+    }
+
     /**
-     * Remuxes a video file (+ optional separate DASH audio file) into a standard MP4 container
+     * Remuxes separate DASH/ISO-BMFF video + audio (or single-source multi-track TS/MP4) into a clean `.mp4`.
      * via [MediaExtractor] + [MediaMuxer]. Returns true if at least one track was written.
      */
     fun remuxToMp4(videoFile: File, audioFile: File?, outMp4: File): Boolean {
@@ -135,8 +161,11 @@ object MediaStorageExporter {
             muxer = m
 
             val outVideoTrack = m.addTrack(vFormat)
-            val outAudioTrack = aFormat?.let { fmt ->
-                runCatching { m.addTrack(fmt) }.getOrNull()
+            val outAudioTrack = if (aFormat != null) {
+                // Never drop an explicit audio track silently into a mute MP4
+                m.addTrack(aFormat)
+            } else {
+                null
             }
             m.start()
             started = true
@@ -149,24 +178,18 @@ object MediaStorageExporter {
                     getMaxInputSize(vFormat, 1024 * 1024),
                     getMaxInputSize(aFormat, 512 * 1024)
                 )
-                var buf = ByteBuffer.allocate(maxSize)
+                val bufHolder = arrayOf(ByteBuffer.allocateDirect(maxSize))
                 val info = MediaCodec.BufferInfo()
                 while (true) {
-                    buf.clear()
-                    val sampleSize = videoExt.readSampleData(buf, 0)
+                    val sampleSize = readSampleSafe(videoExt, bufHolder)
                     if (sampleSize < 0) break
-                    if (sampleSize > buf.capacity()) {
-                        buf = ByteBuffer.allocate(sampleSize)
-                        buf.clear()
-                        videoExt.readSampleData(buf, 0)
-                    }
                     val trackIdx = videoExt.sampleTrackIndex
                     info.offset = 0
                     info.size = sampleSize
                     info.presentationTimeUs = videoExt.sampleTime
                     info.flags = mapSampleFlags(videoExt.sampleFlags)
                     val dstTrack = if (trackIdx == vTrackIdx) outVideoTrack else outAudioTrack
-                    m.writeSampleData(dstTrack, buf, info)
+                    m.writeSampleData(dstTrack, bufHolder[0], info)
                     videoExt.advance()
                 }
             } else {
@@ -250,26 +273,35 @@ object MediaStorageExporter {
      * Remuxes HLS fMP4/TS segments one segment at a time so Android MediaExtractor parses every
      * `moof+mdat` fragment across the entire playlist instead of stopping after the first ~3s fragment.
      */
-    fun remuxHlsSegmentsToM4a(dir: File, localPlaylistLines: List<String>, outM4a: File): Boolean =
-        remuxSingleHlsTrack(dir, localPlaylistLines, "audio/", outM4a)
+    fun remuxHlsSegmentsToM4a(
+        dir: File,
+        localPlaylistLines: List<String>,
+        outM4a: File,
+        shouldCancel: () -> Boolean = { false }
+    ): Boolean =
+        remuxSingleHlsTrack(dir, localPlaylistLines, "audio/", outM4a, shouldCancel)
 
     fun remuxHlsTracksToMp4(
         dir: File,
         localVideoLines: List<String>,
         localAudioLines: List<String>?,
-        outMp4: File
+        outMp4: File,
+        shouldCancel: () -> Boolean = { false }
     ): Boolean {
         val vTmp = File(dir, ".remux_video_tmp.mp4")
         val aTmp = File(dir, ".remux_audio_tmp.m4a")
         return try {
-            val okV = remuxSingleHlsTrack(dir, localVideoLines, "video/", vTmp)
-            if (!okV) return false
+            val okV = remuxSingleHlsTrack(dir, localVideoLines, "video/", vTmp, shouldCancel)
+            if (!okV || shouldCancel()) return false
             val hasAudio = if (localAudioLines != null) {
-                remuxSingleHlsTrack(dir, localAudioLines, "audio/", aTmp)
+                val okA = remuxSingleHlsTrack(dir, localAudioLines, "audio/", aTmp, shouldCancel)
+                if (!okA) return false
+                true
             } else {
                 // Embedded audio track inside muxed HLS segments (if any)
-                remuxSingleHlsTrack(dir, localVideoLines, "audio/", aTmp)
+                remuxSingleHlsTrack(dir, localVideoLines, "audio/", aTmp, shouldCancel)
             }
+            if (shouldCancel()) return false
             val ok = remuxToMp4(vTmp, if (hasAudio) aTmp else null, outMp4)
             ok
         } finally {
@@ -282,7 +314,8 @@ object MediaStorageExporter {
         dir: File,
         localPlaylistLines: List<String>,
         mimePrefix: String,
-        outFile: File
+        outFile: File,
+        shouldCancel: () -> Boolean = { false }
     ): Boolean {
         val entries = parseHlsSegments(localPlaylistLines)
         if (entries.isEmpty()) return false
@@ -293,14 +326,16 @@ object MediaStorageExporter {
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var outTrack = -1
-        var sampleBuf = ByteBuffer.allocateDirect(512 * 1024)
+        val bufHolder = arrayOf(ByteBuffer.allocateDirect(512 * 1024))
         val info = MediaCodec.BufferInfo()
-        var lastWrittenPtsUs = -1L
-        var lastFrameDeltaUs = if (mimePrefix == "audio/") 23_220L else 33_333L
+        val isAudio = mimePrefix == "audio/"
+        var maxWrittenPtsUs = -1L
+        var lastFrameDeltaUs = if (isAudio) 23_220L else 33_333L
         var totalSamples = 0L
 
         try {
             for (entry in entries) {
+                if (shouldCancel()) return false
                 val segFile = File(dir, entry.segmentFile)
                 if (!segFile.exists() || segFile.length() == 0L) return false
 
@@ -331,9 +366,9 @@ object MediaStorageExporter {
                     } ?: return false
                     val fmt = ext.getTrackFormat(trackIdx)
                     if (muxer == null) {
-                        val maxNeeded = getMaxInputSize(fmt, if (mimePrefix == "audio/") 512 * 1024 else 1024 * 1024)
-                        if (maxNeeded > sampleBuf.capacity()) {
-                            sampleBuf = ByteBuffer.allocateDirect(maxNeeded)
+                        val maxNeeded = getMaxInputSize(fmt, if (isAudio) 512 * 1024 else 1024 * 1024)
+                        if (maxNeeded > bufHolder[0].capacity()) {
+                            bufHolder[0] = ByteBuffer.allocateDirect(maxNeeded)
                         }
                         val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                         muxer = m
@@ -345,44 +380,44 @@ object MediaStorageExporter {
                     ext.selectTrack(trackIdx)
                     var firstSampleInSeg = true
                     var segOffsetUs = 0L
-                    var prevInSegPtsUs = -1L
+                    var segMinRawPts = Long.MAX_VALUE
+                    var segMaxRawPts = -1L
+                    var sampleCountInSeg = 0
                     while (true) {
-                        var sampleSize = ext.readSampleData(sampleBuf, 0)
+                        if (shouldCancel()) return false
+                        val sampleSize = readSampleSafe(ext, bufHolder)
                         if (sampleSize < 0) break
-                        if (sampleSize > sampleBuf.capacity()) {
-                            sampleBuf = ByteBuffer.allocateDirect(sampleSize + 65_536)
-                            sampleBuf.clear()
-                            sampleSize = ext.readSampleData(sampleBuf, 0)
-                            if (sampleSize < 0) break
-                        }
                         val rawPts = ext.sampleTime.coerceAtLeast(0L)
                         if (firstSampleInSeg) {
                             firstSampleInSeg = false
-                            segOffsetUs = if (lastWrittenPtsUs < 0L) {
+                            segOffsetUs = if (maxWrittenPtsUs < 0L) {
                                 0L
-                            } else if (rawPts > lastWrittenPtsUs && rawPts < lastWrittenPtsUs + 5_000_000L) {
+                            } else if (rawPts > maxWrittenPtsUs - 250_000L && rawPts < maxWrittenPtsUs + 5_000_000L) {
                                 0L
                             } else {
-                                (lastWrittenPtsUs + lastFrameDeltaUs) - rawPts
+                                (maxWrittenPtsUs + lastFrameDeltaUs) - rawPts
                             }
                         }
                         var ptsUs = rawPts + segOffsetUs
-                        if (lastWrittenPtsUs >= 0L && ptsUs <= lastWrittenPtsUs) {
-                            ptsUs = lastWrittenPtsUs + 1L
+                        if (isAudio && maxWrittenPtsUs >= 0L && ptsUs <= maxWrittenPtsUs) {
+                            ptsUs = maxWrittenPtsUs + 1L
                         }
-                        if (prevInSegPtsUs >= 0L && ptsUs > prevInSegPtsUs) {
-                            lastFrameDeltaUs = (ptsUs - prevInSegPtsUs).coerceIn(1_000L, 120_000L)
-                        }
-                        prevInSegPtsUs = ptsUs
-                        lastWrittenPtsUs = ptsUs
+                        if (rawPts < segMinRawPts) segMinRawPts = rawPts
+                        if (rawPts > segMaxRawPts) segMaxRawPts = rawPts
+                        sampleCountInSeg++
 
                         info.offset = 0
                         info.size = sampleSize
                         info.presentationTimeUs = ptsUs
                         info.flags = mapSampleFlags(ext.sampleFlags)
-                        muxer?.writeSampleData(outTrack, sampleBuf, info)
+                        muxer?.writeSampleData(outTrack, bufHolder[0], info)
                         totalSamples++
+                        if (ptsUs > maxWrittenPtsUs) maxWrittenPtsUs = ptsUs
                         ext.advance()
+                    }
+                    if (sampleCountInSeg > 1) {
+                        val span = (segMaxRawPts - segMinRawPts).coerceAtLeast(1_000L)
+                        lastFrameDeltaUs = (span / (sampleCountInSeg - 1).coerceAtLeast(1)).coerceIn(5_000L, 120_000L)
                     }
                 } finally {
                     runCatching { ext.release() }
@@ -437,7 +472,8 @@ object MediaStorageExporter {
         outMp3: File,
         title: String,
         artist: String,
-        album: String = SUBDIR_NAME
+        album: String = SUBDIR_NAME,
+        shouldCancel: () -> Boolean = { false }
     ): Boolean {
         if (!sourceFile.exists() || sourceFile.length() == 0L) return false
         val pcmTemp = File(sourceFile.parentFile ?: outMp3.parentFile, "tmp_decode_${System.nanoTime()}.pcm")
@@ -475,6 +511,7 @@ object MediaStorageExporter {
             BufferedOutputStream(FileOutputStream(pcmTemp), 64 * 1024).use { pcmOut ->
                 var tmpBytes = ByteArray(16 * 1024)
                 while (!sawOutputEos) {
+                    if (shouldCancel()) return false
                     if (!sawInputEos) {
                         val inIdx = dec.dequeueInputBuffer(10_000L)
                         if (inIdx >= 0) {
@@ -627,7 +664,12 @@ object MediaStorageExporter {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
                 resolver.update(uri, finishCv, null, null)
-                uri.toString() to publicDisplayPath
+                val actualName = runCatching {
+                    resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: displayName
+                uri.toString() to "$topFolder/$SUBDIR_NAME/$actualName"
             }.getOrNull()
         } else {
             return runCatching {
@@ -802,22 +844,16 @@ object MediaStorageExporter {
     }
 
     private fun copySingleTrack(extractor: MediaExtractor, muxer: MediaMuxer, dstTrack: Int, initialBufSize: Int) {
-        var buf = ByteBuffer.allocate(initialBufSize)
+        val bufHolder = arrayOf(ByteBuffer.allocateDirect(initialBufSize))
         val info = MediaCodec.BufferInfo()
         while (true) {
-            buf.clear()
-            val sampleSize = extractor.readSampleData(buf, 0)
+            val sampleSize = readSampleSafe(extractor, bufHolder)
             if (sampleSize < 0) break
-            if (sampleSize > buf.capacity()) {
-                buf = ByteBuffer.allocate(sampleSize)
-                buf.clear()
-                extractor.readSampleData(buf, 0)
-            }
             info.offset = 0
             info.size = sampleSize
             info.presentationTimeUs = extractor.sampleTime
             info.flags = mapSampleFlags(extractor.sampleFlags)
-            muxer.writeSampleData(dstTrack, buf, info)
+            muxer.writeSampleData(dstTrack, bufHolder[0], info)
             extractor.advance()
         }
     }

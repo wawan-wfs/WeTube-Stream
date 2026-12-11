@@ -109,72 +109,88 @@ pub fn encode_pcm_file_to_mp3(
 
     let out_file = File::create(mp3_path)
         .with_context(|| format!("Failed to create MP3 output {mp3_path}"))?;
-    let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
-
-    let mut written_bytes: u64 = 0;
-    let id3 = build_id3v2_header(params.title, params.artist, params.album);
-    if !id3.is_empty() {
-        writer.write_all(&id3)?;
-        written_bytes += id3.len() as u64;
-    }
-
-    let mut in_buf = vec![0u8; 64 * 1024];
-    let mut pcm_out = Vec::<i16>::new();
-    let mut mp3_out = Vec::<u8>::with_capacity(32 * 1024);
-
-    loop {
-        let n = reader.read(&mut in_buf)?;
-        if n == 0 {
-            break;
+    let res = (|| -> Result<u64> {
+        let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
+        let mut written_bytes: u64 = 0;
+        let mut audio_bytes: u64 = 0;
+        let id3 = build_id3v2_header(params.title, params.artist, params.album);
+        if !id3.is_empty() {
+            writer.write_all(&id3)?;
+            written_bytes += id3.len() as u64;
         }
-        let needed = converter.max_output_samples(n);
-        if pcm_out.len() < needed {
-            pcm_out.resize(needed, 0);
+
+        let mut in_buf = vec![0u8; 64 * 1024];
+        let mut pcm_out = Vec::<i16>::new();
+        let mut mp3_out = Vec::<u8>::with_capacity(32 * 1024);
+
+        loop {
+            let n = match reader.read(&mut in_buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if n == 0 {
+                break;
+            }
+            let needed = converter.max_output_samples(n);
+            if pcm_out.len() < needed {
+                pcm_out.resize(needed, 0);
+            }
+            let samples = converter
+                .process_into(&in_buf[..n], &mut pcm_out)
+                .map_err(|e| anyhow::anyhow!("PCM conversion failed: {e:?}"))?;
+            if samples > 0 {
+                mp3_out.clear();
+                encoder
+                    .encode(&pcm_out[..samples], &mut mp3_out)
+                    .map_err(|e| anyhow::anyhow!("MP3 encode failed: {e:?}"))?;
+                if !mp3_out.is_empty() {
+                    writer.write_all(&mp3_out)?;
+                    written_bytes += mp3_out.len() as u64;
+                    audio_bytes += mp3_out.len() as u64;
+                }
+            }
         }
-        let samples = converter
-            .process_into(&in_buf[..n], &mut pcm_out)
-            .map_err(|e| anyhow::anyhow!("PCM conversion failed: {e:?}"))?;
-        if samples > 0 {
+
+        let flush_needed = converter.max_flush_samples();
+        if pcm_out.len() < flush_needed {
+            pcm_out.resize(flush_needed, 0);
+        }
+        let tail_samples = converter
+            .flush_into(&mut pcm_out)
+            .map_err(|e| anyhow::anyhow!("PCM flush failed: {e:?}"))?;
+        if tail_samples > 0 {
             mp3_out.clear();
             encoder
-                .encode(&pcm_out[..samples], &mut mp3_out)
-                .map_err(|e| anyhow::anyhow!("MP3 encode failed: {e:?}"))?;
+                .encode(&pcm_out[..tail_samples], &mut mp3_out)
+                .map_err(|e| anyhow::anyhow!("MP3 tail encode failed: {e:?}"))?;
             if !mp3_out.is_empty() {
                 writer.write_all(&mp3_out)?;
                 written_bytes += mp3_out.len() as u64;
+                audio_bytes += mp3_out.len() as u64;
             }
         }
-    }
 
-    let flush_needed = converter.max_flush_samples();
-    if pcm_out.len() < flush_needed {
-        pcm_out.resize(flush_needed, 0);
-    }
-    let tail_samples = converter
-        .flush_into(&mut pcm_out)
-        .map_err(|e| anyhow::anyhow!("PCM flush failed: {e:?}"))?;
-    if tail_samples > 0 {
         mp3_out.clear();
         encoder
-            .encode(&pcm_out[..tail_samples], &mut mp3_out)
-            .map_err(|e| anyhow::anyhow!("MP3 tail encode failed: {e:?}"))?;
+            .flush(&mut mp3_out)
+            .map_err(|e| anyhow::anyhow!("MP3 flush failed: {e:?}"))?;
         if !mp3_out.is_empty() {
             writer.write_all(&mp3_out)?;
             written_bytes += mp3_out.len() as u64;
+            audio_bytes += mp3_out.len() as u64;
         }
-    }
 
-    mp3_out.clear();
-    encoder
-        .flush(&mut mp3_out)
-        .map_err(|e| anyhow::anyhow!("MP3 flush failed: {e:?}"))?;
-    if !mp3_out.is_empty() {
-        writer.write_all(&mp3_out)?;
-        written_bytes += mp3_out.len() as u64;
+        if audio_bytes == 0 {
+            anyhow::bail!("No MP3 audio frames encoded");
+        }
+        writer.flush()?;
+        Ok(written_bytes)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(mp3_path);
     }
-
-    writer.flush()?;
-    Ok(written_bytes)
+    res
 }
 
 #[cfg(test)]

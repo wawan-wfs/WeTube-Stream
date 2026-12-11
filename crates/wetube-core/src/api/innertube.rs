@@ -101,15 +101,25 @@ fn walk_items(v: &Value, page: &mut Page) {
                             page.continuation = Some(t);
                         }
                     }
+                    "onResponseReceivedCommands" => {
+                        if let Some(arr) = c.as_array() {
+                            for cmd in arr {
+                                if let Some(items) =
+                                    cmd.pointer("/appendContinuationItemsAction/continuationItems")
+                                {
+                                    walk_items(items, page);
+                                }
+                                if let Some(items) =
+                                    cmd.pointer("/reloadContinuationItemsCommand/continuationItems")
+                                {
+                                    walk_items(items, page);
+                                }
+                            }
+                        }
+                    }
                     // Skip noisy sections that duplicate items or are UI chrome.
-                    "frameworkUpdates"
-                    | "topbar"
-                    | "header"
-                    | "engagementPanels"
-                    | "playerOverlays"
-                    | "menu"
-                    | "endScreen"
-                    | "onResponseReceivedCommands" => {}
+                    "frameworkUpdates" | "topbar" | "header" | "engagementPanels"
+                    | "playerOverlays" | "menu" | "endScreen" => {}
                     _ => walk_items(c, page),
                 }
             }
@@ -2078,6 +2088,47 @@ mod heatmap_tests {
         assert_eq!(page.info.video_count_text.as_deref(), Some("25+ videos"));
         assert_eq!(page.videos.len(), 1);
         assert_eq!(page.videos[0].id, "ayZJzbSyPm8");
+    }
+
+    #[test]
+    fn collect_items_walks_search_continuation_commands() {
+        let sample = json!({
+            "onResponseReceivedCommands": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "abc12345678",
+                                                "title": { "runs": [{ "text": "Continued Video" }] },
+                                                "longBylineText": { "runs": [{ "text": "Channel" }] }
+                                            }
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "continuationItemRenderer": {
+                                    "continuationEndpoint": {
+                                        "continuationCommand": { "token": "next_tok_2" }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+        let page = collect_items(&sample);
+        assert_eq!(page.continuation.as_deref(), Some("next_tok_2"));
+        assert!(
+            page.items
+                .iter()
+                .any(|it| matches!(it, Item::Video(v) if v.id == "abc12345678"))
+        );
     }
 
     #[test]

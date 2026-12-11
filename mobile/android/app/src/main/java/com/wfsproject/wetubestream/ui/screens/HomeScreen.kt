@@ -136,7 +136,7 @@ fun HomeScreen(
             val progMap = HashMap<String, Float>()
             if (showContinueWatching) {
                 WeTubeRepository.getContinueWatching(8).onSuccess { cwList ->
-                    continueWatching = cwList
+                    continueWatching = cwList.distinctBy { it.video.id }
                     cwList.forEach { e ->
                         if (e.duration > 0.0 && e.progress > 0.0) {
                             progMap[e.video.id] = (e.progress / e.duration).toFloat().coerceIn(0.03f, 1f)
@@ -202,7 +202,7 @@ fun HomeScreen(
                         if (reqTab == selectedTab && gen == loadGen) {
                             val cur = cachedVideosByTab[reqTab] ?: latestVideos
                             val existing = cur.map { it.id }.toHashSet()
-                            val added = next.videos.filter { it.id !in existing }
+                            val added = next.videos.filter { it.id !in existing }.distinctBy { it.id }
                             val merged = cur + added
                             val nextTok = if (added.isEmpty() && next.continuation == tok) null else next.continuation
                             onUpdateCache(reqTab, merged, nextTok)

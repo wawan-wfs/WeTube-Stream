@@ -573,7 +573,15 @@ fn split_items(
     items: Vec<Item>,
     s: &store::Settings,
 ) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
-    let watched = if s.hide_watched_in_feed {
+    split_items_opts(items, s, true)
+}
+
+fn split_items_opts(
+    items: Vec<Item>,
+    s: &store::Settings,
+    hide_watched: bool,
+) -> (Vec<VideoItem>, Vec<ChannelItem>, Vec<PlaylistItem>) {
+    let watched = if hide_watched && s.hide_watched_in_feed {
         Some(store::progress_map())
     } else {
         None
@@ -1043,7 +1051,15 @@ pub fn search_videos_filtered_v2(
     };
     match res {
         Ok(p) => {
-            let (videos, channels, playlists) = split_items(p.items, &s);
+            let s_search = if (features_mask & 8) != 0 && s.hide_live {
+                let mut cloned = s.as_ref().clone();
+                cloned.hide_live = false;
+                Some(cloned)
+            } else {
+                None
+            };
+            let cfg = s_search.as_ref().unwrap_or(s.as_ref());
+            let (videos, channels, playlists) = split_items_opts(p.items, cfg, false);
             ok_json(FeedPayload {
                 videos,
                 channels,
@@ -1259,7 +1275,13 @@ pub fn get_watch_bundle_inner(
 
     let prefer_hls_abr = target_q == 0 && !audio_only && stream_info.hls_url.is_some();
     let pick_q = if target_q == 0 { 1080 } else { target_q };
-    let (picked_v, picked_a) = streams::pick_formats(&stream_info, pick_q, &s.codec_pref, None);
+    let codec_pref = if cfg!(target_os = "android") {
+        "h264"
+    } else {
+        s.codec_pref.as_str()
+    };
+    let (picked_v, picked_a) = streams::pick_formats(&stream_info, pick_q, codec_pref, None);
+    let hls_audio = streams::hls_audio_choice(&stream_info, None);
     let hls_only_mode = stream_info.hls_only || prefer_hls_abr;
     let video_url = if audio_only || hls_only_mode {
         None
@@ -1274,15 +1296,21 @@ pub fn get_watch_bundle_inner(
     let best_muxed = stream_info.muxed.iter().max_by_key(|m| m.height);
     let muxed_height = best_muxed.map(|m| m.height).filter(|&h| h > 0);
     let muxed_url = best_muxed.map(|m| proxy::local_url(&m.url, m.content_length, &m.mime));
-    let use_hls =
-        hls_only_mode || stream_info.is_live || (video_url.is_none() && muxed_url.is_none());
+    let use_hls = hls_only_mode
+        || stream_info.is_live
+        || (!(audio_only && audio_url.is_some()) && video_url.is_none() && muxed_url.is_none());
     let hls_url = if use_hls {
         stream_info
             .hls_url
             .as_deref()
-            .map(|u| proxy::local_hls(u, target_q, None))
+            .map(|u| proxy::local_hls(u, target_q, hls_audio.as_deref()))
+    } else if !(audio_only && audio_url.is_some()) {
+        stream_info
+            .hls_url
+            .as_deref()
+            .map(|u| proxy::local_hls(u, 0, hls_audio.as_deref()))
     } else {
-        stream_info.hls_url.clone()
+        None
     };
 
     let mut qualities: Vec<u32> = stream_info
@@ -1502,7 +1530,7 @@ pub fn get_channel_tab(channel_id: &str, tab_params: Option<&str>) -> String {
     let params = tab_params.filter(|t| !t.trim().is_empty());
     match innertube::channel(cid, params) {
         Ok(cp) => {
-            let (videos, _, playlists) = split_items(cp.page.items, &s);
+            let (videos, _, playlists) = split_items_opts(cp.page.items, &s, false);
             let tabs: Vec<Value> = cp
                 .tabs
                 .into_iter()
@@ -1546,7 +1574,7 @@ pub fn search_channel(channel_id: &str, query: &str) -> String {
     let s = store::settings_snapshot();
     match innertube::channel_search(cid, q) {
         Ok(p) => {
-            let (videos, channels, playlists) = split_items(p.items, &s);
+            let (videos, channels, playlists) = split_items_opts(p.items, &s, false);
             ok_json(FeedPayload {
                 videos,
                 channels,
@@ -1617,7 +1645,7 @@ fn enqueue_account_task(f: impl FnOnce() + Send + 'static) {
             .name("acct-mut".into())
             .spawn(move || {
                 while let Ok(task) = rx.recv() {
-                    task();
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
                 }
             })
             .ok();
@@ -2202,7 +2230,7 @@ pub fn get_online_playlist_more(continuation: &str) -> String {
     };
     match res {
         Ok(page) => {
-            let (videos, _, _) = split_items(page.items, &s);
+            let (videos, _, _) = split_items_opts(page.items, &s, false);
             let next = page.continuation.map(|c| {
                 if is_acct && !c.starts_with("acct:") {
                     format!("acct:{c}")
@@ -2671,7 +2699,7 @@ pub fn get_related_more(continuation: &str) -> String {
     let s = store::settings_snapshot();
     match innertube::related_continue(tok) {
         Ok(page) => {
-            let (videos, _, _) = split_items(page.items, &s);
+            let (videos, _, _) = split_items_opts(page.items, &s, false);
             ok_json(json!({
                 "videos": videos,
                 "continuation": page.continuation,
@@ -2900,7 +2928,8 @@ pub fn get_shorts_feed(continuation: Option<&str>) -> String {
                 Ok(p) => {
                     let mut s_no_short_hide = s.as_ref().clone();
                     s_no_short_hide.hide_shorts = false;
-                    let (mut videos, channels, playlists) = split_items(p.items, &s_no_short_hide);
+                    let (mut videos, channels, playlists) =
+                        split_items_opts(p.items, &s_no_short_hide, false);
                     let shorts_only: Vec<VideoItem> = videos
                         .iter()
                         .filter(|v| v.is_short || v.duration_secs.map(|d| d <= 90).unwrap_or(false))

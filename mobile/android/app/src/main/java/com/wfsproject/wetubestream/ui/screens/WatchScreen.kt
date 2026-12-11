@@ -777,10 +777,13 @@ fun WatchScreen(
                                                     if (repliesByComment.containsKey(c.id)) {
                                                         repliesByComment = repliesByComment - c.id
                                                     } else if (loadingRepliesId == null) {
+                                                        val expectedVid = bundle?.video?.id
                                                         loadingRepliesId = c.id
                                                         scope.launch {
                                                             WeTubeRepository.getComments(repTok).onSuccess { rp ->
-                                                                repliesByComment = repliesByComment + (c.id to rp.comments)
+                                                                if (expectedVid == null || controller.activeBundle?.video?.id == expectedVid) {
+                                                                    repliesByComment = repliesByComment + (c.id to rp.comments)
+                                                                }
                                                             }
                                                             loadingRepliesId = null
                                                         }
@@ -862,6 +865,10 @@ fun WatchScreen(
         }
     }
 
+    LaunchedEffect(isInPip) {
+        if (isInPip) controller.endBoost2x()
+    }
+
     if (isInPip) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             if (controller.audioOnly) {
@@ -890,6 +897,7 @@ fun WatchScreen(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             useController = false
+                            keepScreenOn = true
                             subtitleView?.visibility = View.GONE
                             setShutterBackgroundColor(AndroidColor.TRANSPARENT)
                             player = controller.exoPlayer
@@ -1974,6 +1982,7 @@ fun WatchScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .displayCutoutPadding()
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
@@ -3260,18 +3269,18 @@ fun WatchScreen(
         ModalBottomSheet(onDismissRequest = { showDescriptionSheet = false }) {
             DescriptionPaneList(
                 onDismissAfterSeek = { showDescriptionSheet = false },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)
             )
         }
     }
 
     if (showCommentsSheet) {
         ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp)) {
                 CommentsPaneBody(
                     showTitle = true,
                     onDismissAfterSeek = { showCommentsSheet = false },
-                    listModifier = Modifier.fillMaxWidth().height(420.dp)
+                    listModifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)
                 )
             }
         }
@@ -3553,7 +3562,7 @@ private fun YouTubeSeekBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(44.dp)
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(activeFrac.coerceIn(0f, 1f), 0f..1f)
                 if (durationSecs > 0.0) {
@@ -3588,7 +3597,7 @@ private fun YouTubeSeekBar(
                     },
                     onDragCancel = {
                         dragging = false
-                        currentOnScrubEnd(activeFrac)
+                        activeFrac = playedFraction
                     }
                 )
             },

@@ -35,10 +35,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -62,7 +60,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -150,6 +147,8 @@ fun ShortsScreen(
     var handingOffToWatch by remember { mutableStateOf(false) }
     var loadingMoreShorts by remember { mutableStateOf(false) }
     var shortsGen by remember { mutableIntStateOf(0) }
+    var commentsGen by remember { mutableIntStateOf(0) }
+    var lastRequestedShortId by remember { mutableStateOf<String?>(null) }
 
     fun loadInitial() {
         val gen = ++shortsGen
@@ -177,6 +176,7 @@ fun ShortsScreen(
     }
 
     LaunchedEffect(Unit) {
+        handingOffToWatch = false
         if (shorts.isEmpty()) {
             loadInitial()
         }
@@ -188,8 +188,11 @@ fun ShortsScreen(
             controller.suppressAutoplayForShorts = false
             controller.endBoost2x()
             controller.setLooping(false)
-            if (!handingOffToWatch) {
-                controller.pause()
+            val curVid = controller.activeBundle?.video?.id
+            val ownsActive = (curVid != null && (curVid == lastRequestedShortId || shorts.any { it.id == curVid })) ||
+                (lastRequestedShortId != null && controller.loading && curVid == null)
+            if (!handingOffToWatch && ownsActive) {
+                controller.stopAndClear()
             }
         }
     }
@@ -234,6 +237,7 @@ fun ShortsScreen(
                     val current = shorts.getOrNull(pagerState.currentPage)
                     controller.setLooping(!settings.shortsAutoadvance)
                     if (current != null && controller.activeBundle?.video?.id != current.id) {
+                        lastRequestedShortId = current.id
                         controller.playVideo(current.id)
                     }
                     if (pagerState.currentPage >= shorts.size - 3 && continuation != null && !loadingMoreShorts) {
@@ -287,6 +291,14 @@ fun ShortsScreen(
                             .background(Color.Black)
                     ) {
                         val isTabletShort = maxWidth >= 600.dp
+                        val edgeBottomPad = if (isTabletShort) 12.dp else bottomOverlayPadding
+                        val navInsetsMod = if (isTabletShort) Modifier else Modifier.navigationBarsPadding()
+                        val statusInsetsMod = if (isTabletShort) Modifier else Modifier.statusBarsPadding()
+                        val outerStagePadMod = if (isTabletShort) {
+                            Modifier.statusBarsPadding().navigationBarsPadding().padding(bottom = bottomOverlayPadding)
+                        } else {
+                            Modifier
+                        }
                         val edgeGuardPx = with(LocalDensity.current) { 48.dp.toPx() }
                         val stageModifier = if (isTabletShort) {
                             Modifier
@@ -302,6 +314,7 @@ fun ShortsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(outerStagePadMod)
                                 .pointerInput(isCurrent) {
                                     awaitPointerEventScope {
                                         while (true) {
@@ -341,7 +354,9 @@ fun ShortsScreen(
                                 .pointerInput(isCurrent, shortItem.id, activeBundle?.video?.id) {
                                     detectTapGestures(
                                         onTap = {
-                                            if (isCurrent) controller.togglePlayPause()
+                                            if (isCurrent) {
+                                                if (controller.error != null) controller.retryCurrent() else controller.togglePlayPause()
+                                            }
                                         },
                                         onDoubleTap = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -400,6 +415,34 @@ fun ShortsScreen(
                                 color = Color.White,
                                 modifier = Modifier.align(Alignment.Center)
                             )
+                        } else if (isCurrent && controller.error != null) {
+                            Surface(
+                                color = Color(0xCC000000),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 24.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = controller.error ?: "Playback failed",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Button(onClick = { controller.retryCurrent() }) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(tr("subs.refresh"))
+                                    }
+                                }
+                            }
                         } else if (isCurrent && !controller.isPlaying && !controller.isBuffering) {
                             Surface(
                                 color = Color(0x88000000),
@@ -421,7 +464,7 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(220.dp + bottomOverlayPadding)
+                                .height(220.dp + edgeBottomPad)
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(Color.Transparent, Color(0xCC000000))
@@ -432,9 +475,9 @@ fun ShortsScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .navigationBarsPadding()
+                                .then(navInsetsMod)
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 76.dp, bottom = 22.dp + bottomOverlayPadding)
+                                .padding(start = 14.dp, end = 76.dp, bottom = 28.dp + edgeBottomPad)
                         ) {
                             val chId = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
                             val chName = activeBundle?.channelName?.ifBlank { shortItem.channelName } ?: shortItem.channelName
@@ -469,7 +512,7 @@ fun ShortsScreen(
                                             color = if (isSub) Color(0x66FFFFFF) else Color.White,
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier
-                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 28.dp)
                                                 .clickable {
                                                 scope.launch {
                                                     WeTubeRepository.toggleSubscribe(
@@ -514,13 +557,12 @@ fun ShortsScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .statusBarsPadding()
-                                .navigationBarsPadding()
-                                .padding(top = 56.dp, end = 8.dp, bottom = 18.dp + bottomOverlayPadding)
-                                .width(60.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .then(statusInsetsMod)
+                                .then(navInsetsMod)
+                                .padding(top = 48.dp, end = 8.dp, bottom = 28.dp + edgeBottomPad)
+                                .width(60.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             ShortActionButton(
                                 icon = Icons.Default.ThumbUp,
@@ -554,6 +596,7 @@ fun ShortsScreen(
                                 icon = Icons.AutoMirrored.Filled.Comment,
                                 label = activeBundle?.commentCountText?.takeIf { it.isNotBlank() } ?: tr("shorts.comments"),
                                 onClick = {
+                                    val gen = ++commentsGen
                                     commentsVideoTitle = activeBundle?.title ?: shortItem.title
                                     comments = emptyList()
                                     commentsCont = null
@@ -562,13 +605,17 @@ fun ShortsScreen(
                                     scope.launch {
                                         val tok = activeBundle?.commentsToken
                                             ?: WeTubeRepository.getWatchBundleForDownload(shortItem.id).getOrNull()?.commentsToken
-                                        if (!tok.isNullOrBlank()) {
+                                        if (gen == commentsGen && !tok.isNullOrBlank()) {
                                             WeTubeRepository.getComments(tok).onSuccess { pg ->
-                                                comments = pg.comments
-                                                commentsCont = pg.continuation
+                                                if (gen == commentsGen) {
+                                                    comments = pg.comments
+                                                    commentsCont = pg.continuation
+                                                }
                                             }
                                         }
-                                        commentsLoading = false
+                                        if (gen == commentsGen) {
+                                            commentsLoading = false
+                                        }
                                     }
                                 }
                             )
@@ -622,7 +669,7 @@ fun ShortsScreen(
                             Surface(
                                 color = Color(0xCC000000),
                                 shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp)
+                                modifier = Modifier.align(Alignment.TopCenter).then(statusInsetsMod).padding(top = 12.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -664,8 +711,8 @@ fun ShortsScreen(
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .navigationBarsPadding()
-                                    .padding(start = 18.dp, end = 78.dp, bottom = 110.dp + bottomOverlayPadding)
+                                    .then(navInsetsMod)
+                                    .padding(start = 18.dp, end = 78.dp, bottom = 114.dp + edgeBottomPad)
                             ) {
                                 Text(
                                     text = activeSub,
@@ -685,9 +732,9 @@ fun ShortsScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .padding(bottom = bottomOverlayPadding)
-                                    .height(32.dp)
+                                    .then(navInsetsMod)
+                                    .padding(bottom = edgeBottomPad)
+                                    .height(22.dp)
                                     .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                                     .pointerInput(Unit) {
                                         detectTapGestures { offset ->
@@ -724,7 +771,7 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .fillMaxWidth()
-                                .statusBarsPadding()
+                                .then(statusInsetsMod)
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -787,7 +834,7 @@ fun ShortsScreen(
                         contentPadding = PaddingValues(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(comments) { c ->
+                        items(comments, key = { it.id }) { c ->
                             Row(verticalAlignment = Alignment.Top) {
                                 ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 28.dp)
                                 Spacer(Modifier.width(10.dp))
@@ -816,13 +863,18 @@ fun ShortsScreen(
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     OutlinedButton(onClick = {
                                         if (!commentsLoading) {
+                                            val gen = commentsGen
                                             commentsLoading = true
                                             scope.launch {
                                                 WeTubeRepository.getComments(nextTok).onSuccess { pg ->
-                                                    comments = comments + pg.comments
-                                                    commentsCont = pg.continuation
+                                                    if (gen == commentsGen) {
+                                                        comments = comments + pg.comments
+                                                        commentsCont = pg.continuation
+                                                    }
                                                 }
-                                                commentsLoading = false
+                                                if (gen == commentsGen) {
+                                                    commentsLoading = false
+                                                }
                                             }
                                         }
                                     }) {
@@ -856,18 +908,18 @@ private fun ShortActionButton(
         Surface(
             color = Color(0x59000000),
             shape = CircleShape,
-            modifier = Modifier.size(38.dp)
+            modifier = Modifier.size(34.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
             }
         }
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             color = Color.White,
-            fontSize = 10.5.sp,
-            lineHeight = 12.sp,
+            fontSize = 10.sp,
+            lineHeight = 11.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 1,

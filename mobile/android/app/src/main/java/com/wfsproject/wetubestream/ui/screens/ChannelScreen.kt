@@ -64,6 +64,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,6 +106,9 @@ fun ChannelScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var loadGen by remember(channelId) { mutableIntStateOf(0) }
     var payload by remember(channelId) { mutableStateOf<ChannelPayload?>(null) }
     var videos by remember(channelId) { mutableStateOf<List<VideoItem>>(emptyList()) }
     var playlists by remember(channelId) { mutableStateOf<List<PlaylistItem>>(emptyList()) }
@@ -122,72 +127,98 @@ fun ChannelScreen(
     var error by remember(channelId) { mutableStateOf<String?>(null) }
 
     fun load() {
+        val gen = ++loadGen
         scope.launch {
             loading = true
             error = null
             tabError = null
             loadMoreError = null
+            loadingMore = false
             inSearchResults = false
             WeTubeRepository.getChannelTab(channelId, "").fold(
                 onSuccess = { cp ->
-                    payload = cp
-                    videos = cp.videos
-                    playlists = cp.playlists
-                    continuation = cp.continuation
-                    subscribed = cp.isSubscribed
-                    val selIdx = cp.tabs.indexOfFirst { it.selected }
-                    selectedTabIdx = if (selIdx >= 0) selIdx else 0
-                    loading = false
+                    if (gen == loadGen) {
+                        payload = cp
+                        videos = cp.videos
+                        playlists = cp.playlists
+                        continuation = cp.continuation
+                        subscribed = cp.isSubscribed
+                        val selIdx = cp.tabs.indexOfFirst { it.selected }
+                        selectedTabIdx = if (selIdx >= 0) selIdx else 0
+                        loading = false
+                    }
                 },
                 onFailure = { e ->
-                    error = e.message ?: "Failed to load channel"
-                    loading = false
+                    if (gen == loadGen) {
+                        error = e.message ?: "Failed to load channel"
+                        loading = false
+                    }
                 }
             )
         }
     }
 
     fun loadTab(idx: Int, tabParams: String?) {
+        val gen = ++loadGen
         selectedTabIdx = idx
         inSearchResults = false
+        loadMoreError = null
+        loadingMore = false
         scope.launch {
             tabLoading = true
             tabError = null
             WeTubeRepository.getChannelTab(channelId, tabParams ?: "").fold(
                 onSuccess = { cp ->
-                    if (cp.info.name.isNotBlank()) {
-                        payload = cp.copy(tabs = cp.tabs.ifEmpty { payload?.tabs.orEmpty() })
+                    if (gen == loadGen) {
+                        if (cp.info.name.isNotBlank()) {
+                            payload = cp.copy(tabs = cp.tabs.ifEmpty { payload?.tabs.orEmpty() })
+                        }
+                        videos = cp.videos
+                        playlists = cp.playlists
+                        continuation = cp.continuation
                     }
-                    videos = cp.videos
-                    playlists = cp.playlists
-                    continuation = cp.continuation
                 },
                 onFailure = { e ->
-                    tabError = e.message ?: "Failed to load tab"
+                    if (gen == loadGen) {
+                        tabError = e.message ?: "Failed to load tab"
+                    }
                 }
             )
-            tabLoading = false
+            if (gen == loadGen) {
+                tabLoading = false
+            }
         }
     }
 
     fun runChannelSearch() {
         val q = searchQuery.trim()
         if (q.isEmpty()) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        val gen = ++loadGen
+        loadMoreError = null
+        loadingMore = false
         scope.launch {
             tabLoading = true
             tabError = null
             inSearchResults = true
             WeTubeRepository.searchChannel(channelId, q).fold(
                 onSuccess = { res ->
-                    videos = res.videos
-                    playlists = res.playlists
-                    continuation = res.continuation
+                    if (gen == loadGen) {
+                        videos = res.videos
+                        playlists = res.playlists
+                        continuation = res.continuation
+                    }
                 },
                 onFailure = { e ->
-                    tabError = e.message ?: "Search failed"
+                    if (gen == loadGen) {
+                        tabError = e.message ?: "Search failed"
+                    }
                 }
             )
-            tabLoading = false
+            if (gen == loadGen) {
+                tabLoading = false
+            }
         }
     }
 
@@ -195,13 +226,14 @@ fun ChannelScreen(
         val tok = continuation ?: return
         if (loadingMore) return
         if (!manualRetry && loadMoreError != null) return
+        val gen = loadGen
         loadMoreError = null
         val reqChannel = channelId
         scope.launch {
             loadingMore = true
             WeTubeRepository.getHomeFeed(0, tok).fold(
                 onSuccess = { next ->
-                    if (reqChannel == channelId) {
+                    if (reqChannel == channelId && gen == loadGen) {
                         val existing = videos.map { it.id }.toHashSet()
                         videos = videos + next.videos.filter { it.id !in existing }
                         val existingPl = playlists.map { it.id }.toHashSet()
@@ -210,20 +242,22 @@ fun ChannelScreen(
                     }
                 },
                 onFailure = { e ->
-                    if (reqChannel == channelId) {
+                    if (reqChannel == channelId && gen == loadGen) {
                         loadMoreError = e.message ?: tr("common.retry")
                     }
                 }
             )
-            loadingMore = false
+            if (gen == loadGen) {
+                loadingMore = false
+            }
         }
     }
 
     LaunchedEffect(channelId) { load() }
     BackHandler(enabled = searchOpen) {
         searchOpen = false
+        searchQuery = ""
         if (inSearchResults) {
-            searchQuery = ""
             val curTab = payload?.tabs?.getOrNull(selectedTabIdx)
             loadTab(selectedTabIdx, curTab?.params)
         }
@@ -272,10 +306,12 @@ fun ChannelScreen(
                 }
                 IconButton(onClick = {
                     searchOpen = !searchOpen
-                    if (!searchOpen && inSearchResults) {
+                    if (!searchOpen) {
                         searchQuery = ""
-                        val curTab = payload?.tabs?.getOrNull(selectedTabIdx)
-                        loadTab(selectedTabIdx, curTab?.params)
+                        if (inSearchResults) {
+                            val curTab = payload?.tabs?.getOrNull(selectedTabIdx)
+                            loadTab(selectedTabIdx, curTab?.params)
+                        }
                     }
                 }) {
                     Icon(

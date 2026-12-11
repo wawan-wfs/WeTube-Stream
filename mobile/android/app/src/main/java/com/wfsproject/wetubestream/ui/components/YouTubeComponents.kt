@@ -333,6 +333,8 @@ fun YouTubeBrandLogo(
                     fontSize = if (compact) 16.sp else 17.sp,
                     lineHeight = 18.sp,
                     letterSpacing = (-0.3).sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(Modifier.width(4.dp))
@@ -342,6 +344,8 @@ fun YouTubeBrandLogo(
                     fontSize = if (compact) 15.sp else 17.sp,
                     lineHeight = 18.sp,
                     letterSpacing = (-0.3).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -350,6 +354,8 @@ fun YouTubeBrandLogo(
                     text = "by WFS Project",
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -366,31 +372,36 @@ fun YouTubeCategoryChip(
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceVariant
     val fg = if (selected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onBackground
-    Surface(
-        color = bg,
-        shape = RoundedCornerShape(8.dp),
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .heightIn(min = 34.dp)
-            .clip(RoundedCornerShape(8.dp))
             .semantics {
                 role = Role.Tab
                 this.selected = selected
             }
             .clickable(onClick = onClick)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        Surface(
+            color = bg,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .clip(RoundedCornerShape(8.dp))
         ) {
-            Text(
-                text = label,
-                color = fg,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = label,
+                    color = fg,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -411,7 +422,7 @@ fun ChannelAvatar(
         Color(0xFFE64A19),
         Color(0xFF00796B)
     )
-    val bgColor = fallbackPalette[abs(name.hashCode()) % fallbackPalette.size]
+    val bgColor = fallbackPalette[(name.hashCode() and 0x7FFFFFFF) % fallbackPalette.size]
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
 
     Box(
@@ -1344,7 +1355,14 @@ fun SaveToPlaylistSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            pl.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Text("${pl.count}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                 }

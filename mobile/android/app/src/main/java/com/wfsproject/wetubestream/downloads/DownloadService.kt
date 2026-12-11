@@ -34,9 +34,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         val manager = (application as? WeTubeApplication)?.downloadManager
-        val active = manager?.items?.filter {
-            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
-        }.orEmpty()
+        val active = manager?.activeItemsSnapshot().orEmpty()
 
         val avgPct = if (active.isEmpty()) 0 else (active.map { it.progress }.average() * 100.0).toInt().coerceIn(0, 100)
         val openDownloads = PendingIntent.getActivity(
@@ -103,9 +101,7 @@ class DownloadService : Service() {
             }
         }
 
-        val stillActive = manager?.items?.any {
-            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
-        } == true
+        val stillActive = manager?.activeItemsSnapshot()?.isNotEmpty() == true
         if (!stillActive) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf(startId)

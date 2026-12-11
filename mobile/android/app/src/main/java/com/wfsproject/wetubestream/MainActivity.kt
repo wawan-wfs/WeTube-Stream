@@ -118,7 +118,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState != null) {
             if (savedInstanceState.getBoolean("watch_open", false) && playerController.activeBundle != null) {
                 watchOpenState = true
-                fullscreenState = savedInstanceState.getBoolean("fullscreen", false)
+                if (savedInstanceState.getBoolean("fullscreen", false)) {
+                    setFullscreen(true)
+                }
             }
         }
         ContextCompat.registerReceiver(
@@ -229,9 +231,9 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 else -> isSystemInDarkTheme()
             }
-            SideEffect {
-                val darkStatus = darkTheme || watchOpenState || shortsActiveState
-                val darkNav = darkTheme || fullscreenState || shortsActiveState
+            val darkStatus = darkTheme || watchOpenState || shortsActiveState
+            val darkNav = darkTheme || fullscreenState || shortsActiveState
+            LaunchedEffect(darkStatus, darkNav) {
                 enableEdgeToEdge(
                     statusBarStyle = if (darkStatus) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -391,7 +393,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (watchOpenState && playerController.isPlaying) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && watchOpenState && playerController.isPlaying) {
             enterPipIfPossible()
         }
     }
@@ -402,8 +404,12 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPipState = isInPictureInPictureMode
-        if (!isInPictureInPictureMode && fullscreenState) {
-            setFullscreen(true)
+        if (!isInPictureInPictureMode) {
+            if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED && !backgroundPlayEnabled) {
+                playerController.pause()
+            } else if (fullscreenState) {
+                setFullscreen(true)
+            }
         }
     }
 

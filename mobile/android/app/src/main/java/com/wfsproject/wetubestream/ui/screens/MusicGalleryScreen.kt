@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -174,6 +175,7 @@ fun MusicGalleryScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var addToPlaylistTrack by remember { mutableStateOf<LocalAudioTrack?>(null) }
+    var pendingTrackForNewPlaylist by remember { mutableStateOf<LocalAudioTrack?>(null) }
 
     fun toggleFavorite(uri: String) {
         val next = if (favoriteUris.contains(uri)) favoriteUris - uri else favoriteUris + uri
@@ -191,6 +193,10 @@ fun MusicGalleryScreen(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    BackHandler(enabled = searchOpen && selectedGroup == null) {
+        searchOpen = false
+        searchQuery = ""
+    }
 
     var actionTrack by remember { mutableStateOf<LocalAudioTrack?>(null) }
     var showNowPlayingSheet by remember { mutableStateOf(false) }
@@ -462,7 +468,7 @@ fun MusicGalleryScreen(
                         Text(tr("mobile.play_all"), maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = { controller.playLocalMusicQueue(visibleTracks, 0, true) },
+                        onClick = { controller.playLocalMusicQueue(visibleTracks, -1, true) },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -496,7 +502,12 @@ fun MusicGalleryScreen(
                                     Text(tr("lib.new_playlist"), fontSize = 12.sp)
                                 }
                             }
-                            if (localPlaylists.isEmpty()) {
+                            val plQuery = searchQuery.trim()
+                            val filteredPlaylists = remember(localPlaylists, plQuery) {
+                                if (plQuery.isEmpty()) localPlaylists
+                                else localPlaylists.filter { it.name.contains(plQuery, ignoreCase = true) }
+                            }
+                            if (filteredPlaylists.isEmpty()) {
                                 EmptyMusicPlaceholder(tr("mobile.no_music_found"))
                             } else {
                                 LazyColumn(
@@ -504,7 +515,7 @@ fun MusicGalleryScreen(
                                     contentPadding = PaddingValues(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    items(localPlaylists, key = { it.id }) { pl ->
+                                    items(filteredPlaylists, key = { it.id }) { pl ->
                                         val plTracks = allCombined.filter { pl.uris.contains(it.contentUri) }
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -777,16 +788,16 @@ fun MusicGalleryScreen(
                                 Text(activeTrack.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(activeTrack.artist, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { controller.playLocalMusicPrevious() }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.playLocalMusicPrevious() }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.SkipPrevious, contentDescription = tr("mobile.previous"))
                             }
-                            IconButton(onClick = { controller.togglePlayPause() }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.togglePlayPause() }, modifier = Modifier.size(40.dp)) {
                                 Icon(if (controller.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = tr("mobile.play_pause"))
                             }
-                            IconButton(onClick = { controller.playLocalMusicNext() }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.playLocalMusicNext() }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.SkipNext, contentDescription = tr("mobile.next"))
                             }
-                            IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = tr("mobile.queue"))
                             }
                         }
@@ -871,7 +882,10 @@ fun MusicGalleryScreen(
 
     if (showCreatePlaylistDialog) {
         AlertDialog(
-            onDismissRequest = { showCreatePlaylistDialog = false },
+            onDismissRequest = {
+                pendingTrackForNewPlaylist = null
+                showCreatePlaylistDialog = false
+            },
             title = { Text(tr("lib.new_playlist")) },
             text = {
                 OutlinedTextField(
@@ -889,11 +903,18 @@ fun MusicGalleryScreen(
                     newPlaylistName = ""
                     if (nm.isNotEmpty() && localPlaylists.none { it.name.equals(nm, ignoreCase = true) }) {
                         val id = "pl_${System.currentTimeMillis()}"
-                        savePlaylists(localPlaylists + LocalMusicPlaylist(id = id, name = nm))
+                        val initialUris = pendingTrackForNewPlaylist?.let { listOf(it.contentUri) } ?: emptyList()
+                        savePlaylists(localPlaylists + LocalMusicPlaylist(id = id, name = nm, uris = initialUris))
                     }
+                    pendingTrackForNewPlaylist = null
                 }) { Text(tr("watch.add")) }
             },
-            dismissButton = { TextButton(onClick = { showCreatePlaylistDialog = false }) { Text(tr("common.cancel")) } }
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingTrackForNewPlaylist = null
+                    showCreatePlaylistDialog = false
+                }) { Text(tr("common.cancel")) }
+            }
         )
     }
 
@@ -928,6 +949,7 @@ fun MusicGalleryScreen(
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     TextButton(onClick = {
+                        pendingTrackForNewPlaylist = trk
                         addToPlaylistTrack = null
                         newPlaylistName = ""
                         showCreatePlaylistDialog = true
@@ -1153,24 +1175,53 @@ private fun MusicNowPlayingSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(onClick = onOpenQueue, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = onOpenQueue,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("${tr("mobile.queue")} (${controller.musicQueue.size})", fontSize = 11.sp, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${tr("mobile.queue")} (${controller.musicQueue.size})",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                OutlinedButton(onClick = onOpenAudioFx, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = onOpenAudioFx,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("EQ", fontSize = 11.sp, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text("EQ", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(onClick = onOpenSleepTimer, modifier = Modifier.weight(1f)) {
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenSleepTimer,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Default.NightsStay, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(controller.sleepTimerLabel ?: "Timer", fontSize = 11.sp, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        controller.sleepTimerLabel ?: "Timer",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (showLyrics) {
                     Button(
                         onClick = { showLyrics = false },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1178,14 +1229,18 @@ private fun MusicNowPlayingSheet(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("mobile.lyrics"), fontSize = 11.sp, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("mobile.lyrics"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    OutlinedButton(onClick = { showLyrics = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { showLyrics = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Default.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("mobile.lyrics"), fontSize = 11.sp, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("mobile.lyrics"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1200,7 +1255,7 @@ private fun MusicQueueSheet(
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1226,7 +1281,7 @@ private fun MusicQueueSheet(
                 }
             } else {
                 val rowStepPx = with(LocalDensity.current) { 58.dp.toPx() }
-                LazyColumn(modifier = Modifier.fillMaxWidth().height(380.dp)) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                     itemsIndexed(controller.musicQueue, key = { _, t -> t.contentUri }) { idx, track ->
                         val isCur = idx == controller.musicQueueIndex
                         val curIdxState = rememberUpdatedState(idx)
@@ -1247,13 +1302,9 @@ private fun MusicQueueSheet(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Default.DragHandle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Box(
                                 modifier = Modifier
-                                    .size(26.dp)
-                                    .padding(end = 6.dp)
+                                    .size(40.dp)
                                     .pointerInput(track.contentUri) {
                                         detectVerticalDragGestures(
                                             onDragStart = {
@@ -1268,7 +1319,8 @@ private fun MusicQueueSheet(
                                                 isDragging = false
                                                 dragAccum = 0f
                                             },
-                                            onVerticalDrag = { _, dragAmount ->
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
                                                 dragAccum += dragAmount
                                                 val steps = (dragAccum / rowStepPx).toInt()
                                                 if (steps != 0) {
@@ -1281,8 +1333,16 @@ private fun MusicQueueSheet(
                                                 }
                                             }
                                         )
-                                    }
-                            )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.DragHandle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                             MusicArtworkBox(
                                 artUri = track.albumArtUri,
                                 fallbackIcon = Icons.Default.MusicNote,
@@ -1298,7 +1358,13 @@ private fun MusicQueueSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(track.artist, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    track.artist,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.ArrowUpward, contentDescription = tr("mobile.queue") + " +", modifier = Modifier.size(18.dp))

@@ -807,10 +807,14 @@ impl Watch {
         if last {
             fields.push(("final", "1".into()));
         }
-        if let Err(e) = self.get(&self.watchtime, &fields)
-            && cfg!(test)
-        {
-            eprintln!("watchtime ping failed: {e}");
+        if let Err(e) = self.get(&self.watchtime, &fields) {
+            let msg = e.to_string();
+            if msg.contains("HTTP 401") || msg.contains("HTTP 403") {
+                SESSION_EXPIRED.store(true, Ordering::Relaxed);
+            }
+            if cfg!(test) {
+                eprintln!("watchtime ping failed: {e}");
+            }
         }
         self.last_cmt = cmt;
         self.last_ping = Instant::now();

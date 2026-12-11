@@ -11,9 +11,15 @@ fn get_str(env: &mut JNIEnv, s: JString) -> Result<String, String> {
     if s.is_null() {
         return Ok(String::new());
     }
-    env.get_string(&s)
-        .map(|js| js.into())
-        .map_err(|e| format!("JNI string read error: {e}"))
+    match env.get_string(&s) {
+        Ok(js) => Ok(js.into()),
+        Err(e) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Err(format!("JNI string read error: {e}"))
+        }
+    }
 }
 
 fn to_jstring(env: &mut JNIEnv, out: String) -> jstring {
@@ -75,13 +81,13 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, query), get_str(env, continuation)) {
-            (Ok(q), Ok(c)) => {
-                let cont = (!c.is_empty()).then_some(c.as_str());
-                service::search_videos(&q, cont)
-            }
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let q = get_str(env, query)?;
+            let c = get_str(env, continuation)?;
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            Ok(service::search_videos(&q, cont))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -163,16 +169,17 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_toggle
     avatar: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (
-            get_str(env, channel_id),
-            get_str(env, name),
-            get_str(env, avatar),
-        ) {
-            (Ok(cid), Ok(nm), Ok(av)) => {
-                service::toggle_subscribe(&cid, &nm, (!av.is_empty()).then_some(av.as_str()))
-            }
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let cid = get_str(env, channel_id)?;
+            let nm = get_str(env, name)?;
+            let av = get_str(env, avatar)?;
+            Ok(service::toggle_subscribe(
+                &cid,
+                &nm,
+                (!av.is_empty()).then_some(av.as_str()),
+            ))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -282,10 +289,12 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_addNot
     note: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, video_json), get_str(env, note)) {
-            (Ok(vj), Ok(txt)) => service::add_note(&vj, time_secs, &txt),
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let vj = get_str(env, video_json)?;
+            let txt = get_str(env, note)?;
+            Ok(service::add_note(&vj, time_secs, &txt))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -381,13 +390,15 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, query), get_str(env, continuation)) {
-            (Ok(q), Ok(c)) => {
-                let cont = (!c.is_empty()).then_some(c.as_str());
-                service::search_videos_filtered(&q, sort, date, duration, kind, cont)
-            }
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let q = get_str(env, query)?;
+            let c = get_str(env, continuation)?;
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            Ok(service::search_videos_filtered(
+                &q, sort, date, duration, kind, cont,
+            ))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -431,13 +442,13 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getCha
     tab_params: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, channel_id), get_str(env, tab_params)) {
-            (Ok(cid), Ok(tp)) => {
-                let p = (!tp.is_empty()).then_some(tp.as_str());
-                service::get_channel_tab(&cid, p)
-            }
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let cid = get_str(env, channel_id)?;
+            let tp = get_str(env, tab_params)?;
+            let p = (!tp.is_empty()).then_some(tp.as_str());
+            Ok(service::get_channel_tab(&cid, p))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -449,10 +460,12 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     query: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, channel_id), get_str(env, query)) {
-            (Ok(cid), Ok(q)) => service::search_channel(&cid, &q),
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let cid = get_str(env, channel_id)?;
+            let q = get_str(env, query)?;
+            Ok(service::search_channel(&cid, &q))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -590,10 +603,12 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_blockC
     name: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, channel_id), get_str(env, name)) {
-            (Ok(cid), Ok(nm)) => service::block_channel(&cid, &nm),
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let cid = get_str(env, channel_id)?;
+            let nm = get_str(env, name)?;
+            Ok(service::block_channel(&cid, &nm))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -711,21 +726,21 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_search
     continuation: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, query), get_str(env, continuation)) {
-            (Ok(q), Ok(c)) => {
-                let cont = (!c.is_empty()).then_some(c.as_str());
-                service::search_videos_filtered_v2(
-                    &q,
-                    sort,
-                    date,
-                    duration,
-                    kind,
-                    features_mask,
-                    cont,
-                )
-            }
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let q = get_str(env, query)?;
+            let c = get_str(env, continuation)?;
+            let cont = (!c.is_empty()).then_some(c.as_str());
+            Ok(service::search_videos_filtered_v2(
+                &q,
+                sort,
+                date,
+                duration,
+                kind,
+                features_mask,
+                cont,
+            ))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -841,20 +856,19 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authPo
     expires_in: jlong,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (
-            get_str(env, device_code),
-            get_str(env, user_code),
-            get_str(env, verification_url),
-        ) {
-            (Ok(dc), Ok(uc), Ok(url)) => service::auth_poll_login(
+        (|| -> Result<String, String> {
+            let dc = get_str(env, device_code)?;
+            let uc = get_str(env, user_code)?;
+            let url = get_str(env, verification_url)?;
+            Ok(service::auth_poll_login(
                 &dc,
                 &uc,
                 &url,
                 interval.max(1) as u64,
                 expires_in.max(1) as u64,
-            ),
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
-        }
+            ))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -891,14 +905,13 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_authSe
     message: JString,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (
-            get_str(env, channel_id),
-            get_str(env, video_id),
-            get_str(env, message),
-        ) {
-            (Ok(cid), Ok(vid), Ok(msg)) => service::auth_send_live_chat(&cid, &vid, &msg),
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let cid = get_str(env, channel_id)?;
+            let vid = get_str(env, video_id)?;
+            let msg = get_str(env, message)?;
+            Ok(service::auth_send_live_chat(&cid, &vid, &msg))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 
@@ -945,12 +958,18 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_webRep
     playing: jboolean,
 ) -> jstring {
     guarded(&mut env, |env| {
-        match (get_str(env, event), get_str(env, video_id)) {
-            (Ok(ev), Ok(vid)) => {
-                service::web_report_watch(&ev, &vid, position_secs, duration_secs, playing != 0)
-            }
-            (Err(e), _) | (_, Err(e)) => service::err_json(e),
-        }
+        (|| -> Result<String, String> {
+            let ev = get_str(env, event)?;
+            let vid = get_str(env, video_id)?;
+            Ok(service::web_report_watch(
+                &ev,
+                &vid,
+                position_secs,
+                duration_secs,
+                playing != 0,
+            ))
+        })()
+        .unwrap_or_else(service::err_json)
     })
 }
 

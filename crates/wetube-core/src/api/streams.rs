@@ -497,18 +497,12 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<StreamInfo> {
 /// plus its audio renditions (one per language, `audio_language` = display name).
 fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat>)> {
     let text = http::get_text(master_url)?;
-    let attr = |l: &str, k: &str| -> Option<String> {
-        let rest = l.split(&format!("{k}=")).nth(1)?;
-        Some(if let Some(q) = rest.strip_prefix('"') {
-            q.split('"').next()?.to_string()
-        } else {
-            rest.split(',').next()?.to_string()
-        })
-    };
+    let attr = |l: &str, k: &str| crate::proxy::hls_attr(l, k);
     let mut out: Vec<StreamFormat> = Vec::new();
     let mut audio: Vec<StreamFormat> = Vec::new();
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
+        let l = l.trim();
         if l.starts_with("#EXT-X-MEDIA") && l.contains("TYPE=AUDIO") {
             if let Some(name) = hls_media_name(l)
                 && !audio
@@ -530,7 +524,13 @@ fn hls_variants(master_url: &str) -> Result<(Vec<StreamFormat>, Vec<StreamFormat
         if !l.starts_with("#EXT-X-STREAM-INF") {
             continue;
         }
-        let Some(url) = lines.next() else { break };
+        let Some(url) = lines
+            .by_ref()
+            .map(str::trim)
+            .find(|x| !x.is_empty() && !x.starts_with('#'))
+        else {
+            break;
+        };
         let (w, h) = attr(l, "RESOLUTION")
             .and_then(|r| {
                 r.split_once('x')
@@ -779,11 +779,18 @@ fn parse_format(f: &Value) -> Option<StreamFormat> {
         width: f.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
         height: f.get("height").and_then(Value::as_u64).unwrap_or(0) as u32,
         fps: f.get("fps").and_then(Value::as_u64).unwrap_or(0) as u32,
-        quality_label: f
-            .get("qualityLabel")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        quality_label: if is_audio {
+            f.pointer("/audioTrack/id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.split('.').next())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            f.get("qualityLabel")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        },
         audio_language: f
             .pointer("/audioTrack/displayName")
             .and_then(Value::as_str)
@@ -969,7 +976,7 @@ pub fn hide_window(cmd: &mut Command) {
 pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
     let bin = ytdlp_path()
         .ok_or_else(|| anyhow!("yt-dlp not found (install it or set its path in Settings)"))?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(&bin);
     cmd.args(["-J", "--no-warnings", "--no-playlist"]);
     if let Some(p) = crate::store::proxy_setting() {
         cmd.arg("--proxy").arg(p);
@@ -982,7 +989,7 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
     let mut out = cmd.output()?;
     if !out.status.success() && retry_with_ios(&String::from_utf8_lossy(&out.stderr)) {
         // videos made for kids: yt-dlp's default clients refuse them, its iOS client doesn't
-        let mut retry = Command::new(ytdlp_path().unwrap_or_default());
+        let mut retry = Command::new(&bin);
         retry
             .args(cmd.get_args())
             .arg("--extractor-args")
@@ -1035,6 +1042,9 @@ pub fn ytdlp_streams(video_id: &str) -> Result<StreamInfo> {
             continue;
         }
         if proto != "https" && proto != "http" {
+            continue;
+        }
+        if vcodec == "none" && acodec == "none" {
             continue;
         }
         let height = f.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -1194,6 +1204,19 @@ pub fn pick_formats<'a>(
         .or_else(|| info.video.iter().min_by_key(|f| fmt_class(f)));
     let audio = {
         let mut cands: Vec<&StreamFormat> = info.audio.iter().collect();
+        let lang_lc = st.language.to_lowercase();
+        let matches_ui_lang = |a: &&StreamFormat| -> bool {
+            let code = a.quality_label.to_lowercase();
+            let by_code = !lang_lc.is_empty()
+                && !code.is_empty()
+                && (code == lang_lc || code.starts_with(&format!("{lang_lc}-")));
+            let by_name = !lang_lc.is_empty()
+                && a.audio_language
+                    .as_deref()
+                    .map(|l| l.to_lowercase().starts_with(&lang_lc))
+                    .unwrap_or(false);
+            by_code || by_name
+        };
         if let Some(lang) = audio_lang {
             let l: Vec<&StreamFormat> = cands
                 .iter()
@@ -1203,31 +1226,26 @@ pub fn pick_formats<'a>(
             if !l.is_empty() {
                 cands = l;
             }
-        } else if !st.original_audio
-            && cands.iter().any(|a| {
-                a.audio_language
-                    .as_deref()
-                    .map(|l| l.starts_with(&st.language))
-                    .unwrap_or(false)
-            })
-        {
+        } else if !st.original_audio && cands.iter().any(matches_ui_lang) {
             // dubbed track in the interface language when the original isn't forced
-            cands.retain(|a| {
-                a.audio_language
-                    .as_deref()
-                    .map(|l| l.starts_with(&st.language))
-                    .unwrap_or(false)
-            });
+            cands.retain(matches_ui_lang);
         } else {
             let d: Vec<&StreamFormat> = cands.iter().copied().filter(|a| a.audio_default).collect();
             if !d.is_empty() {
                 cands = d;
             }
         }
-        // prefer opus, then highest bitrate
-        cands
-            .into_iter()
-            .max_by_key(|a| (a.codecs.contains("opus") as u8, a.bitrate))
+        if cfg!(target_os = "android") {
+            // Android MediaMuxer requires AAC (mp4a) in MP4/M4A containers
+            cands
+                .into_iter()
+                .max_by_key(|a| (a.codecs.contains("mp4a") as u8, a.bitrate))
+        } else {
+            // prefer opus, then highest bitrate
+            cands
+                .into_iter()
+                .max_by_key(|a| (a.codecs.contains("opus") as u8, a.bitrate))
+        }
     };
     (video, audio)
 }
