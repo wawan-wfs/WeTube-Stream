@@ -95,6 +95,7 @@ import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -142,6 +143,7 @@ fun LibraryScreen(
     var insights by remember { mutableStateOf(WatchInsightsDto()) }
     var playlists by remember { mutableStateOf<List<LocalPlaylistSummary>>(emptyList()) }
     var savedPlaylists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedPlaylist by remember { mutableStateOf<LocalPlaylistSummary?>(null) }
     var playlistVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var showFullHistory by rememberSaveable { mutableStateOf(false) }
@@ -174,6 +176,7 @@ fun LibraryScreen(
 
     fun openLocalPlaylist(pl: LocalPlaylistSummary) {
         val gen = ++playlistLoadGen
+        selectedPlaylistId = pl.id
         selectedPlaylist = pl
         playlistVideos = emptyList()
         dedupMessage = null
@@ -186,15 +189,33 @@ fun LibraryScreen(
 
     LaunchedEffect(refreshEpoch, progressRevision) { refreshAll() }
 
+    LaunchedEffect(selectedPlaylistId, playlists) {
+        val pid = selectedPlaylistId ?: return@LaunchedEffect
+        val match = playlists.firstOrNull { it.id == pid }
+        if (match != null) {
+            if (selectedPlaylist == null) {
+                openLocalPlaylist(match)
+            } else if (selectedPlaylist?.id == pid && selectedPlaylist != match) {
+                selectedPlaylist = match
+            }
+        }
+    }
+
     val selPlaylist = selectedPlaylist
-    BackHandler(enabled = selPlaylist != null) { selectedPlaylist = null }
+    BackHandler(enabled = selPlaylist != null) {
+        selectedPlaylistId = null
+        selectedPlaylist = null
+    }
     if (selPlaylist != null) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { selectedPlaylist = null }) {
+                IconButton(onClick = {
+                    selectedPlaylistId = null
+                    selectedPlaylist = null
+                }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("mobile.back"))
                 }
                 Spacer(Modifier.width(4.dp))
@@ -335,7 +356,7 @@ fun LibraryScreen(
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val cols = if (maxWidth >= 600.dp) 2 else 1
                 val chunks = remember(playlistVideos, cols) { playlistVideos.withIndex().toList().chunked(cols) }
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))) {
                     if (cols == 1) {
                         itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
                             LocalPlaylistItemBlock(idx = idx, v = v, rounded = false)
@@ -397,6 +418,7 @@ fun LibraryScreen(
                             showDeletePlaylistConfirm = false
                             scope.launch {
                                 WeTubeRepository.deletePlaylist(selPlaylist.id)
+                                selectedPlaylistId = null
                                 selectedPlaylist = null
                                 WeTubeRepository.getPlaylists().onSuccess { playlists = it }
                             }
@@ -537,7 +559,7 @@ fun LibraryScreen(
                         Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))) {
                     if (cols == 1) {
                         itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
                             HistoryRowItem(entry = entry, rounded = false, modifier = Modifier.fillMaxWidth())
@@ -583,7 +605,7 @@ fun LibraryScreen(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         modifier = Modifier.fillMaxHeight().widthIn(max = 1040.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = 132.dp)
+        contentPadding = PaddingValues(bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))
     ) {
         item {
             val acc = authStatus.account
@@ -601,7 +623,7 @@ fun LibraryScreen(
                             .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("W", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("W", color = MaterialTheme.colorScheme.onPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.width(14.dp))

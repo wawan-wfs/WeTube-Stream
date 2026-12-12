@@ -28,6 +28,55 @@ pub fn toggle_incognito() -> bool {
     next
 }
 
+pub const EQ_BAND_COUNT: usize = 10;
+pub const EQ_BAND_FREQS: [u32; EQ_BAND_COUNT] =
+    [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+];
+pub const EQ_REVERB_MODES: &[&str] = &["none", "studio", "room", "hall", "stadium"];
+pub const EQ_CURVE_PRESETS: &[(&str, [f32; EQ_BAND_COUNT])] = &[
+    ("flat", [0.0; EQ_BAND_COUNT]),
+    ("pop", [-1.5, 1.5, 4.0, 4.5, 2.5, 0.0, -1.5, -1.5, 1.0, 2.5]),
+    ("rock", [4.5, 3.5, 2.0, 0.5, -1.5, -1.0, 1.5, 3.5, 4.5, 4.0]),
+    ("jazz", [3.0, 2.0, 1.0, 2.0, -1.5, -1.5, 0.0, 1.5, 3.0, 3.5]),
+    ("edm", [6.0, 5.0, 3.0, 0.5, -1.5, 0.5, 2.5, 3.5, 4.5, 5.0]),
+    (
+        "acoustic",
+        [3.0, 2.5, 1.5, 0.5, 2.0, 2.0, 3.0, 3.5, 3.0, 2.0],
+    ),
+    (
+        "vocal",
+        [-2.5, -1.5, 0.5, 2.5, 4.5, 4.5, 3.0, 1.5, 0.5, -1.0],
+    ),
+    (
+        "deep_bass",
+        [7.5, 6.0, 4.0, 1.5, 0.0, -0.5, 0.0, 1.0, 1.5, 1.5],
+    ),
+    (
+        "bright",
+        [-1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.5, 5.0, 6.0, 6.5],
+    ),
+];
+
+pub fn sanitize_eq_db(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-12.0, 12.0)
+    } else {
+        0.0
+    }
+}
+
+pub fn sanitize_eq_bands(bands: &mut Vec<f32>) {
+    for v in bands.iter_mut() {
+        *v = sanitize_eq_db(*v);
+    }
+    bands.truncate(EQ_BAND_COUNT);
+    if bands.len() < EQ_BAND_COUNT {
+        bands.resize(EQ_BAND_COUNT, 0.0);
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -149,6 +198,13 @@ pub struct Settings {
     pub stable_volume: bool,
     pub audio_preset: String,
     pub audio_boost_mb: i32,
+    pub eq_custom_bands: Vec<f32>,
+    pub eq_preamp_db: f32,
+    pub eq_bass_db: f32,
+    pub eq_treble_db: f32,
+    pub eq_pitch_semitones: f32,
+    pub eq_surround: i32,
+    pub eq_reverb: String,
     pub pitch_correction: bool,
     pub video_aspect: String,
     pub video_deband: bool,
@@ -284,6 +340,13 @@ impl Default for Settings {
             stable_volume: false,
             audio_preset: "flat".into(),
             audio_boost_mb: 0,
+            eq_custom_bands: vec![0.0; EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
+            eq_bass_db: 0.0,
+            eq_treble_db: 0.0,
+            eq_pitch_semitones: 0.0,
+            eq_surround: 0,
+            eq_reverb: "none".into(),
             pitch_correction: true,
             video_aspect: "fit".into(),
             video_deband: false,
@@ -459,11 +522,20 @@ fn normalize_settings(s: &mut Settings) {
     s.caption_bg_opacity = s.caption_bg_opacity.min(100);
     if !matches!(
         s.audio_preset.as_str(),
-        "flat" | "cinema" | "voice" | "bass" | "night"
+        "flat" | "cinema" | "voice" | "bass" | "night" | "custom"
     ) {
         s.audio_preset = "flat".into();
     }
     s.audio_boost_mb = s.audio_boost_mb.clamp(0, 1000);
+    sanitize_eq_bands(&mut s.eq_custom_bands);
+    s.eq_preamp_db = sanitize_eq_db(s.eq_preamp_db);
+    s.eq_bass_db = sanitize_eq_db(s.eq_bass_db);
+    s.eq_treble_db = sanitize_eq_db(s.eq_treble_db);
+    s.eq_pitch_semitones = sanitize_eq_db(s.eq_pitch_semitones);
+    s.eq_surround = s.eq_surround.clamp(0, 100);
+    if !EQ_REVERB_MODES.contains(&s.eq_reverb.as_str()) {
+        s.eq_reverb = "none".into();
+    }
     if !matches!(s.video_aspect.as_str(), "fit" | "fill" | "16:9" | "4:3") {
         s.video_aspect = "fit".into();
     }

@@ -341,13 +341,28 @@ impl Render for SearchPage {
             Load::Ready(items) => {
                 let mut col = div().flex().flex_col().gap_4();
                 let mut shorts = Vec::new();
+                let mut rendered_count = 0usize;
                 for it in items {
                     match it {
                         Item::Video(v) if store::is_filtered(v, &s) => {}
-                        Item::Video(v) if v.is_short => shorts.push(v.clone()),
-                        Item::Video(v) => col = col.child(video_row(v, thumb_w, cx)),
-                        Item::Channel(c) => col = col.child(channel_row(c, cx)),
-                        Item::Playlist(pl) => col = col.child(playlist_row(pl, cx)),
+                        Item::Video(v) if v.is_short => {
+                            shorts.push(v.clone());
+                            if !s.hide_shorts {
+                                rendered_count += 1;
+                            }
+                        }
+                        Item::Video(v) => {
+                            rendered_count += 1;
+                            col = col.child(video_row(v, thumb_w, cx));
+                        }
+                        Item::Channel(c) => {
+                            rendered_count += 1;
+                            col = col.child(channel_row(c, cx));
+                        }
+                        Item::Playlist(pl) => {
+                            rendered_count += 1;
+                            col = col.child(playlist_row(pl, thumb_w, cx));
+                        }
                     }
                 }
                 if !shorts.is_empty() && !s.hide_shorts {
@@ -381,7 +396,7 @@ impl Render for SearchPage {
                             ),
                     );
                 }
-                if items.is_empty() {
+                if rendered_count == 0 {
                     col = col.child(empty_state(
                         "search-x",
                         "No results found",

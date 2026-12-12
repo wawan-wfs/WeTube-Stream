@@ -323,7 +323,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<D
         .border_color(transparent_black())
         .rounded_lg()
         .cursor_pointer()
-        .text_color(p.text)
+        .text_color(p.text2)
         .hover(move |s| s.bg(p.hover))
         .active(move |s| s.bg(p.hover))
         .focus_visible(move |s| s.border_color(p.text))
@@ -334,7 +334,91 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<D
             "x" => "Close".to_string(),
             _ => name.replace('-', " "),
         })
-        .child(icon(name).text_color(p.text2))
+        .child(icon(name))
+}
+
+/// Primary contrast-safe pill action (solid `chip_active_bg` with matching icon & text).
+pub fn primary_pill(
+    id: impl Into<ElementId>,
+    icon_name: Option<&str>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = pal(cx);
+    let label: SharedString = label.into();
+    div()
+        .id(id.into())
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h_9()
+        .px_4()
+        .rounded_lg()
+        .bg(p.chip_active_bg)
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.chip_active_fg)
+        .hover(|s| s.opacity(0.88))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(move |s| s.border_color(p.text))
+        .aria_label(if label.is_empty() {
+            SharedString::from("Action")
+        } else {
+            label.clone()
+        })
+        .when_some(icon_name.map(str::to_string), |d, n| {
+            d.child(icon(&n).size_4().text_color(p.chip_active_fg))
+        })
+        .when(!label.is_empty(), |d| d.child(label))
+}
+
+/// High-contrast destructive pill action (keeps red bg + white text on hover).
+pub fn danger_pill(
+    id: impl Into<ElementId>,
+    icon_name: Option<&str>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = pal(cx);
+    let label: SharedString = label.into();
+    div()
+        .id(id.into())
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h_9()
+        .px_4()
+        .rounded_lg()
+        .bg(rgb(0xcc0000))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(white())
+        .hover(|s| s.opacity(0.88))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(move |s| s.border_color(p.text))
+        .aria_label(if label.is_empty() {
+            SharedString::from("Confirm")
+        } else {
+            label.clone()
+        })
+        .when_some(icon_name.map(str::to_string), |d, n| {
+            d.child(icon(&n).size_4().text_color(white()))
+        })
+        .when(!label.is_empty(), |d| d.child(label))
 }
 
 /// Secondary action with an optional icon.

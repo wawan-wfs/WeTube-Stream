@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -85,6 +86,7 @@ class PlayerController(context: Context) {
     private val localAndHttpDataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
     private var sessionController: MediaController? = null
+    private var lastLocalAudioFxEditMs: Long = 0L
     private var attachedListenerPlayer: ExoPlayer? = null
     private var retryAttempt: Int = 0
     var lastRequestedVideoId: String? by mutableStateOf(null)
@@ -180,6 +182,20 @@ class PlayerController(context: Context) {
     var audioBoostMb: Int by mutableIntStateOf(0)
         private set
     var stableVolume: Boolean by mutableStateOf(false)
+        private set
+    var eqCustomBands: List<Float> by mutableStateOf(List(AudioEqMath.BAND_COUNT) { 0f })
+        private set
+    var eqPreampDb: Float by mutableFloatStateOf(0f)
+        private set
+    var eqBassDb: Float by mutableFloatStateOf(0f)
+        private set
+    var eqTrebleDb: Float by mutableFloatStateOf(0f)
+        private set
+    var eqPitchSemitones: Float by mutableFloatStateOf(0f)
+        private set
+    var eqSurround: Int by mutableIntStateOf(0)
+        private set
+    var eqReverb: String by mutableStateOf("none")
         private set
     var ambientMode: Boolean by mutableStateOf(true)
         private set
@@ -293,6 +309,7 @@ class PlayerController(context: Context) {
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             audioFx.attach(audioSessionId)
+            applyAuxAndPitch()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -309,6 +326,7 @@ class PlayerController(context: Context) {
                         isPortraitVideo = vs.height > vs.width
                     }
                     audioFx.attach(exo.audioSessionId)
+                    applyAuxAndPitch()
                 }
                 Log.i("WeTubePlayer", "Playback ready: durationMs=$durationMs")
             } else if (playbackState == Player.STATE_ENDED) {
@@ -351,6 +369,7 @@ class PlayerController(context: Context) {
                 val trk = musicQueue[idx]
                 durationMs = if (exo.duration > 0) exo.duration else trk.durationMs
                 positionMs = exo.currentPosition.coerceAtLeast(0L)
+                applyAuxAndPitch()
                 if (changed) {
                     if (sleepEndOfVideo && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                         exo.pause()
@@ -438,12 +457,25 @@ class PlayerController(context: Context) {
     }
 
     init {
-        audioPreset = audioFxPrefs.getString("audio_preset", "flat") ?: "flat"
-        audioBoostMb = audioFxPrefs.getInt("audio_boost_mb", 0).coerceIn(0, 1000)
-        stableVolume = audioFxPrefs.getBoolean("stable_volume", false)
+        val savedBands = (audioFxPrefs.getString("eq_custom_bands", "") ?: "")
+            .split(',')
+            .mapNotNull { it.trim().toFloatOrNull() }
+        val loaded = AudioMixerState(
+            preset = audioFxPrefs.getString("audio_preset", "flat") ?: "flat",
+            boostMb = audioFxPrefs.getInt("audio_boost_mb", 0),
+            stableVolume = audioFxPrefs.getBoolean("stable_volume", false),
+            bands = savedBands,
+            preampDb = audioFxPrefs.getFloat("eq_preamp_db", 0f),
+            bassDb = audioFxPrefs.getFloat("eq_bass_db", 0f),
+            trebleDb = audioFxPrefs.getFloat("eq_treble_db", 0f),
+            pitchSemitones = audioFxPrefs.getFloat("eq_pitch_semitones", 0f),
+            surround = audioFxPrefs.getInt("eq_surround", 0),
+            reverb = audioFxPrefs.getString("eq_reverb", "none") ?: "none"
+        ).normalized()
+        setLocalAudioFxState(loaded)
         musicShuffle = musicGalleryPrefs.getBoolean("music_shuffle", false)
         musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
-        audioFx.apply(audioPreset, audioBoostMb, stableVolume)
+        audioFx.apply(loaded)
         PlaybackService.queueDelegate = sessionQueueDelegate
         connectToService()
     }
@@ -507,6 +539,8 @@ class PlayerController(context: Context) {
             attachedListenerPlayer?.removeListener(playerListener)
             exo.addListener(playerListener)
             attachedListenerPlayer = exo
+            exo.audioSessionId.let { if (it > 0) audioFx.attach(it) }
+            applyAuxAndPitch()
         }
     }
 
@@ -546,6 +580,7 @@ class PlayerController(context: Context) {
         prefetchedNextId = null
         resumedFromSecs = null
         hasChannelSpeedOverride = false
+        isBoost2x = false
         clearAbLoop()
         lastRequestedVideoId = videoId
         val gen = ++loadGeneration
@@ -692,6 +727,10 @@ class PlayerController(context: Context) {
         )
         isLocalMusicMode = false
         isOfflineMode = true
+        hasChannelSpeedOverride = false
+        isBoost2x = false
+        speed = defaultSpeedSetting
+        savedSpeedBeforeBoost = speed
         hasRenderedFirstFrame = false
         isPortraitVideo = false
         captionJob?.cancel()
@@ -945,7 +984,7 @@ class PlayerController(context: Context) {
         exo.trackSelectionParameters = builder.build()
         val effectiveRepeat = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         exo.repeatMode = effectiveRepeat
-        exo.playbackParameters = PlaybackParameters(speed)
+        applyAuxAndPitch()
     }
 
     fun togglePlayPause() {
@@ -1015,7 +1054,7 @@ class PlayerController(context: Context) {
         speed = clamped
         if (!isBoost2x) {
             savedSpeedBeforeBoost = clamped
-            exoPlayer?.playbackParameters = PlaybackParameters(clamped)
+            exoPlayer?.playbackParameters = PlaybackParameters(clamped, currentPitchFactor())
         }
     }
 
@@ -1070,14 +1109,14 @@ class PlayerController(context: Context) {
         if (isBoost2x) return
         savedSpeedBeforeBoost = speed
         isBoost2x = true
-        exoPlayer?.playbackParameters = PlaybackParameters(2.0f)
+        exoPlayer?.playbackParameters = PlaybackParameters(2.0f, currentPitchFactor())
     }
 
     fun endBoost2x() {
         if (!isBoost2x) return
         isBoost2x = false
         speed = savedSpeedBeforeBoost
-        exoPlayer?.playbackParameters = PlaybackParameters(savedSpeedBeforeBoost)
+        exoPlayer?.playbackParameters = PlaybackParameters(savedSpeedBeforeBoost, currentPitchFactor())
     }
 
     fun enqueueNext(video: VideoItem) {
@@ -1337,18 +1376,88 @@ class PlayerController(context: Context) {
         zoomToFill = fill
     }
 
-    private fun persistLocalAudioFx(preset: String, boostMb: Int, stable: Boolean) {
+    fun currentAudioMixerState(): AudioMixerState = AudioMixerState(
+        preset = audioPreset,
+        boostMb = audioBoostMb,
+        stableVolume = stableVolume,
+        bands = eqCustomBands,
+        preampDb = eqPreampDb,
+        bassDb = eqBassDb,
+        trebleDb = eqTrebleDb,
+        pitchSemitones = eqPitchSemitones,
+        surround = eqSurround,
+        reverb = eqReverb
+    ).normalized()
+
+    private fun currentPitchFactor(): Float {
+        return if (audioPreset == "custom") {
+            AudioEqMath.semitonesToPitchFactor(eqPitchSemitones)
+        } else {
+            1.0f
+        }
+    }
+
+    private fun setLocalAudioFxState(state: AudioMixerState) {
+        audioPreset = state.preset
+        audioBoostMb = state.boostMb
+        stableVolume = state.stableVolume
+        eqCustomBands = state.bands
+        eqPreampDb = state.preampDb
+        eqBassDb = state.bassDb
+        eqTrebleDb = state.trebleDb
+        eqPitchSemitones = state.pitchSemitones
+        eqSurround = state.surround
+        eqReverb = state.reverb
+    }
+
+    private fun persistLocalAudioFx(state: AudioMixerState) {
         audioFxPrefs.edit()
-            .putString("audio_preset", preset)
-            .putInt("audio_boost_mb", boostMb.coerceIn(0, 1000))
-            .putBoolean("stable_volume", stable)
+            .putString("audio_preset", state.preset)
+            .putInt("audio_boost_mb", state.boostMb)
+            .putBoolean("stable_volume", state.stableVolume)
+            .putString("eq_custom_bands", state.bands.joinToString(","))
+            .putFloat("eq_preamp_db", state.preampDb)
+            .putFloat("eq_bass_db", state.bassDb)
+            .putFloat("eq_treble_db", state.trebleDb)
+            .putFloat("eq_pitch_semitones", state.pitchSemitones)
+            .putInt("eq_surround", state.surround)
+            .putString("eq_reverb", state.reverb)
             .apply()
     }
 
+    @OptIn(UnstableApi::class)
+    private fun applyAuxAndPitch() {
+        val exo = exoPlayer ?: return
+        runCatching {
+            exo.setAuxEffectInfo(
+                AuxEffectInfo(audioFx.activeAuxEffectId(), audioFx.activeAuxSendLevel())
+            )
+        }
+        val activeSpeed = if (isBoost2x) 2.0f else speed
+        exo.playbackParameters = PlaybackParameters(activeSpeed, currentPitchFactor())
+    }
+
     fun syncSettings(settings: AppSettings) {
-        audioPreset = settings.audioPreset
-        audioBoostMb = settings.audioBoostMb.coerceIn(0, 1000)
-        stableVolume = settings.stableVolume
+        val state = AudioMixerState(
+            preset = settings.audioPreset,
+            boostMb = settings.audioBoostMb,
+            stableVolume = settings.stableVolume,
+            bands = settings.eqCustomBands,
+            preampDb = settings.eqPreampDb,
+            bassDb = settings.eqBassDb,
+            trebleDb = settings.eqTrebleDb,
+            pitchSemitones = settings.eqPitchSemitones,
+            surround = settings.eqSurround,
+            reverb = settings.eqReverb
+        ).normalized()
+        val recentlyEditedLocally =
+            (android.os.SystemClock.elapsedRealtime() - lastLocalAudioFxEditMs) < 2000L
+        if (!recentlyEditedLocally) {
+            setLocalAudioFxState(state)
+            persistLocalAudioFx(state)
+            audioFx.apply(state)
+            applyAuxAndPitch()
+        }
         ambientMode = settings.ambientMode
         jumpAheadEnabled = settings.jumpAhead
         autoplayNext = settings.autoplayNext
@@ -1358,17 +1467,16 @@ class PlayerController(context: Context) {
         seekStepMs = (settings.seekStep.coerceIn(3.0, 60.0) * 1000.0).toLong()
         captionsEnabledSetting = settings.captionsEnabled
         captionsLangSetting = settings.captionsLang
-        persistLocalAudioFx(audioPreset, audioBoostMb, stableVolume)
-        audioFx.apply(audioPreset, audioBoostMb, stableVolume)
     }
 
-    fun applyAudioFx(preset: String, boostMb: Int, stable: Boolean) {
-        audioPreset = preset
-        audioBoostMb = boostMb.coerceIn(0, 1000)
-        stableVolume = stable
-        persistLocalAudioFx(audioPreset, audioBoostMb, stableVolume)
-        exoPlayer?.audioSessionId?.let { audioFx.attach(it) }
-        audioFx.apply(audioPreset, audioBoostMb, stableVolume)
+    fun applyAudioFx(state: AudioMixerState) {
+        val norm = state.normalized()
+        lastLocalAudioFxEditMs = android.os.SystemClock.elapsedRealtime()
+        setLocalAudioFxState(norm)
+        persistLocalAudioFx(norm)
+        val sid = exoPlayer?.audioSessionId ?: 0
+        audioFx.attachAndApply(sid, norm)
+        applyAuxAndPitch()
     }
 
     fun snapshotStats(): PlayerStats {
@@ -1670,6 +1778,8 @@ class PlayerController(context: Context) {
         offlineQueueMap = emptyMap()
         offlineQueueIds = emptyList()
         exoPlayer?.stop()
+        runCatching { exoPlayer?.clearAuxEffectInfo() }
+        audioFx.disableReverb()
         exoPlayer?.clearMediaItems()
         activeBundle = null
         lastRequestedVideoId = null
@@ -1755,6 +1865,9 @@ class PlayerController(context: Context) {
         isLocalMusicMode = true
         isOfflineMode = true
         audioOnly = true
+        isBoost2x = false
+        speed = 1.0f
+        savedSpeedBeforeBoost = 1.0f
         activeBundle = null
         lastRequestedVideoId = null
         loading = false
@@ -1781,6 +1894,9 @@ class PlayerController(context: Context) {
         isLocalMusicMode = true
         isOfflineMode = true
         audioOnly = true
+        isBoost2x = false
+        speed = 1.0f
+        savedSpeedBeforeBoost = 1.0f
         activeBundle = null
         lastRequestedVideoId = null
         loading = false
@@ -1803,6 +1919,7 @@ class PlayerController(context: Context) {
             exo.getMediaItemAt(index).mediaId == track.contentUri
         ) {
             exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
+            applyAuxAndPitch()
             exo.seekTo(index, 0L)
             if (exo.playbackState == Player.STATE_IDLE) {
                 exo.prepare()
@@ -1828,7 +1945,7 @@ class PlayerController(context: Context) {
     private fun attachLocalMusicMediaSingle(exo: ExoPlayer, track: LocalAudioTrack) {
         exo.setMediaSource(buildLocalMusicMediaSource(track))
         applyPlayerOptions(exo)
-        exo.repeatMode = exoRepeatModeForMusic()
+        exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
         exo.seekTo(0L)
         exo.prepare()
         exo.playWhenReady = true
@@ -1899,6 +2016,7 @@ class PlayerController(context: Context) {
                 if (p != null) {
                     p.removeMediaItem(index)
                     p.seekTo(musicQueueIndex, 0L)
+                    applyAuxAndPitch()
                     p.playWhenReady = true
                     loadMusicLyricsFor(musicQueue[musicQueueIndex])
                 } else {
@@ -1977,8 +2095,11 @@ class PlayerController(context: Context) {
     fun cycleMusicRepeatMode() {
         musicRepeatMode = (musicRepeatMode + 1) % 3
         musicGalleryPrefs.edit().putInt("music_repeat_mode", musicRepeatMode).apply()
+        if (musicRepeatMode != 0 && sleepEndOfVideo) {
+            cancelSleepTimer()
+        }
         if (isLocalMusicMode) {
-            exoPlayer?.repeatMode = exoRepeatModeForMusic()
+            exoPlayer?.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
         }
     }
 
@@ -2093,6 +2214,7 @@ class PlayerController(context: Context) {
         lyricsJob?.cancel()
         monitorJob?.cancel()
         sleepTimerJob?.cancel()
+        runCatching { exoPlayer?.clearAuxEffectInfo() }
         audioFx.release()
         attachedListenerPlayer?.removeListener(playerListener)
         attachedListenerPlayer = null

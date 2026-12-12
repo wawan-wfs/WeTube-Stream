@@ -128,7 +128,9 @@ fun ShortsScreen(
     onOpenChannel: (String) -> Unit = {},
     onSubscriptionChanged: () -> Unit = {},
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit = {},
-    bottomOverlayPadding: Dp = 0.dp
+    bottomOverlayPadding: Dp = 0.dp,
+    isVisible: Boolean = true,
+    refreshEpoch: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -172,6 +174,32 @@ fun ShortsScreen(
                     }
                 }
             )
+        }
+    }
+
+    LaunchedEffect(refreshEpoch) {
+        if (refreshEpoch > 0) loadInitial()
+    }
+
+    LaunchedEffect(cachedShorts) {
+        if (!cachedShorts.isNullOrEmpty() && shorts.isEmpty()) {
+            shorts = cachedShorts
+            continuation = cachedCont
+            loading = false
+        }
+    }
+
+    LaunchedEffect(isVisible) {
+        controller.suppressAutoplayForShorts = isVisible
+        if (isVisible) {
+            handingOffToWatch = false
+        } else {
+            controller.endBoost2x()
+            controller.setLooping(false)
+            val curVid = controller.activeBundle?.video?.id
+            if (!handingOffToWatch && curVid != null && shorts.any { it.id == curVid }) {
+                controller.exoPlayer?.pause()
+            }
         }
     }
 
@@ -233,7 +261,8 @@ fun ShortsScreen(
                     }
                 }
 
-                LaunchedEffect(pagerState.currentPage, shorts.size, settings.shortsAutoadvance) {
+                LaunchedEffect(pagerState.currentPage, shorts.size, settings.shortsAutoadvance, isVisible) {
+                    if (!isVisible) return@LaunchedEffect
                     onPageChanged(pagerState.currentPage)
                     val current = shorts.getOrNull(pagerState.currentPage)
                     controller.setLooping(!settings.shortsAutoadvance)
@@ -265,7 +294,8 @@ fun ShortsScreen(
                     }
                 }
 
-                LaunchedEffect(controller.endedEventSeq) {
+                LaunchedEffect(controller.endedEventSeq, isVisible) {
+                    if (!isVisible) return@LaunchedEffect
                     val curShortId = shorts.getOrNull(pagerState.currentPage)?.id
                     if (controller.endedEventSeq > 0 &&
                         settings.shortsAutoadvance &&
@@ -291,7 +321,8 @@ fun ShortsScreen(
                             .fillMaxSize()
                             .background(Color.Black)
                     ) {
-                        val isTabletShort = maxWidth >= 600.dp
+                        val isTabletShort = maxWidth >= 600.dp || maxWidth > maxHeight
+                        val sideRailOutside = isTabletShort && maxWidth >= 680.dp
                         val edgeBottomPad = if (isTabletShort) 12.dp else bottomOverlayPadding
                         val navInsetsMod = if (isTabletShort) Modifier else Modifier.navigationBarsPadding()
                         val statusInsetsMod = if (isTabletShort) Modifier else Modifier.statusBarsPadding()
@@ -301,7 +332,14 @@ fun ShortsScreen(
                             Modifier
                         }
                         val edgeGuardPx = with(LocalDensity.current) { 48.dp.toPx() }
-                        val stageModifier = if (isTabletShort) {
+                        val channelSwipePx = with(LocalDensity.current) { 72.dp.toPx() }
+                        val stageModifier = if (sideRailOutside) {
+                            Modifier
+                                .fillMaxHeight()
+                                .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF0A0A0A))
+                        } else if (isTabletShort) {
                             Modifier
                                 .align(Alignment.Center)
                                 .fillMaxHeight(0.92f)
@@ -327,7 +365,7 @@ fun ShortsScreen(
                                         }
                                     }
                                 }
-                                .pointerInput(isCurrent, activeBundle?.channelId, shortItem.channelId, edgeGuardPx) {
+                                .pointerInput(isCurrent, activeBundle?.channelId, shortItem.channelId, edgeGuardPx, channelSwipePx) {
                                     var dragAccum = 0f
                                     var ignoreDrag = false
                                     detectHorizontalDragGestures(
@@ -339,7 +377,7 @@ fun ShortsScreen(
                                             if (!ignoreDrag) dragAccum += dragAmount
                                         },
                                         onDragEnd = {
-                                            if (!ignoreDrag && isCurrent && dragAccum < -90f) {
+                                            if (!ignoreDrag && isCurrent && dragAccum < -channelSwipePx) {
                                                 val cid = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
                                                 if (cid.isNotBlank()) onOpenChannel(cid)
                                             }
@@ -378,8 +416,121 @@ fun ShortsScreen(
                                     )
                                 }
                         ) {
-                            Box(modifier = stageModifier) {
-                        if (isCurrent && controller.playerReady) {
+                        val curRating = ratingByVideo[shortItem.id] ?: activeBundle?.userRating ?: 0
+                        val likesLabel = activeBundle?.likesCount?.let { formatCompactCount(it) }
+                            ?: activeBundle?.likesText?.takeIf { it.isNotBlank() }
+                            ?: tr("watch.like")
+
+                        val actionRail: @Composable (Modifier) -> Unit = { railMod ->
+                            Column(
+                                modifier = railMod.width(60.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                ShortActionButton(
+                                    icon = Icons.Default.ThumbUp,
+                                    label = likesLabel,
+                                    tint = if (curRating == 1) MaterialTheme.colorScheme.primary else Color.White,
+                                    onClick = {
+                                        val next = if (curRating == 1) 0 else 1
+                                        ratingByVideo[shortItem.id] = next
+                                        if (isCurrent) {
+                                            controller.updateUserRating(next)
+                                        } else {
+                                            scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                        }
+                                    }
+                                )
+                                ShortActionButton(
+                                    icon = Icons.Default.ThumbDown,
+                                    label = tr("watch.dislike"),
+                                    tint = if (curRating == -1) MaterialTheme.colorScheme.primary else Color.White,
+                                    onClick = {
+                                        val next = if (curRating == -1) 0 else -1
+                                        ratingByVideo[shortItem.id] = next
+                                        if (isCurrent) {
+                                            controller.updateUserRating(next)
+                                        } else {
+                                            scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                        }
+                                    }
+                                )
+                                ShortActionButton(
+                                    icon = Icons.AutoMirrored.Filled.Comment,
+                                    label = activeBundle?.commentCountText?.takeIf { it.isNotBlank() } ?: tr("shorts.comments"),
+                                    onClick = {
+                                        val gen = ++commentsGen
+                                        commentsVideoTitle = activeBundle?.title ?: shortItem.title
+                                        comments = emptyList()
+                                        commentsCont = null
+                                        showCommentsSheet = true
+                                        commentsLoading = true
+                                        scope.launch {
+                                            val tok = activeBundle?.commentsToken
+                                                ?: WeTubeRepository.getWatchBundleForDownload(shortItem.id).getOrNull()?.commentsToken
+                                            if (gen == commentsGen && !tok.isNullOrBlank()) {
+                                                WeTubeRepository.getComments(tok).onSuccess { pg ->
+                                                    if (gen == commentsGen) {
+                                                        comments = pg.comments
+                                                        commentsCont = pg.continuation
+                                                    }
+                                                }
+                                            }
+                                            if (gen == commentsGen) {
+                                                commentsLoading = false
+                                            }
+                                        }
+                                    }
+                                )
+                                ShortActionButton(
+                                    icon = Icons.Default.Share,
+                                    label = tr("shorts.share"),
+                                    onClick = {
+                                        val resolved = activeBundle?.video ?: shortItem
+                                        onShareVideo(resolved)
+                                    }
+                                )
+                                ShortActionButton(
+                                    icon = Icons.Default.Download,
+                                    label = tr("cards.download"),
+                                    onClick = {
+                                        val resolved = activeBundle?.video ?: shortItem
+                                        onDownloadVideo(resolved)
+                                    }
+                                )
+                                ShortActionButton(
+                                    icon = Icons.Default.Fullscreen,
+                                    label = tr("nav.watch"),
+                                    onClick = {
+                                        val resolved = activeBundle?.video ?: shortItem
+                                        handingOffToWatch = true
+                                        controller.setLooping(false)
+                                        onOpenFullPlayer(resolved)
+                                    }
+                                )
+                                val captionsAvailable = activeBundle?.captions?.isNotEmpty() == true
+                                if (captionsAvailable) {
+                                    ShortActionButton(
+                                        icon = Icons.Default.ClosedCaption,
+                                        label = controller.activeCaptionLang?.uppercase() ?: "CC",
+                                        tint = if (controller.activeCaptionLang != null) MaterialTheme.colorScheme.primary else Color.White,
+                                        onClick = {
+                                            val caps = activeBundle?.captions.orEmpty()
+                                            if (controller.activeCaptionLang != null) {
+                                                controller.selectCaption(null)
+                                            } else {
+                                                val chosen = caps.firstOrNull { it.lang.startsWith(settings.captionsLang.take(2), ignoreCase = true) }
+                                                    ?: caps.firstOrNull()
+                                                controller.selectCaption(chosen)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        val stageContent: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
+                        if (isCurrent && isVisible && controller.playerReady) {
                             AndroidView(
                                 factory = { ctx ->
                                     PlayerView(ctx).apply {
@@ -402,7 +553,7 @@ fun ShortsScreen(
                         }
 
                         // Keep thumbnail visible until ExoPlayer actually renders the first video frame
-                        if (!isCurrent || !controller.hasRenderedFirstFrame || controller.loading) {
+                        if (!isCurrent || !isVisible || !controller.hasRenderedFirstFrame || controller.loading) {
                             AsyncImage(
                                 model = shortItem.thumbnail,
                                 contentDescription = shortItem.title,
@@ -478,7 +629,11 @@ fun ShortsScreen(
                                 .align(Alignment.BottomStart)
                                 .then(navInsetsMod)
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 76.dp, bottom = 28.dp + edgeBottomPad)
+                                .padding(
+                                    start = 14.dp,
+                                    end = if (sideRailOutside) 14.dp else 76.dp,
+                                    bottom = 28.dp + edgeBottomPad
+                                )
                         ) {
                             val chId = activeBundle?.channelId?.takeIf { it.isNotBlank() } ?: shortItem.channelId.orEmpty()
                             val chName = activeBundle?.channelName?.ifBlank { shortItem.channelName } ?: shortItem.channelName
@@ -510,7 +665,7 @@ fun ShortsScreen(
                                     if (chId.isNotBlank()) {
                                         Spacer(Modifier.width(8.dp))
                                         Surface(
-                                            color = if (isSub) Color(0x66FFFFFF) else Color.White,
+                                            color = if (isSub) Color(0x99181818) else Color.White,
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 28.dp)
@@ -550,120 +705,14 @@ fun ShortsScreen(
                             }
                         }
 
-                        val curRating = ratingByVideo[shortItem.id] ?: activeBundle?.userRating ?: 0
-                        val likesLabel = activeBundle?.likesCount?.let { formatCompactCount(it) }
-                            ?: activeBundle?.likesText?.takeIf { it.isNotBlank() }
-                            ?: tr("watch.like")
-
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .then(statusInsetsMod)
-                                .then(navInsetsMod)
-                                .padding(top = 48.dp, end = 8.dp, bottom = 28.dp + edgeBottomPad)
-                                .width(60.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            ShortActionButton(
-                                icon = Icons.Default.ThumbUp,
-                                label = likesLabel,
-                                tint = if (curRating == 1) MaterialTheme.colorScheme.primary else Color.White,
-                                onClick = {
-                                    val next = if (curRating == 1) 0 else 1
-                                    ratingByVideo[shortItem.id] = next
-                                    if (isCurrent) {
-                                        controller.updateUserRating(next)
-                                    } else {
-                                        scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
-                                    }
-                                }
+                        if (!sideRailOutside) {
+                            actionRail(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .then(statusInsetsMod)
+                                    .then(navInsetsMod)
+                                    .padding(top = 48.dp, end = 8.dp, bottom = 28.dp + edgeBottomPad)
                             )
-                            ShortActionButton(
-                                icon = Icons.Default.ThumbDown,
-                                label = tr("watch.dislike"),
-                                tint = if (curRating == -1) MaterialTheme.colorScheme.primary else Color.White,
-                                onClick = {
-                                    val next = if (curRating == -1) 0 else -1
-                                    ratingByVideo[shortItem.id] = next
-                                    if (isCurrent) {
-                                        controller.updateUserRating(next)
-                                    } else {
-                                        scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
-                                    }
-                                }
-                            )
-                            ShortActionButton(
-                                icon = Icons.AutoMirrored.Filled.Comment,
-                                label = activeBundle?.commentCountText?.takeIf { it.isNotBlank() } ?: tr("shorts.comments"),
-                                onClick = {
-                                    val gen = ++commentsGen
-                                    commentsVideoTitle = activeBundle?.title ?: shortItem.title
-                                    comments = emptyList()
-                                    commentsCont = null
-                                    showCommentsSheet = true
-                                    commentsLoading = true
-                                    scope.launch {
-                                        val tok = activeBundle?.commentsToken
-                                            ?: WeTubeRepository.getWatchBundleForDownload(shortItem.id).getOrNull()?.commentsToken
-                                        if (gen == commentsGen && !tok.isNullOrBlank()) {
-                                            WeTubeRepository.getComments(tok).onSuccess { pg ->
-                                                if (gen == commentsGen) {
-                                                    comments = pg.comments
-                                                    commentsCont = pg.continuation
-                                                }
-                                            }
-                                        }
-                                        if (gen == commentsGen) {
-                                            commentsLoading = false
-                                        }
-                                    }
-                                }
-                            )
-                            ShortActionButton(
-                                icon = Icons.Default.Share,
-                                label = tr("shorts.share"),
-                                onClick = {
-                                    val resolved = activeBundle?.video ?: shortItem
-                                    onShareVideo(resolved)
-                                }
-                            )
-                            ShortActionButton(
-                                icon = Icons.Default.Download,
-                                label = tr("cards.download"),
-                                onClick = {
-                                    val resolved = activeBundle?.video ?: shortItem
-                                    onDownloadVideo(resolved)
-                                }
-                            )
-                            ShortActionButton(
-                                icon = Icons.Default.Fullscreen,
-                                label = tr("nav.watch"),
-                                onClick = {
-                                    val resolved = activeBundle?.video ?: shortItem
-                                    handingOffToWatch = true
-                                    controller.setLooping(false)
-                                    onOpenFullPlayer(resolved)
-                                }
-                            )
-                            val captionsAvailable = activeBundle?.captions?.isNotEmpty() == true
-                            if (captionsAvailable) {
-                                ShortActionButton(
-                                    icon = Icons.Default.ClosedCaption,
-                                    label = controller.activeCaptionLang?.uppercase() ?: "CC",
-                                    tint = if (controller.activeCaptionLang != null) MaterialTheme.colorScheme.primary else Color.White,
-                                    onClick = {
-                                        val caps = activeBundle?.captions.orEmpty()
-                                        if (controller.activeCaptionLang != null) {
-                                            controller.selectCaption(null)
-                                        } else {
-                                            val chosen = caps.firstOrNull { it.lang.startsWith(settings.captionsLang.take(2), ignoreCase = true) }
-                                                ?: caps.firstOrNull()
-                                            controller.selectCaption(chosen)
-                                        }
-                                    }
-                                )
-                            }
                         }
 
                         if (isCurrent && controller.isBoost2x) {
@@ -713,7 +762,7 @@ fun ShortsScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .then(navInsetsMod)
-                                    .padding(start = 18.dp, end = 78.dp, bottom = 114.dp + edgeBottomPad)
+                                    .padding(start = 18.dp, end = if (sideRailOutside) 18.dp else 78.dp, bottom = 114.dp + edgeBottomPad)
                             ) {
                                 Text(
                                     text = activeSub,
@@ -735,7 +784,7 @@ fun ShortsScreen(
                                     .fillMaxWidth()
                                     .then(navInsetsMod)
                                     .padding(bottom = edgeBottomPad)
-                                    .height(22.dp)
+                                    .height(36.dp)
                                     .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                                     .pointerInput(Unit) {
                                         detectTapGestures { offset ->
@@ -806,6 +855,25 @@ fun ShortsScreen(
                             }
                         }
                         }
+
+                        if (sideRailOutside) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .fillMaxHeight(0.92f),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(modifier = stageModifier) {
+                                    stageContent()
+                                }
+                                actionRail(Modifier.padding(bottom = 12.dp))
+                            }
+                        } else {
+                            Box(modifier = stageModifier) {
+                                stageContent()
+                            }
+                        }
                         }
                     }
                 }
@@ -828,6 +896,14 @@ fun ShortsScreen(
                 if (commentsLoading && comments.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                } else if (comments.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = tr("mobile.no_results"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 } else {
                     LazyColumn(

@@ -72,6 +72,7 @@ import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -237,11 +238,11 @@ fun SubscriptionsScreen(
         }
     }
 
-    val headerContent: @Composable () -> Unit = {
+    val headerContent: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { edgePad ->
         Column(modifier = Modifier.fillMaxWidth()) {
             if (subs.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = edgePad, end = if (edgePad > 4.dp) 4.dp else 0.dp, top = 4.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LazyRow(
@@ -297,7 +298,7 @@ fun SubscriptionsScreen(
                     } else {
                         IconButton(
                             onClick = { load(true) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"), modifier = Modifier.size(18.dp))
                         }
@@ -305,7 +306,7 @@ fun SubscriptionsScreen(
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = edgePad, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -314,14 +315,14 @@ fun SubscriptionsScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { load(true) }, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = { load(true) }, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"), modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = edgePad, end = if (edgePad > 4.dp) 4.dp else 0.dp, top = 2.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LazyRow(
@@ -391,7 +392,7 @@ fun SubscriptionsScreen(
                                         editGroupName = activeProf.name
                                         editGroupChannels = activeProf.channels.toSet()
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = tr("mobile.edit_group"), modifier = Modifier.size(16.dp))
                                 }
@@ -464,7 +465,7 @@ fun SubscriptionsScreen(
                         searchOpen = !searchOpen
                         if (!searchOpen) feedQuery = ""
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         if (searchOpen) Icons.Default.Close else Icons.Default.Search,
@@ -491,9 +492,10 @@ fun SubscriptionsScreen(
             )
         }
         if (loading || visible.isEmpty()) {
-            headerContent()
+            headerContent(12.dp)
         }
 
+        val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
         when {
             loading -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val skelCols = TabletUiPrefs.resolveFeedColumns(
@@ -504,7 +506,7 @@ fun SubscriptionsScreen(
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = listBottomPad)
                     ) {
                         items(3) { YouTubeVideoSkeletonCard() }
                     }
@@ -512,7 +514,7 @@ fun SubscriptionsScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(skelCols),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = listBottomPad),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -552,10 +554,10 @@ fun SubscriptionsScreen(
                     if (cols == 1) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 0.dp, bottom = 132.dp)
+                            contentPadding = PaddingValues(top = 0.dp, bottom = listBottomPad)
                         ) {
                             item(key = "subs_header") {
-                                headerContent()
+                                headerContent(12.dp)
                             }
                             itemsIndexed(visible, key = { idx, v -> "sf_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(
@@ -583,12 +585,12 @@ fun SubscriptionsScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(cols),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 132.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = listBottomPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item(key = "subs_header", span = { GridItemSpan(maxLineSpan) }) {
-                                headerContent()
+                                headerContent(0.dp)
                             }
                             gridItemsIndexed(visible, key = { idx, v -> "sg_${v.id}_$idx" }) { _, v ->
                                 YouTubeVideoCard(

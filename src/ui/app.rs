@@ -479,6 +479,7 @@ pub enum Dialog {
     TextPrompt {
         title: String,
         placeholder: String,
+        submit: String,
         on_submit: TextSubmitCallback,
     },
     Confirm {
@@ -710,10 +711,22 @@ pub fn prompt_text(
     cx: &mut App,
     f: impl Fn(String, &mut Window, &mut App) + 'static,
 ) {
+    prompt_text_with(title, placeholder, "Create", window, cx, f);
+}
+
+pub fn prompt_text_with(
+    title: &str,
+    placeholder: &str,
+    submit: &str,
+    window: &mut Window,
+    cx: &mut App,
+    f: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
     open_dialog(
         Dialog::TextPrompt {
             title: title.into(),
             placeholder: placeholder.into(),
+            submit: submit.into(),
             on_submit: Arc::new(f),
         },
         window,
@@ -1525,13 +1538,18 @@ impl AppView {
                                     },
                                 )))
                                 .child(
-                                    pill("si-open", Some("external-link"), "Copy code & open", cx)
-                                        .bg(p.chip_active_bg)
-                                        .text_color(p.chip_active_fg)
-                                        .on_click(move |_, _, cx| {
+                                    primary_pill(
+                                        "si-open",
+                                        Some("external-link"),
+                                        "Copy code & open",
+                                        cx,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
                                             copy_to_clipboard(code.clone(), cx);
                                             let _ = open::that(&url);
-                                        }),
+                                        },
+                                    ),
                                 ),
                         ),
                 );
@@ -2546,9 +2564,12 @@ impl AppView {
             .clone();
         jobs.reverse();
         let small_btn = |id: SharedString, ic: &'static str, tip: &'static str| {
-            let _ = tip;
             div()
                 .id(id)
+                .focusable()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(tip)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -2556,7 +2577,11 @@ impl AppView {
                 .size_7()
                 .rounded_full()
                 .cursor_pointer()
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |s| s.border_color(p.text))
                 .hover(move |s| s.bg(p.hover))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
                 .child(icon(ic).size_4().text_color(p.text2))
         };
         let vp = cx.global::<UiState>().viewport;
@@ -6325,7 +6350,7 @@ impl AppView {
                     )
                     .into_any_element()
             }
-            Dialog::TextPrompt { title, .. } => div()
+            Dialog::TextPrompt { title, submit, .. } => div()
                 .flex()
                 .flex_col()
                 .gap_4()
@@ -6354,21 +6379,18 @@ impl AppView {
                                 cx.notify();
                             },
                         )))
-                        .child(
-                            pill("dlg-ok", None, "Create", cx)
-                                .bg(p.chip_active_bg)
-                                .text_color(p.chip_active_fg)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let v = this.dialog_input.read(cx).value().to_string();
-                                    if let Some(Dialog::TextPrompt { on_submit, .. }) =
-                                        this.dialog.take()
-                                        && !v.trim().is_empty()
-                                    {
-                                        on_submit(v.trim().to_string(), window, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(primary_pill("dlg-ok", None, submit.clone(), cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let v = this.dialog_input.read(cx).value().to_string();
+                                if let Some(Dialog::TextPrompt { on_submit, .. }) =
+                                    this.dialog.take()
+                                    && !v.trim().is_empty()
+                                {
+                                    on_submit(v.trim().to_string(), window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )),
                 )
                 .into_any_element(),
             Dialog::Update => self.render_update(cx),
@@ -6400,19 +6422,15 @@ impl AppView {
                                 cx.notify();
                             },
                         )))
-                        .child(
-                            pill("dlg-ok", None, confirm.clone(), cx)
-                                .bg(rgb(0xcc0000))
-                                .text_color(white())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(Dialog::Confirm { on_confirm, .. }) =
-                                        this.dialog.take()
-                                    {
-                                        on_confirm(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(danger_pill("dlg-ok", None, confirm.clone(), cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(Dialog::Confirm { on_confirm, .. }) = this.dialog.take()
+                                {
+                                    on_confirm(window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )),
                 )
                 .into_any_element(),
         };

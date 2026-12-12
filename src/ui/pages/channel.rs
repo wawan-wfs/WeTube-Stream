@@ -48,13 +48,22 @@ impl ChannelPage {
         let sub = cx.subscribe_in(
             &search,
             window,
-            |this: &mut Self, st, ev: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
+            |this: &mut Self, st, ev: &InputEvent, _, cx| match ev {
+                InputEvent::PressEnter { .. } => {
                     let q = st.read(cx).value().to_string();
                     if !q.trim().is_empty() {
                         this.search_channel(q, cx);
                     }
                 }
+                InputEvent::Change => {
+                    let q = st.read(cx).value().to_string();
+                    if q.trim().is_empty() && this.searching.is_some() {
+                        this.searching = None;
+                        let tab = this.tab;
+                        this.select_tab(tab, cx);
+                    }
+                }
+                _ => {}
             },
         );
         let mut s = Self {
@@ -366,15 +375,31 @@ impl Render for ChannelPage {
                                         .child(pill("ch-audio", Some("headphones"), crate::i18n::t("chan.play_audio"), cx).on_click(move |_, window, cx| {
                                             let first = q2[0].id.clone();
                                             store::update_settings(|s| s.audio_only = true);
-                                            crate::player::controller::player(cx).update(cx, |p, cx| {
-                                                p.set_audio_only(true, cx);
+                                            crate::player::controller::player(cx).update(cx, |p, _| {
+                                                p.audio_only = true;
                                                 p.queue = q2.clone();
                                                 p.queue_pos = Some(0);
                                             });
                                             navigate(Route::Watch { id: first, playlist: None, start: None }, window, cx);
                                         }))
                                     })
-                                    .when_some(speed, |el, sp| el.child(pill("ch-speed", Some("gauge"), format!("{sp}x speed"), cx)))
+                                    .when_some(speed, |el, sp| {
+                                        let ch_id = info2.id.clone();
+                                        el.child(
+                                            pill("ch-speed", Some("gauge"), format!("{sp}x speed"), cx)
+                                                .tooltip(|w, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Reset remembered channel speed",
+                                                    )
+                                                    .build(w, cx)
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    store::clear_channel_speed(&ch_id);
+                                                    toast(cx, "Reset remembered speed");
+                                                    crate::ui::app::refresh_all_pages(cx);
+                                                }),
+                                        )
+                                    })
                                     .child(pill("ch-more", Some("ellipsis"), "", cx).w_9().px_0().justify_center().on_click(move |ev, window, cx| {
                                         let info = info2.clone();
                                         let info3 = info2.clone();
@@ -477,15 +502,18 @@ impl Render for ChannelPage {
                         .into_any_element()
                 } else if tab_title == "Shorts" && self.searching.is_none() {
                     let (_, w) = grid_columns(width, 200.0);
-                    grid(
+                    let mut col = div().flex().flex_col().gap_6().child(grid(
                         items
                             .iter()
                             .filter_map(|i| i.as_video())
                             .map(|v| shorts_card(v, w, cx))
                             .collect(),
                         width,
-                    )
-                    .into_any_element()
+                    ));
+                    if self.loading_more {
+                        col = col.child(spinner(cx));
+                    }
+                    col.into_any_element()
                 } else {
                     let (_, w) = grid_columns(width, 280.0);
                     let mut col = div().flex().flex_col().gap_6().child(grid(

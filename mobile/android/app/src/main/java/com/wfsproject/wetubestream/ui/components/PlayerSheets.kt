@@ -3,8 +3,13 @@
 package com.wfsproject.wetubestream.ui.components
 
 import android.content.Intent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +80,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -83,15 +89,27 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +123,8 @@ import com.wfsproject.wetubestream.core.ChapterDto
 import com.wfsproject.wetubestream.core.LiveChatMessageDto
 import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.player.AudioEqMath
+import com.wfsproject.wetubestream.player.AudioMixerState
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.player.PlayerStats
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -112,7 +132,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun fmtTimestamp(secs: Double): String {
@@ -449,40 +474,199 @@ private fun SleepRow(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+fun persistAudioMixerPatch(
+    state: AudioMixerState,
+    onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit
+) {
+    val norm = state.normalized()
+    onPatchSettings {
+        put("audio_preset", norm.preset)
+        put("audio_boost_mb", norm.boostMb)
+        put("stable_volume", norm.stableVolume)
+        put("eq_custom_bands", JsonArray(norm.bands.map { JsonPrimitive(it) }))
+        put("eq_preamp_db", norm.preampDb)
+        put("eq_bass_db", norm.bassDb)
+        put("eq_treble_db", norm.trebleDb)
+        put("eq_pitch_semitones", norm.pitchSemitones)
+        put("eq_surround", norm.surround)
+        put("eq_reverb", norm.reverb)
+    }
+}
+
+private fun formatSignedDb(value: Float, unit: String = ""): String {
+    if (abs(value) < 0.05f) return "0$unit"
+    val rounded = (value * 10f).roundToInt() / 10f
+    return if (abs(rounded - rounded.roundToInt()) < 0.05f) {
+        val i = rounded.roundToInt()
+        if (i > 0) "+$i$unit" else "$i$unit"
+    } else {
+        if (rounded > 0f) "+${String.format(Locale.US, "%.1f", rounded)}$unit"
+        else "${String.format(Locale.US, "%.1f", rounded)}$unit"
+    }
+}
+
 @Composable
 fun AudioFxSheet(
     controller: PlayerController,
     tr: (String) -> String,
-    onPersistAudio: (preset: String, boostMb: Int, stable: Boolean) -> Unit,
+    onPersistAudio: (AudioMixerState) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val state = controller.currentAudioMixerState()
     val presets = listOf(
         "flat" to tr("mobile.eq_flat"),
         "bass" to tr("mobile.eq_bass"),
         "voice" to tr("mobile.eq_voice"),
         "cinema" to tr("mobile.eq_cinema"),
-        "night" to tr("mobile.eq_night")
+        "night" to tr("mobile.eq_night"),
+        "custom" to tr("mobile.eq_custom")
     )
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val cfg = LocalConfiguration.current
+    val isTablet = cfg.screenWidthDp >= 600
+    val sheetMaxH = (cfg.screenHeightDp * 0.86f).dp.coerceIn(320.dp, 760.dp)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
+    val accent = MaterialTheme.colorScheme.primary
+    val surfaceHighColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant
+    val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .heightIn(max = sheetMaxH)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.GraphicEq, contentDescription = null)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accent)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     tr("mobile.audio_fx"),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                if (state.isCustomActive()) {
+                    TextButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val reset = state.copy(
+                                preset = "custom",
+                                bands = List(AudioEqMath.BAND_COUNT) { 0f },
+                                preampDb = 0f,
+                                bassDb = 0f,
+                                trebleDb = 0f,
+                                pitchSemitones = 0f,
+                                surround = 0,
+                                reverb = "none"
+                            )
+                            controller.applyAudioFx(reset)
+                            onPersistAudio(reset)
+                        }
+                    ) {
+                        Text(tr("mobile.eq_reset"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             HorizontalDivider()
+            if (state.isCustomActive()) {
+                val effectiveCurve = remember(state.bands, state.bassDb, state.trebleDb, state.preset) {
+                    AudioEqMath.effectiveBandGainsDb(state)
+                }
+                // Pinned compact live frequency response curve preview
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = surfaceHighColor,
+                    border = BorderStroke(1.dp, outlineVariantColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val midY = h * 0.5f
+
+                        drawLine(
+                            color = outlineVariantColor.copy(alpha = 0.6f),
+                            start = Offset(0f, 0f),
+                            end = Offset(w, 0f),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        drawLine(
+                            color = onSurfaceVariantColor.copy(alpha = 0.45f),
+                            start = Offset(0f, midY),
+                            end = Offset(w, midY),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        drawLine(
+                            color = outlineVariantColor.copy(alpha = 0.6f),
+                            start = Offset(0f, h),
+                            end = Offset(w, h),
+                            strokeWidth = 1.dp.toPx()
+                        )
+
+                        val points = (0 until AudioEqMath.BAND_COUNT).map { idx ->
+                            val x = w * (idx.toFloat() / (AudioEqMath.BAND_COUNT - 1).toFloat())
+                            val g = effectiveCurve.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+                            val y = ((12f - g) / 24f) * h
+                            Offset(x, y)
+                        }
+                        if (points.size >= 2) {
+                            val strokePath = Path().apply {
+                                moveTo(points.first().x, points.first().y)
+                                for (i in 0 until points.lastIndex) {
+                                    val p0 = points[i]
+                                    val p1 = points[i + 1]
+                                    val cx = (p0.x + p1.x) * 0.5f
+                                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                addPath(strokePath)
+                                lineTo(points.last().x, midY)
+                                lineTo(points.first().x, midY)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.04f))
+                                )
+                            )
+                            drawPath(
+                                path = strokePath,
+                                color = accent,
+                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        points.forEach { pt ->
+                            drawCircle(color = onSurfaceColor, radius = 3.2.dp.toPx(), center = pt)
+                            drawCircle(color = accent, radius = 1.8.dp.toPx(), center = pt)
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -496,10 +680,11 @@ fun AudioFxSheet(
                     )
                 }
                 Switch(
-                    checked = controller.stableVolume,
+                    checked = state.stableVolume,
                     onCheckedChange = { enabled ->
-                        controller.applyAudioFx(controller.audioPreset, controller.audioBoostMb, enabled)
-                        onPersistAudio(controller.audioPreset, controller.audioBoostMb, enabled)
+                        val next = state.copy(stableVolume = enabled)
+                        controller.applyAudioFx(next)
+                        onPersistAudio(next)
                     }
                 )
             }
@@ -507,19 +692,19 @@ fun AudioFxSheet(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(tr("mobile.audio_boost"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "+${String.format(java.util.Locale.US, "%.1f", controller.audioBoostMb / 100f)} dB",
+                        "+${String.format(Locale.US, "%.1f", state.boostMb / 100f)} dB",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 Slider(
-                    value = controller.audioBoostMb.toFloat(),
+                    value = state.boostMb.toFloat(),
                     onValueChange = { v ->
-                        controller.applyAudioFx(controller.audioPreset, v.roundToInt(), controller.stableVolume)
+                        controller.applyAudioFx(state.copy(boostMb = v.roundToInt()))
                     },
                     onValueChangeFinished = {
-                        onPersistAudio(controller.audioPreset, controller.audioBoostMb, controller.stableVolume)
+                        onPersistAudio(controller.currentAudioMixerState())
                     },
                     valueRange = 0f..1000f,
                     colors = SliderDefaults.colors(
@@ -534,12 +719,13 @@ fun AudioFxSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 presets.forEach { (key, label) ->
-                    val selected = controller.audioPreset == key
+                    val selected = state.preset == key
                     FilterChip(
                         selected = selected,
                         onClick = {
-                            controller.applyAudioFx(key, controller.audioBoostMb, controller.stableVolume)
-                            onPersistAudio(key, controller.audioBoostMb, controller.stableVolume)
+                            val next = state.copy(preset = key)
+                            controller.applyAudioFx(next)
+                            onPersistAudio(next)
                         },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
@@ -549,6 +735,554 @@ fun AudioFxSheet(
                     )
                 }
             }
+
+            if (state.isCustomActive()) {
+                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                Text(
+                    tr("mobile.eq_mixer_title"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Quick curve presets
+                Text(tr("mobile.eq_curves"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AudioEqMath.CURVE_PRESETS) { (curveId, curveVals) ->
+                        val curveLabelKey = when (curveId) {
+                            "flat" -> "mobile.eq_flat"
+                            "pop" -> "mobile.eq_curve_pop"
+                            "rock" -> "mobile.eq_curve_rock"
+                            "jazz" -> "mobile.eq_curve_jazz"
+                            "edm" -> "mobile.eq_curve_edm"
+                            "acoustic" -> "mobile.eq_curve_acoustic"
+                            "vocal" -> "mobile.eq_curve_vocal"
+                            "deep_bass" -> "mobile.eq_curve_deep_bass"
+                            "bright" -> "mobile.eq_curve_bright"
+                            else -> "mobile.eq_flat"
+                        }
+                        val matches = state.bands.size == curveVals.size &&
+                            state.bands.zip(curveVals).all { (a, b) -> abs(a - b) < 0.15f }
+                        FilterChip(
+                            selected = matches,
+                            onClick = {
+                                val next = state.copy(preset = "custom", bands = curveVals)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            label = { Text(tr(curveLabelKey), fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                    }
+                }
+
+                // 10-Band Vertical Mixer Faders
+                Text(
+                    tr("mobile.eq_bands_hint"),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = surfaceHighColor,
+                    border = BorderStroke(1.dp, outlineVariantColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val useScroll = cfg.screenWidthDp < 340
+                    val rowModifier = if (useScroll) {
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 12.dp)
+                    }
+                    val currentState by rememberUpdatedState(state)
+                    val currentPersist by rememberUpdatedState(onPersistAudio)
+                    Row(
+                        modifier = rowModifier,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (idx in 0 until AudioEqMath.BAND_COUNT) {
+                            val bandDb = state.bands.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+                            val colModifier = if (useScroll) {
+                                Modifier.width(38.dp)
+                            } else {
+                                Modifier.weight(1f)
+                            }
+                            Column(
+                                modifier = colModifier,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val isActiveBand = abs(bandDb) >= 0.05f
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 28.dp)
+                                        .padding(horizontal = 1.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isActiveBand) accent.copy(alpha = 0.14f)
+                                            else surfaceVariantColor.copy(alpha = 0.65f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isActiveBand) accent.copy(alpha = 0.45f)
+                                            else outlineVariantColor.copy(alpha = 0.5f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val updated = currentState.bands.toMutableList().also { it[idx] = 0f }
+                                            val next = currentState.copy(preset = "custom", bands = updated)
+                                            controller.applyAudioFx(next)
+                                            currentPersist(next)
+                                        }
+                                        .padding(horizontal = 2.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = formatSignedDb(bandDb),
+                                        fontSize = 9.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = if (isActiveBand) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isActiveBand) accent else onSurfaceVariantColor,
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(146.dp)
+                                        .pointerInput(idx, useScroll) {
+                                            var lastTapUpMs = 0L
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val touchSlop = viewConfiguration.touchSlop
+                                                val downPos = down.position
+                                                var started = false
+                                                var moved = false
+                                                var latest = currentState
+                                                var lastDb = latest.bands.getOrElse(idx) { 0f }
+
+                                                fun dbForY(y: Float): Float {
+                                                    val pad = 12.dp.toPx()
+                                                    val usable = (size.height.toFloat() - pad * 2f).coerceAtLeast(1f)
+                                                    val frac = ((y - pad) / usable).coerceIn(0f, 1f)
+                                                    val raw = 12f - frac * 24f
+                                                    return ((raw * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                                }
+
+                                                fun applyBandDb(db: Float) {
+                                                    if (abs(db - lastDb) >= 0.05f || latest.preset != "custom") {
+                                                        if (abs(db) < 0.05f && abs(lastDb) >= 0.05f) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                        val nextBands = latest.bands.toMutableList().also { it[idx] = db }
+                                                        latest = latest.copy(preset = "custom", bands = nextBands)
+                                                        controller.applyAudioFx(latest)
+                                                        lastDb = db
+                                                    }
+                                                }
+
+                                                if (!useScroll) {
+                                                    down.consume()
+                                                }
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        val now = System.currentTimeMillis()
+                                                        if (!moved) {
+                                                            if (now - lastTapUpMs <= 280L) {
+                                                                lastTapUpMs = 0L
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                val resetBands = currentState.bands.toMutableList().also { it[idx] = 0f }
+                                                                val resetState = currentState.copy(preset = "custom", bands = resetBands)
+                                                                controller.applyAudioFx(resetState)
+                                                                currentPersist(resetState)
+                                                            } else {
+                                                                lastTapUpMs = now
+                                                                val tapDb = dbForY(change.position.y)
+                                                                val tapBands = currentState.bands.toMutableList().also { it[idx] = tapDb }
+                                                                val tapState = currentState.copy(preset = "custom", bands = tapBands)
+                                                                if (abs(tapDb) < 0.05f) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                }
+                                                                controller.applyAudioFx(tapState)
+                                                                currentPersist(tapState)
+                                                            }
+                                                            change.consume()
+                                                        } else {
+                                                            change.consume()
+                                                            currentPersist(latest)
+                                                        }
+                                                        break
+                                                    }
+                                                    val dx = change.position.x - downPos.x
+                                                    val dy = change.position.y - downPos.y
+                                                    if (!started) {
+                                                        if (useScroll && change.isConsumed) break
+                                                        if (useScroll && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                                                            break
+                                                        }
+                                                        if (abs(dy) > touchSlop || (!useScroll && abs(dx) > touchSlop)) {
+                                                            started = true
+                                                            moved = true
+                                                            lastTapUpMs = 0L
+                                                            latest = currentState
+                                                            lastDb = latest.bands.getOrElse(idx) { 0f }
+                                                            change.consume()
+                                                            applyBandDb(dbForY(change.position.y))
+                                                        }
+                                                    } else if (change.positionChanged()) {
+                                                        change.consume()
+                                                        moved = true
+                                                        applyBandDb(dbForY(change.position.y))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                ) {
+                                    Canvas(modifier = Modifier.matchParentSize()) {
+                                        val pad = 12.dp.toPx()
+                                        val usable = (size.height - pad * 2f).coerceAtLeast(1f)
+                                        val cx = size.width * 0.5f
+                                        val centerY = pad + usable * 0.5f
+                                        val thumbY = pad + ((12f - bandDb) / 24f) * usable
+
+                                        drawLine(
+                                            color = outlineVariantColor,
+                                            start = Offset(cx - 7.dp.toPx(), centerY),
+                                            end = Offset(cx + 7.dp.toPx(), centerY),
+                                            strokeWidth = 1.dp.toPx()
+                                        )
+                                        drawRoundRect(
+                                            color = surfaceVariantColor,
+                                            topLeft = Offset(cx - 2.5.dp.toPx(), pad),
+                                            size = Size(5.dp.toPx(), usable),
+                                            cornerRadius = CornerRadius(3.dp.toPx())
+                                        )
+                                        val barTop = minOf(centerY, thumbY)
+                                        val barHeight = abs(thumbY - centerY).coerceAtLeast(2.dp.toPx())
+                                        drawRoundRect(
+                                            color = accent,
+                                            topLeft = Offset(cx - 2.5.dp.toPx(), barTop),
+                                            size = Size(5.dp.toPx(), barHeight),
+                                            cornerRadius = CornerRadius(3.dp.toPx())
+                                        )
+                                        drawCircle(
+                                            color = accent.copy(alpha = 0.25f),
+                                            radius = 10.dp.toPx(),
+                                            center = Offset(cx, thumbY)
+                                        )
+                                        drawCircle(
+                                            color = accent,
+                                            radius = 6.5.dp.toPx(),
+                                            center = Offset(cx, thumbY)
+                                        )
+                                        drawCircle(
+                                            color = onPrimaryColor,
+                                            radius = 2.8.dp.toPx(),
+                                            center = Offset(cx, thumbY)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = AudioEqMath.BAND_LABELS[idx],
+                                    fontSize = 10.sp,
+                                    color = onSurfaceVariantColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Tone & Studio FX Sliders (2-column on Tablet, single column on Phone)
+                val knobPairs: @Composable (@Composable () -> Unit, @Composable () -> Unit) -> Unit =
+                    { first, second ->
+                        if (isTablet) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) { first() }
+                                Box(modifier = Modifier.weight(1f)) { second() }
+                            }
+                        } else {
+                            first()
+                            second()
+                        }
+                    }
+
+                knobPairs(
+                    {
+                        MixerSliderControl(
+                            title = tr("mobile.eq_preamp"),
+                            valueText = formatSignedDb(state.preampDb, " dB"),
+                            value = state.preampDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.preampDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", preampDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", preampDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    },
+                    {
+                        MixerSliderControl(
+                            title = tr("mobile.eq_pitch"),
+                            valueText = formatSignedDb(state.pitchSemitones, " st"),
+                            value = state.pitchSemitones,
+                            range = -12f..12f,
+                            highlighted = abs(state.pitchSemitones) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", pitchSemitones = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", pitchSemitones = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    }
+                )
+
+                knobPairs(
+                    {
+                        MixerSliderControl(
+                            title = tr("mobile.eq_bass_knob"),
+                            valueText = formatSignedDb(state.bassDb, " dB"),
+                            value = state.bassDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.bassDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", bassDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", bassDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    },
+                    {
+                        MixerSliderControl(
+                            title = tr("mobile.eq_treble_knob"),
+                            valueText = formatSignedDb(state.trebleDb, " dB"),
+                            value = state.trebleDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.trebleDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", trebleDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", trebleDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    }
+                )
+
+                MixerSliderControl(
+                    title = tr("mobile.eq_surround"),
+                    valueText = "${state.surround}%",
+                    value = state.surround.toFloat(),
+                    range = 0f..100f,
+                    highlighted = state.surround > 0,
+                    onReset = {
+                        val next = state.copy(preset = "custom", surround = 0)
+                        controller.applyAudioFx(next)
+                        onPersistAudio(next)
+                    },
+                    onValueChange = { v ->
+                        controller.applyAudioFx(state.copy(preset = "custom", surround = v.roundToInt().coerceIn(0, 100)))
+                    },
+                    onValueChangeFinished = {
+                        onPersistAudio(controller.currentAudioMixerState())
+                    }
+                )
+
+                Text(tr("mobile.eq_reverb"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AudioMixerState.VALID_REVERBS.forEach { mode ->
+                        val key = when (mode) {
+                            "studio" -> "mobile.eq_reverb_studio"
+                            "room" -> "mobile.eq_reverb_room"
+                            "hall" -> "mobile.eq_reverb_hall"
+                            "stadium" -> "mobile.eq_reverb_stadium"
+                            else -> "mobile.eq_reverb_none"
+                        }
+                        FilterChip(
+                            selected = state.reverb == mode,
+                            onClick = {
+                                val next = state.copy(preset = "custom", reverb = mode)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            label = { Text(tr(key), fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MixerSliderControl(
+    title: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    highlighted: Boolean,
+    onReset: () -> Unit,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    val accent = MaterialTheme.colorScheme.primary
+    val inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+    val notchColor = MaterialTheme.colorScheme.outlineVariant
+    val isBipolar = range.start < 0f && range.endInclusive > 0f
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (highlighted) accent.copy(alpha = 0.5f) else notchColor
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReset()
+                    }
+            ) {
+                Text(
+                    text = valueText,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = if (highlighted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+        if (isBipolar) {
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                onValueChangeFinished = onValueChangeFinished,
+                valueRange = range,
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = inactiveTrackColor
+                ),
+                track = { sliderState ->
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    ) {
+                        val minV = sliderState.valueRange.start
+                        val maxV = sliderState.valueRange.endInclusive
+                        val span = (maxV - minV).coerceAtLeast(0.001f)
+                        val zeroFrac = ((-minV) / span).coerceIn(0f, 1f)
+                        val valFrac = ((sliderState.value - minV) / span).coerceIn(0f, 1f)
+                        val zeroX = size.width * zeroFrac
+                        val thumbX = size.width * valFrac
+
+                        drawRoundRect(
+                            color = inactiveTrackColor,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, size.height),
+                            cornerRadius = CornerRadius(size.height * 0.5f)
+                        )
+                        val activeLeft = minOf(zeroX, thumbX)
+                        val activeW = abs(thumbX - zeroX)
+                        if (activeW > 0.5f) {
+                            drawRoundRect(
+                                color = accent,
+                                topLeft = Offset(activeLeft, 0f),
+                                size = Size(activeW, size.height),
+                                cornerRadius = CornerRadius(size.height * 0.5f)
+                            )
+                        }
+                        drawLine(
+                            color = notchColor,
+                            start = Offset(zeroX, -2.dp.toPx()),
+                            end = Offset(zeroX, size.height + 2.dp.toPx()),
+                            strokeWidth = 1.5.dp.toPx()
+                        )
+                    }
+                }
+            )
+        } else {
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                onValueChangeFinished = onValueChangeFinished,
+                valueRange = range,
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = inactiveTrackColor
+                )
+            )
         }
     }
 }
@@ -932,12 +1666,20 @@ fun LiveChatSheet(
                     FilterChip(
                         selected = !useAllChat,
                         onClick = { useAllChat = false },
-                        label = { Text(tr("mobile.top_chat"), fontSize = 11.sp) }
+                        label = { Text(tr("mobile.top_chat"), fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     )
                     FilterChip(
                         selected = useAllChat,
                         onClick = { useAllChat = true },
-                        label = { Text(tr("mobile.live_chat_all"), fontSize = 11.sp) }
+                        label = { Text(tr("mobile.live_chat_all"), fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     )
                 }
                 Surface(color = YouTubeColors.LiveRed, shape = RoundedCornerShape(4.dp)) {
@@ -1036,7 +1778,7 @@ fun LiveChatSheet(
                                             Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
                                                 Text(
                                                     amount,
-                                                    color = Color.White,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -1065,7 +1807,7 @@ fun LiveChatSheet(
                         ) {
                             Text(
                                 text = tr("mobile.jump_to_latest"),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1194,7 +1936,7 @@ fun ChaptersBottomSheet(
                         ) {
                             Text(
                                 text = fmtTimestamp(ch.startSecs),
-                                color = if (isCurrent) Color.White else MaterialTheme.colorScheme.onSurface,
+                                color = if (isCurrent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

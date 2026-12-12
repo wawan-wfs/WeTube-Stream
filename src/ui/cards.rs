@@ -717,6 +717,14 @@ pub fn subscribe_button(
     let c = c.clone();
     div()
         .id(id)
+        .focusable()
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(if subscribed {
+            "Subscribed"
+        } else {
+            "Subscribe"
+        })
         .flex()
         .flex_none()
         .items_center()
@@ -724,6 +732,9 @@ pub fn subscribe_button(
         .h_9()
         .px_4()
         .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |s| s.border_color(p.text))
         .cursor_pointer()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
@@ -737,6 +748,7 @@ pub fn subscribe_button(
         .when(!subscribed, |d| {
             d.bg(p.chip_active_bg)
                 .text_color(p.chip_active_fg)
+                .hover(|s| s.opacity(0.88))
                 .child("Subscribe")
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -892,9 +904,10 @@ pub fn playlist_thumb(
         )
 }
 
-pub fn playlist_row(pl: &PlaylistItem, cx: &mut App) -> AnyElement {
+pub fn playlist_row(pl: &PlaylistItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
     let p = pal(cx);
     let id = pl.id.clone();
+    let thumb_h = px(f32::from(thumb_w) * 9.0 / 16.0);
     div()
         .id(SharedString::from(format!("pr-{}", pl.id)))
         .flex()
@@ -902,13 +915,13 @@ pub fn playlist_row(pl: &PlaylistItem, cx: &mut App) -> AnyElement {
         .w_full()
         .cursor_pointer()
         .on_click(move |_, window, cx| navigate(Route::Playlist(id.clone()), window, cx))
-        .child(playlist_thumb(
+        .child(div().flex_none().child(playlist_thumb(
             pl.thumbnail.clone(),
             pl.video_count_text.clone(),
-            px(360.),
-            px(202.),
+            thumb_w,
+            thumb_h,
             cx,
-        ))
+        )))
         .child(
             div()
                 .flex()

@@ -451,14 +451,17 @@ impl Render for FeedPage {
             empty_state("inbox", "No videos", "", cx).into_any_element()
         } else if kind == Kind::Shorts {
             let (_, w) = grid_columns(width, 200.0);
-            grid(
+            let mut col = div().flex().flex_col().gap_8().child(grid(
                 vids.iter()
                     .take(self.shown)
                     .map(|v| shorts_card(v, w, cx))
                     .collect(),
                 width,
-            )
-            .into_any_element()
+            ));
+            if self.shown < total_vids {
+                col = col.child(spinner(cx));
+            }
+            col.into_any_element()
         } else if self.sort_mode != 0 {
             let mut col = div().flex().flex_col().gap_8().child(grid(
                 vids.iter()

@@ -127,6 +127,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -193,6 +194,7 @@ import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.DevicePosture
 import com.wfsproject.wetubestream.ui.rememberFoldState
 import com.wfsproject.wetubestream.ui.components.AudioFxSheet
+import com.wfsproject.wetubestream.ui.components.persistAudioMixerPatch
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.ChaptersBottomSheet
 import com.wfsproject.wetubestream.ui.components.LiveChatSheet
@@ -212,6 +214,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private fun fmtSecs(s: Long): String {
@@ -457,11 +460,15 @@ fun WatchScreen(
     }
 
     val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    val currentHasNextToAutoplay by rememberUpdatedState(
+        (controller.queueIndex in 0 until controller.queue.lastIndex) ||
+            (controller.autoplayNext && bundle?.related?.isNotEmpty() == true)
+    )
     var lastHandledEndedSeq by remember { mutableIntStateOf(controller.endedEventSeq) }
     LaunchedEffect(controller.endedEventSeq) {
         if (controller.endedEventSeq > lastHandledEndedSeq) {
             lastHandledEndedSeq = controller.endedEventSeq
-            if (settings.exitFullscreenAtEnd && currentIsFullscreen && !controller.repeatOne && !controller.autoplayNext) {
+            if (settings.exitFullscreenAtEnd && currentIsFullscreen && !controller.repeatOne && !currentHasNextToAutoplay) {
                 onSetFullscreen(false)
             }
         }
@@ -878,6 +885,39 @@ fun WatchScreen(
         if (isInPip) controller.endBoost2x()
     }
 
+    val sharedVideoView = remember {
+        movableContentOf<Boolean> { useZoomFill ->
+            val resizeModeTarget = if (useZoomFill) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        keepScreenOn = true
+                        subtitleView?.visibility = View.GONE
+                        setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                        resizeMode = resizeModeTarget
+                        player = controller.exoPlayer
+                    }
+                },
+                update = { pv ->
+                    pv.subtitleView?.visibility = View.GONE
+                    if (pv.player !== controller.exoPlayer) {
+                        pv.player = controller.exoPlayer
+                    }
+                    if (pv.resizeMode != resizeModeTarget) {
+                        pv.resizeMode = resizeModeTarget
+                    }
+                },
+                onRelease = { pv -> pv.player = null },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+
     if (isInPip) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             if (controller.audioOnly) {
@@ -902,23 +942,7 @@ fun WatchScreen(
                     }
                 }
             } else if (controller.playerReady) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            keepScreenOn = true
-                            subtitleView?.visibility = View.GONE
-                            setShutterBackgroundColor(AndroidColor.TRANSPARENT)
-                            player = controller.exoPlayer
-                        }
-                    },
-                    update = { pv ->
-                        pv.subtitleView?.visibility = View.GONE
-                        pv.player = controller.exoPlayer
-                    },
-                    onRelease = { pv -> pv.player = null },
-                    modifier = Modifier.fillMaxSize()
-                )
+                sharedVideoView(false)
             }
             val pipSubtitle = controller.activeSubtitleText()
             if (!pipSubtitle.isNullOrBlank()) {
@@ -971,34 +995,7 @@ fun WatchScreen(
             }
         ) {
                 if (controller.playerReady) {
-                    val resizeModeTarget = if (controller.zoomToFill && isFullscreen) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    } else {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                keepScreenOn = true
-                                subtitleView?.visibility = View.GONE
-                                setShutterBackgroundColor(AndroidColor.TRANSPARENT)
-                                resizeMode = resizeModeTarget
-                                player = controller.exoPlayer
-                            }
-                        },
-                        update = { pv ->
-                            pv.subtitleView?.visibility = View.GONE
-                            if (pv.player !== controller.exoPlayer) {
-                                pv.player = controller.exoPlayer
-                            }
-                            if (pv.resizeMode != resizeModeTarget) {
-                                pv.resizeMode = resizeModeTarget
-                            }
-                        },
-                        onRelease = { pv -> pv.player = null },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    sharedVideoView(controller.zoomToFill && isFullscreen)
                 }
 
                 val artThumb = bundle?.video?.thumbnail?.takeIf {
@@ -1107,7 +1104,16 @@ fun WatchScreen(
                                     val deltaFrac = -dragAmount / h
                                     if (dragMode == 1 && activity != null) {
                                         val lp = activity.window.attributes
-                                        val cur = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
+                                        val cur = if (lp.screenBrightness in 0f..1f) {
+                                            lp.screenBrightness
+                                        } else {
+                                            runCatching {
+                                                android.provider.Settings.System.getInt(
+                                                    activity.contentResolver,
+                                                    android.provider.Settings.System.SCREEN_BRIGHTNESS
+                                                ) / 255f
+                                            }.getOrDefault(0.5f).coerceIn(0.05f, 1.0f)
+                                        }
                                         val next = (cur + deltaFrac * 1.4f).coerceIn(0.05f, 1.0f)
                                         lp.screenBrightness = next
                                         activity.window.attributes = lp
@@ -1210,6 +1216,7 @@ fun WatchScreen(
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier)
                             .padding(bottom = 24.dp)
                             .clickable {
                                 screenLocked = false
@@ -1371,6 +1378,7 @@ fun WatchScreen(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier)
                             .padding(end = 14.dp, bottom = if (controlsVisible) 66.dp else 18.dp)
                             .clickable { controller.seekToMs((jumpTarget * 1000.0).toLong()) }
                     ) {
@@ -1561,6 +1569,10 @@ fun WatchScreen(
                                 dragFrac = -1f
                                 controller.seekToMs((frac * totalMs).toLong())
                             },
+                            onScrubCancel = {
+                                isScrubbing = false
+                                dragFrac = -1f
+                            },
                             onOpenChapters = {
                                 if (isFullscreen) {
                                     fullscreenDrawerTab = 0
@@ -1679,7 +1691,12 @@ fun WatchScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
                                     listOf(
                                         0 to tr("watch.chapters"),
                                         1 to tr("mobile.queue"),
@@ -1693,7 +1710,13 @@ fun WatchScreen(
                                                     bundle.commentsToken?.takeIf { it.isNotBlank() }?.let { loadCommentsToken(it) }
                                                 }
                                             },
-                                            label = { Text(tabLabel, fontSize = 11.sp, maxLines = 1) }
+                                            label = { Text(tabLabel, fontSize = 11.sp, maxLines = 1) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                containerColor = Color(0xFF23242B),
+                                                labelColor = Color.White
+                                            )
                                         )
                                     }
                                 }
@@ -1901,9 +1924,13 @@ fun WatchScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        tabletRightPane = if (tabletRightPane == "description") "related" else "description"
-                                    }
+                                    .then(
+                                        if (!settings.hideDescription) {
+                                            Modifier.clickable {
+                                                tabletRightPane = if (tabletRightPane == "description") "related" else "description"
+                                            }
+                                        } else Modifier
+                                    )
                                     .padding(vertical = 10.dp)
                             ) {
                                 Text(
@@ -2239,21 +2266,32 @@ fun WatchScreen(
                                 .fillMaxHeight()
                                 .padding(top = 12.dp, end = 16.dp, bottom = 12.dp)
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = tr("mobile.transcript"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { tabletRightPane = "related" },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = tr("common.cancel"), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            HorizontalDivider()
                             TranscriptContent(
                                 captions = bundle.captions,
                                 currentPosSecs = controller.positionMs / 1000.0,
                                 tr = tr,
                                 onSeek = { secs -> controller.seekToMs((secs * 1000.0).toLong()) },
                                 fillHeight = true,
-                                modifier = Modifier.fillMaxWidth().weight(1f)
+                                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)
                             )
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = { tabletRightPane = "related" },
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text(tr("common.cancel"))
-                            }
                         }
                         else -> {
                             val tabletRelListState = rememberLazyListState()
@@ -2496,7 +2534,7 @@ fun WatchScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showDescriptionSheet = true }
+                            .then(if (!settings.hideDescription) Modifier.clickable { showDescriptionSheet = true } else Modifier)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Text(
@@ -2619,7 +2657,7 @@ fun WatchScreen(
                         item {
                             val likes = bundle.likesCount?.let { formatCompactCount(it) }
                                 ?: bundle.likesText?.takeIf { it.isNotBlank() }
-                                ?: "Like"
+                                ?: tr("watch.like")
                             val liked = bundle.userRating == 1
                             val disliked = bundle.userRating == -1
                             Surface(
@@ -3069,9 +3107,19 @@ fun WatchScreen(
                     showSleepSheet = true
                 }
                 val fxSummary = buildString {
-                    append(controller.audioPreset.replaceFirstChar { it.uppercaseChar() })
+                    append(
+                        when (controller.audioPreset) {
+                            "flat" -> tr("mobile.eq_flat")
+                            "bass" -> tr("mobile.eq_bass")
+                            "voice" -> tr("mobile.eq_voice")
+                            "cinema" -> tr("mobile.eq_cinema")
+                            "night" -> tr("mobile.eq_night")
+                            "custom" -> tr("mobile.eq_custom")
+                            else -> controller.audioPreset.replaceFirstChar { it.uppercaseChar() }
+                        }
+                    )
                     if (controller.audioBoostMb > 0) {
-                        append(" · +${controller.audioBoostMb / 100} dB")
+                        append(" · +${String.format(Locale.US, "%.1f", controller.audioBoostMb / 100f)} dB")
                     }
                 }
                 SettingSheetItem(
@@ -3301,12 +3349,8 @@ fun WatchScreen(
         AudioFxSheet(
             controller = controller,
             tr = tr,
-            onPersistAudio = { preset, boostMb, stable ->
-                onPatchSettings {
-                    put("audio_preset", preset)
-                    put("audio_boost_mb", boostMb)
-                    put("stable_volume", stable)
-                }
+            onPersistAudio = { mixerState ->
+                persistAudioMixerPatch(mixerState, onPatchSettings)
             },
             onDismiss = { showAudioFxSheet = false }
         )
@@ -3411,7 +3455,8 @@ private fun YouTubeSeekBar(
     showStoryboard: Boolean = true,
     onScrubStart: () -> Unit,
     onScrubChange: (Float) -> Unit,
-    onScrubEnd: (Float) -> Unit
+    onScrubEnd: (Float) -> Unit,
+    onScrubCancel: () -> Unit = {}
 ) {
     val density = LocalDensity.current
     var widthPx by remember { mutableIntStateOf(1) }
@@ -3421,6 +3466,7 @@ private fun YouTubeSeekBar(
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubChange by rememberUpdatedState(onScrubChange)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
 
     Box(
         modifier = Modifier
@@ -3461,6 +3507,7 @@ private fun YouTubeSeekBar(
                     onDragCancel = {
                         dragging = false
                         activeFrac = playedFraction
+                        currentOnScrubCancel()
                     }
                 )
             },
@@ -3768,6 +3815,7 @@ private fun WatchScrubberOverlay(
     onScrubStart: () -> Unit,
     onScrubChange: (Float) -> Unit,
     onScrubEnd: (Float, Long) -> Unit,
+    onScrubCancel: () -> Unit,
     onOpenChapters: () -> Unit,
     onLockScreen: () -> Unit,
     onEnterPip: () -> Unit,
@@ -3883,7 +3931,8 @@ private fun WatchScrubberOverlay(
             showStoryboard = settings.showStoryboard,
             onScrubStart = onScrubStart,
             onScrubChange = onScrubChange,
-            onScrubEnd = { frac -> onScrubEnd(frac, totalMs) }
+            onScrubEnd = { frac -> onScrubEnd(frac, totalMs) },
+            onScrubCancel = onScrubCancel
         )
     }
 }

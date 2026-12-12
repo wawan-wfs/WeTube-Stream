@@ -2,7 +2,7 @@ use crate::api::innertube;
 use crate::api::types::*;
 use crate::player::controller::player;
 use crate::store;
-use crate::ui::app::{Route, confirm, navigate, prompt_text};
+use crate::ui::app::{Route, confirm, navigate, prompt_text_with};
 use crate::ui::cards::*;
 use crate::ui::widgets::*;
 use crate::ui::*;
@@ -310,13 +310,14 @@ impl Render for PlaylistPage {
                     .child(self.title.clone()),
             )
             .when_some(owner, |d, (name, cid)| {
+                let clickable = cid.is_some();
                 d.child(
                     div()
                         .id("pl-owner")
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .cursor_pointer()
+                        .when(clickable, |el| el.cursor_pointer())
                         .child(name)
                         .on_click(move |_, window, cx| {
                             if let Some(c) = cid.clone() {
@@ -358,18 +359,18 @@ impl Render for PlaylistPage {
                                 crate::downloads::start_many(vids, cx);
                             })),
                     )
-                    .child(
-                        icon_button("pl-share", "share-2", cx)
-                            .bg(p.chip)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                    .when(matches!(self.source, Source::Remote(_)), |d| {
+                        d.child(icon_button("pl-share", "share-2", cx).bg(p.chip).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 if let Source::Remote(id) = &this.source {
                                     copy_to_clipboard(
                                         format!("https://www.youtube.com/playlist?list={id}"),
                                         cx,
                                     );
                                 }
-                            })),
-                    )
+                            }),
+                        ))
+                    })
                     .when_some(remote_info, |d, info| {
                         d.child(
                             icon_button(
@@ -416,9 +417,10 @@ impl Render for PlaylistPage {
                         .child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(
                             cx.listener(move |_, _, window, cx| {
                                 let pl_entity = cx.entity();
-                                prompt_text(
+                                prompt_text_with(
                                     "Rename playlist",
                                     "Name",
+                                    "Rename",
                                     window,
                                     cx,
                                     move |name, _, cx| {
@@ -456,11 +458,9 @@ impl Render for PlaylistPage {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        pill("pl-play", Some("play"), crate::i18n::t("pl.play_all"), cx)
+                        primary_pill("pl-play", Some("play"), crate::i18n::t("pl.play_all"), cx)
                             .flex_1()
                             .justify_center()
-                            .bg(p.chip_active_bg)
-                            .text_color(p.chip_active_fg)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.play(false, 0, window, cx)),
                             ),
@@ -489,7 +489,7 @@ impl Render for PlaylistPage {
                         .justify_center()
                         .on_click(cx.listener(|this, _, window, cx| {
                             store::update_settings(|s| s.audio_only = true);
-                            player(cx).update(cx, |p, cx| p.set_audio_only(true, cx));
+                            player(cx).update(cx, |p, _| p.audio_only = true);
                             this.play(false, 0, window, cx);
                         })),
                     ),

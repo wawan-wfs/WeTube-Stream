@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -72,6 +73,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,6 +156,7 @@ fun SettingsScreen(
     onSettingsUpdated: (AppSettings) -> Unit = {},
     onSwitchLanguage: (String) -> Unit,
     onOpenCast: (() -> Unit)? = null,
+    onOpenAudioFx: (() -> Unit)? = null,
     authStatus: AuthStatusDto = AuthStatusDto(),
     authSyncing: Boolean = false,
     onOpenSignIn: () -> Unit = {},
@@ -167,6 +170,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val cfg = LocalConfiguration.current
     val isTablet = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletConfig)
+    val useTwoPane = isTablet && cfg.screenWidthDp >= 600
 
     var selectedTabletCategory by rememberSaveable { mutableStateOf(SettingsCategory.General) }
     var selectedPhoneCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
@@ -205,7 +209,7 @@ fun SettingsScreen(
     }
 
     BackHandler(enabled = searchQuery.isNotBlank()) { searchQuery = "" }
-    if (!isTablet && selectedPhoneCategory != null) {
+    if (!useTwoPane && selectedPhoneCategory != null) {
         BackHandler { selectedPhoneCategory = null }
     }
 
@@ -298,6 +302,7 @@ fun SettingsScreen(
 
     @Composable
     fun renderCategoryContent(cat: SettingsCategory, modifier: Modifier = Modifier) {
+        key(cat) {
         LazyColumn(
             modifier = modifier.fillMaxHeight(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 104.dp),
@@ -596,7 +601,8 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        val tabletControlsEnabled = tabletConfig.layoutMode != "phone"
+                        val tabletDimsAlpha = if (tabletControlsEnabled) 1f else 0.5f
                         Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
                             Text(tr("mobile.tablet_nav_style"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
@@ -609,14 +615,15 @@ fun SettingsScreen(
                                     YouTubeCategoryChip(
                                         label = label,
                                         selected = tabletConfig.navStyle == key,
-                                        onClick = { onTabletConfigChange(tabletConfig.copy(navStyle = key)) }
+                                        onClick = { if (tabletControlsEnabled) onTabletConfigChange(tabletConfig.copy(navStyle = key)) }
                                     )
                                 }
                             }
                         }
                     }
                     item {
-                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        val tabletControlsEnabled = tabletConfig.layoutMode != "phone"
+                        val tabletDimsAlpha = if (tabletControlsEnabled) 1f else 0.5f
                         Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
                             Text(tr("mobile.tablet_grid_columns"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
@@ -630,14 +637,15 @@ fun SettingsScreen(
                                     YouTubeCategoryChip(
                                         label = label,
                                         selected = tabletConfig.gridColumns == cols,
-                                        onClick = { onTabletConfigChange(tabletConfig.copy(gridColumns = cols)) }
+                                        onClick = { if (tabletControlsEnabled) onTabletConfigChange(tabletConfig.copy(gridColumns = cols)) }
                                     )
                                 }
                             }
                         }
                     }
                     item {
-                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        val tabletControlsEnabled = tabletConfig.layoutMode != "phone"
+                        val tabletDimsAlpha = if (tabletControlsEnabled) 1f else 0.5f
                         Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
                             Text(tr("mobile.tablet_watch_layout"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
@@ -650,14 +658,15 @@ fun SettingsScreen(
                                     YouTubeCategoryChip(
                                         label = label,
                                         selected = tabletConfig.watchLayout == key,
-                                        onClick = { onTabletConfigChange(tabletConfig.copy(watchLayout = key)) }
+                                        onClick = { if (tabletControlsEnabled) onTabletConfigChange(tabletConfig.copy(watchLayout = key)) }
                                     )
                                 }
                             }
                         }
                     }
                     item {
-                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        val tabletControlsEnabled = tabletConfig.layoutMode != "phone"
+                        val tabletDimsAlpha = if (tabletControlsEnabled) 1f else 0.5f
                         Column(modifier = Modifier.alpha(tabletDimsAlpha)) {
                             Text(tr("mobile.tablet_pip_size"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
@@ -670,18 +679,20 @@ fun SettingsScreen(
                                     YouTubeCategoryChip(
                                         label = label,
                                         selected = tabletConfig.pipSize == key,
-                                        onClick = { onTabletConfigChange(tabletConfig.copy(pipSize = key)) }
+                                        onClick = { if (tabletControlsEnabled) onTabletConfigChange(tabletConfig.copy(pipSize = key)) }
                                     )
                                 }
                             }
                         }
                     }
                     item {
-                        val tabletDimsAlpha = if (tabletConfig.layoutMode == "phone") 0.5f else 1f
+                        val tabletControlsEnabled = tabletConfig.layoutMode != "phone"
+                        val tabletDimsAlpha = if (tabletControlsEnabled) 1f else 0.5f
                         Box(modifier = Modifier.alpha(tabletDimsAlpha)) {
                             ToggleSettingRow(
                                 title = tr("mobile.tablet_top_search"),
-                                checked = tabletConfig.topSearchBar
+                                checked = tabletConfig.topSearchBar,
+                                enabled = tabletControlsEnabled
                             ) { checked ->
                                 onTabletConfigChange(tabletConfig.copy(topSearchBar = checked))
                             }
@@ -782,6 +793,51 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        if (onOpenAudioFx != null) {
+                            Spacer(Modifier.height(14.dp))
+                            val presetLabel = when (settings.audioPreset) {
+                                "flat" -> tr("mobile.eq_flat")
+                                "bass" -> tr("mobile.eq_bass")
+                                "voice" -> tr("mobile.eq_voice")
+                                "cinema" -> tr("mobile.eq_cinema")
+                                "night" -> tr("mobile.eq_night")
+                                "custom" -> tr("mobile.eq_custom")
+                                else -> settings.audioPreset
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onOpenAudioFx)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.GraphicEq,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(tr("mobile.audio_fx"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(
+                                            presetLabel + if (settings.audioBoostMb > 0) " · +${settings.audioBoostMb / 100} dB" else "",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(onClick = onOpenAudioFx) {
+                                        Text(tr("mobile.eq_custom"), fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -813,21 +869,28 @@ fun SettingsScreen(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(0xFFFFFFL, 0xFFE066L, 0x80F0FFL, 0xA6FF96L).forEach { col ->
                                 val selected = settings.captionColor == col
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(Color((0xFF000000L or col).toInt()))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { onPatchSettings { put("caption_color", col) } }
-                                )
+                                        .clickable { onPatchSettings { put("caption_color", col) } },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color((0xFF000000L or col).toInt()))
+                                            .border(
+                                                width = if (selected) 2.5.dp else 1.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -1369,6 +1432,7 @@ fun SettingsScreen(
                 }
             }
         }
+        }
     }
 
     Surface(
@@ -1377,7 +1441,7 @@ fun SettingsScreen(
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
-            val activePhoneCat = if (!isTablet) selectedPhoneCategory else null
+            val activePhoneCat = if (!useTwoPane) selectedPhoneCategory else null
             if (onBack != null || activePhoneCat != null) {
                 Row(
                     modifier = Modifier
@@ -1400,7 +1464,7 @@ fun SettingsScreen(
                 HorizontalDivider()
             }
 
-            if (isTablet || activePhoneCat == null) {
+            if (useTwoPane || activePhoneCat == null) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -1422,7 +1486,7 @@ fun SettingsScreen(
             }
 
             val trimmedSearch = searchQuery.trim()
-            if (trimmedSearch.isNotEmpty() && (isTablet || activePhoneCat == null)) {
+            if (trimmedSearch.isNotEmpty() && (useTwoPane || activePhoneCat == null)) {
                 val searchIndex = listOf(
                     "mobile.account" to SettingsCategory.General,
                     "mobile.web_history" to SettingsCategory.General,
@@ -1446,7 +1510,13 @@ fun SettingsScreen(
                     "mobile.default_speed" to SettingsCategory.Playback,
                     "mobile.remember_channel_speed" to SettingsCategory.Playback,
                     "mobile.seek_step" to SettingsCategory.Playback,
+                    "mobile.audio_fx" to SettingsCategory.Playback,
+                    "mobile.stable_volume" to SettingsCategory.Playback,
+                    "mobile.audio_boost" to SettingsCategory.Playback,
+                    "mobile.eq_preset" to SettingsCategory.Playback,
+                    "mobile.eq_custom" to SettingsCategory.Playback,
                     "mobile.auto_advance" to SettingsCategory.Playback,
+                    "mobile.exit_fullscreen_at_end" to SettingsCategory.Playback,
                     "mobile.resume_playback" to SettingsCategory.Playback,
                     "mobile.bg_play" to SettingsCategory.Playback,
                     "mobile.ambient_mode" to SettingsCategory.Playback,
@@ -1508,17 +1578,14 @@ fun SettingsScreen(
                                 selected = false,
                                 onClick = {
                                     searchQuery = ""
-                                    if (isTablet) {
-                                        selectedTabletCategory = cat
-                                    } else {
-                                        selectedPhoneCategory = cat
-                                    }
+                                    selectedTabletCategory = cat
+                                    selectedPhoneCategory = cat
                                 }
                             )
                         }
                     }
                 }
-            } else if (isTablet) {
+            } else if (useTwoPane) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         modifier = Modifier.weight(0.36f).fillMaxHeight(),
@@ -1542,7 +1609,10 @@ fun SettingsScreen(
                                     title = tr(cat.titleKey),
                                     subtitle = null,
                                     selected = selected,
-                                    onClick = { selectedTabletCategory = cat }
+                                    onClick = {
+                                        selectedTabletCategory = cat
+                                        selectedPhoneCategory = cat
+                                    }
                                 )
                             }
                         }
@@ -1585,7 +1655,10 @@ fun SettingsScreen(
                                 title = tr(cat.titleKey),
                                 subtitle = categorySubtitle(cat),
                                 selected = false,
-                                onClick = { selectedPhoneCategory = cat }
+                                onClick = {
+                                    selectedPhoneCategory = cat
+                                    selectedTabletCategory = cat
+                                }
                             )
                         }
                     }
@@ -1745,6 +1818,7 @@ private fun ToggleSettingRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
+    enabled: Boolean = true,
     onToggle: (Boolean) -> Unit
 ) {
     Row(
@@ -1762,6 +1836,6 @@ private fun ToggleSettingRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onToggle)
     }
 }

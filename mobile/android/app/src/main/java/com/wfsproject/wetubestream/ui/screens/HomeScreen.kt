@@ -71,6 +71,7 @@ import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.components.YouTubeShortsShelf
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -331,10 +332,11 @@ fun HomeScreen(
                     isTablet = isTabletMode,
                     cfg = TabletUiConfig(gridColumns = tabletGridColumns)
                 )
+                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 132.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = listBottomPad)
                     ) {
                         items(3) { YouTubeVideoSkeletonCard(reducedMotion = reducedMotion) }
                     }
@@ -342,7 +344,7 @@ fun HomeScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(skelCols),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = listBottomPad),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -365,6 +367,7 @@ fun HomeScreen(
                     isTablet = isTabletMode,
                     cfg = TabletUiConfig(gridColumns = tabletGridColumns)
                 )
+                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
                 val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
                 val shortVideos = remember(videos, hideShorts) {
                     if (hideShorts) emptyList() else videos.filter { it.isShort }
@@ -392,7 +395,7 @@ fun HomeScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 132.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = listBottomPad)
                         ) {
                             if (cwVisible) {
                                 item(key = "home_continue_watching") {
@@ -482,7 +485,7 @@ fun HomeScreen(
                             columns = GridCells.Fixed(cols),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 132.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = listBottomPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -677,7 +680,7 @@ private fun ContinueWatchingShelf(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(36.dp)
+                                .size(44.dp)
                                 .clickable { onDismiss(v.id) },
                             contentAlignment = Alignment.Center
                         ) {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,7 +85,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -104,8 +107,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -157,7 +162,9 @@ import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.DesktopRemoteControlSheet
 import com.wfsproject.wetubestream.ui.components.DownloadQualitySheet
 import com.wfsproject.wetubestream.ui.components.GoogleDeviceLoginDialog
+import com.wfsproject.wetubestream.ui.components.AudioFxSheet
 import com.wfsproject.wetubestream.ui.components.SaveToPlaylistSheet
+import com.wfsproject.wetubestream.ui.components.persistAudioMixerPatch
 import com.wfsproject.wetubestream.ui.components.WebWatchHistoryLoginSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeBrandLogo
 import com.wfsproject.wetubestream.ui.components.shareVideoLink
@@ -176,6 +183,8 @@ import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
+
+val LocalBottomOverlayPadding = compositionLocalOf { 0.dp }
 
 @Composable
 fun WeTubeApp(
@@ -348,6 +357,7 @@ fun WeTubeApp(
 
     var downloadTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
     var playlistTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var showSettingsAudioFxSheet by remember { mutableStateOf(false) }
     var playlists by remember { mutableStateOf<List<LocalPlaylistSummary>>(emptyList()) }
 
     val refreshAuthAndFeed: () -> Unit = {
@@ -453,7 +463,6 @@ fun WeTubeApp(
     val openChannel: (String) -> Unit = { cid ->
         if (cid.isNotBlank()) {
             if (watchOpen) onWatchOpenChange(false)
-            searchOpen = false
             activePlaylistId = null
             activeChannelId = cid
         }
@@ -462,7 +471,6 @@ fun WeTubeApp(
     val openPlaylist: (String) -> Unit = { pid ->
         if (pid.isNotBlank()) {
             if (watchOpen) onWatchOpenChange(false)
-            searchOpen = false
             activePlaylistId = pid
         }
     }
@@ -537,11 +545,21 @@ fun WeTubeApp(
     val imeOpen by remember(density) {
         derivedStateOf { imeState.getBottom(density) > 0 }
     }
-    val inMainTabsShell = !watchOpen && !musicGalleryOpen && activePlaylistId == null && activeChannelId == null && !searchOpen && !settingsOpen
-    val hasFloatingBottomBar = !useNavRail && (inMainTabsShell || (searchOpen && searchResultsVisible && !imeOpen))
+    val subScreenOpen = musicGalleryOpen || activePlaylistId != null || activeChannelId != null || searchOpen || settingsOpen
+    val inMainTabsShell = !watchOpen && !subScreenOpen
+    val hasFloatingBottomBar = !useNavRail && !watchOpen && !musicGalleryOpen &&
+        activePlaylistId == null && activeChannelId == null && !settingsOpen &&
+        (!searchOpen || (searchResultsVisible && !imeOpen))
     val hideMiniOverlay = watchOpen || musicGalleryOpen || (inMainTabsShell && navIndex == 1)
+    val hasMiniOverlay = !hideMiniOverlay && (playerController.activeBundle != null || playerController.activeMusicTrack != null)
+    val bottomOverlayPad = (if (hasFloatingBottomBar) 88.dp else 20.dp) +
+        (if (hasMiniOverlay) 72.dp else 0.dp) +
+        (if (!hideMiniOverlay && remoteController.isConnected) 62.dp else 0.dp)
     LaunchedEffect(searchOpen) {
         if (!searchOpen) searchResultsVisible = false
+    }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) showSettingsAudioFxSheet = false
     }
     val reduceMotion = remember(context) {
         runCatching {
@@ -555,42 +573,9 @@ fun WeTubeApp(
     val tabStateHolder = rememberSaveableStateHolder()
     var homeScrollTopSeq by remember { mutableIntStateOf(0) }
 
+    CompositionLocalProvider(LocalBottomOverlayPadding provides bottomOverlayPad) {
     Box(modifier = Modifier.fillMaxSize()) {
-    if (watchOpen) {
-        WatchScreen(
-            controller = playerController,
-            downloadManager = downloadManager,
-            settings = settings,
-            tabletConfig = tabletConfig,
-            isInPip = isInPip,
-            isFullscreen = isFullscreen,
-            tr = tr,
-            signedIn = authStatus.signedIn,
-            onBack = { onWatchOpenChange(false) },
-            onEnterPip = onEnterPip,
-            onSetFullscreen = onSetFullscreen,
-            onPlayVideo = openVideo,
-            onOpenChannel = openChannel,
-            onDownloadVideo = { downloadTargetVideo = it },
-            onSavePlaylistVideo = triggerSavePlaylist,
-            onPlayNext = enqueueNextFeedback,
-            onAddToQueue = enqueueLastFeedback,
-            onBlockChannel = blockChannel,
-            onSubscriptionChanged = { subsLoadedOnce = false },
-            onPatchSettings = onPatchSettings,
-            isCastConnected = remoteController.isConnected,
-            onOpenCast = {
-                if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
-            },
-            onCastToDesktop = if (remoteController.isConnected) {
-                { v -> remoteController.castVideo(v) }
-            } else null,
-            onQueueOnDesktop = if (remoteController.isConnected) {
-                { v -> remoteController.queueAdd(v) }
-            } else null,
-            onPlayerBoundsChanged = onPlayerBoundsChanged
-        )
-    } else if (musicGalleryOpen) {
+    if (musicGalleryOpen) {
         MusicGalleryScreen(
             controller = playerController,
             downloadManager = downloadManager,
@@ -646,32 +631,34 @@ fun WeTubeApp(
             hideShorts = settings.hideShorts
         )
     } else if (searchOpen) {
-        SearchScreen(
-            downloadManager = downloadManager,
-            tr = tr,
-            onBack = {
-                searchOpen = false
-                searchResultsVisible = false
-            },
-            onPlayVideo = openVideo,
-            onOpenChannel = openChannel,
-            onDownloadVideo = { downloadTargetVideo = it },
-            onSavePlaylistVideo = triggerSavePlaylist,
-            onShareVideo = { shareVideoLink(context, it.id, it.title) },
-            onOpenPlaylist = openPlaylist,
-            onPlayNext = enqueueNextFeedback,
-            onAddToQueue = enqueueLastFeedback,
-            onBlockChannel = blockChannel,
-            onCastToDesktop = if (remoteController.isConnected) {
-                { v -> remoteController.castVideo(v) }
-            } else null,
-            onQueueOnDesktop = if (remoteController.isConnected) {
-                { v -> remoteController.queueAdd(v) }
-            } else null,
-            hideViewCounts = settings.hideViewCounts,
-            hideShorts = settings.hideShorts,
-            onResultsVisibleChange = { searchResultsVisible = it }
-        )
+        tabStateHolder.SaveableStateProvider("sub_search") {
+            SearchScreen(
+                downloadManager = downloadManager,
+                tr = tr,
+                onBack = {
+                    searchOpen = false
+                    searchResultsVisible = false
+                },
+                onPlayVideo = openVideo,
+                onOpenChannel = openChannel,
+                onDownloadVideo = { downloadTargetVideo = it },
+                onSavePlaylistVideo = triggerSavePlaylist,
+                onShareVideo = { shareVideoLink(context, it.id, it.title) },
+                onOpenPlaylist = openPlaylist,
+                onPlayNext = enqueueNextFeedback,
+                onAddToQueue = enqueueLastFeedback,
+                onBlockChannel = blockChannel,
+                onCastToDesktop = if (remoteController.isConnected) {
+                    { v -> remoteController.castVideo(v) }
+                } else null,
+                onQueueOnDesktop = if (remoteController.isConnected) {
+                    { v -> remoteController.queueAdd(v) }
+                } else null,
+                hideViewCounts = settings.hideViewCounts,
+                hideShorts = settings.hideShorts,
+                onResultsVisibleChange = { searchResultsVisible = it }
+            )
+        }
     } else if (settingsOpen) {
         SettingsScreen(
             settings = settings,
@@ -690,6 +677,7 @@ fun WeTubeApp(
             onOpenCast = {
                 if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
             },
+            onOpenAudioFx = { showSettingsAudioFxSheet = true },
             authStatus = authStatus,
             authSyncing = authSyncing,
             onOpenSignIn = { showGoogleLoginDialog = true },
@@ -699,6 +687,16 @@ fun WeTubeApp(
             onDisconnectWeb = triggerDisconnectWeb,
             onClearCaches = refreshAuthAndFeed
         )
+        if (showSettingsAudioFxSheet) {
+            AudioFxSheet(
+                controller = playerController,
+                tr = tr,
+                onPersistAudio = { mixerState ->
+                    persistAudioMixerPatch(mixerState, onPatchSettings)
+                },
+                onDismiss = { showSettingsAudioFxSheet = false }
+            )
+        }
     } else {
         Scaffold(
             containerColor = if (navIndex == 1) Color.Black else MaterialTheme.colorScheme.background,
@@ -848,37 +846,44 @@ fun WeTubeApp(
                             add(Triple(3, Icons.Default.Download to Icons.Outlined.Download, tr("nav.downloads")))
                             add(Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")))
                         }
+                        val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f || navIndex == 1
+                        val accent = MaterialTheme.colorScheme.primary
+                        val onAccent = MaterialTheme.colorScheme.onPrimary
+                        val railBorder = if (isDarkSurface) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    accent,
+                                    Color(0xFF38BDF8),
+                                    Color(0xFF3B82F6),
+                                    Color(0xFF9333EA),
+                                    Color(0xFF38BDF8)
+                                )
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    accent.copy(alpha = 0.35f),
+                                    MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                        val railContainerColor = if (isDarkSurface) {
+                            Color(0xFF0D111A)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
                         Surface(
                             shape = RoundedCornerShape(30.dp),
-                            color = Color.Transparent,
+                            color = railContainerColor,
                             tonalElevation = 0.dp,
-                            shadowElevation = 14.dp,
-                            border = BorderStroke(
-                                1.25.dp,
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFFFF2344),
-                                        Color(0xFF38BDF8),
-                                        Color(0xFF3B82F6),
-                                        Color(0xFF9333EA),
-                                        Color(0xFF38BDF8)
-                                    )
-                                )
-                            ),
+                            shadowElevation = if (isDarkSurface) 12.dp else 4.dp,
+                            border = BorderStroke(if (isDarkSurface) 1.25.dp else 1.dp, railBorder),
                             modifier = Modifier
                                 .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
                                 .navigationBarsPadding()
                                 .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
                                 .fillMaxHeight()
-                                .background(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color(0xEC141824),
-                                            Color(0xF50A0C12)
-                                        )
-                                    ),
-                                    shape = RoundedCornerShape(30.dp)
-                                )
                         ) {
                             NavigationRail(
                                 containerColor = Color.Transparent,
@@ -924,11 +929,11 @@ fun WeTubeApp(
                                             )
                                         },
                                         colors = NavigationRailItemDefaults.colors(
-                                            selectedIconColor = Color.White,
-                                            selectedTextColor = Color.White,
-                                            unselectedIconColor = Color(0xFFE2E8F0),
-                                            unselectedTextColor = Color(0xB8CBD5E1),
-                                            indicatorColor = Color(0xFFD91430)
+                                            selectedIconColor = onAccent,
+                                            selectedTextColor = if (isDarkSurface) Color.White else accent,
+                                            unselectedIconColor = if (isDarkSurface) Color(0xFFE2E8F0) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = if (isDarkSurface) Color(0xB8CBD5E1) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            indicatorColor = accent
                                         )
                                     )
                                 }
@@ -997,7 +1002,9 @@ fun WeTubeApp(
                         onOpenChannel = openChannel,
                         onSubscriptionChanged = { subsLoadedOnce = false },
                         onPatchSettings = onPatchSettings,
-                        bottomOverlayPadding = if (useNavRail) 0.dp else 68.dp
+                        bottomOverlayPadding = if (useNavRail) 0.dp else 68.dp,
+                        isVisible = !watchOpen && !subScreenOpen && navIndex == 1,
+                        refreshEpoch = feedEpoch
                     )
                     2 -> SubscriptionsScreen(
                         subs = subsList,
@@ -1118,6 +1125,7 @@ fun WeTubeApp(
                 items = navItems,
                 selectedTabIndex = activeDisplayTab,
                 maxWidthDp = if (isTablet) 580.dp else 440.dp,
+                forceDark = navIndex == 1 && !searchOpen,
                 onSelectTab = { idx ->
                     val wasSearch = searchOpen
                     if (wasSearch) {
@@ -1172,6 +1180,54 @@ fun WeTubeApp(
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .padding(bottom = snackBottom)
     )
+    if (watchOpen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        ) {
+            WatchScreen(
+                controller = playerController,
+                downloadManager = downloadManager,
+                settings = settings,
+                tabletConfig = tabletConfig,
+                isInPip = isInPip,
+                isFullscreen = isFullscreen,
+                tr = tr,
+                signedIn = authStatus.signedIn,
+                onBack = { onWatchOpenChange(false) },
+                onEnterPip = onEnterPip,
+                onSetFullscreen = onSetFullscreen,
+                onPlayVideo = openVideo,
+                onOpenChannel = openChannel,
+                onDownloadVideo = { downloadTargetVideo = it },
+                onSavePlaylistVideo = triggerSavePlaylist,
+                onPlayNext = enqueueNextFeedback,
+                onAddToQueue = enqueueLastFeedback,
+                onBlockChannel = blockChannel,
+                onSubscriptionChanged = { subsLoadedOnce = false },
+                onPatchSettings = onPatchSettings,
+                isCastConnected = remoteController.isConnected,
+                onOpenCast = {
+                    if (remoteController.isConnected) showRemoteControlSheet = true else showCastConnectSheet = true
+                },
+                onCastToDesktop = if (remoteController.isConnected) {
+                    { v -> remoteController.castVideo(v) }
+                } else null,
+                onQueueOnDesktop = if (remoteController.isConnected) {
+                    { v -> remoteController.queueAdd(v) }
+                } else null,
+                onPlayerBoundsChanged = onPlayerBoundsChanged
+            )
+        }
+    }
+    }
     }
 
     downloadTargetVideo?.let { vid ->
@@ -1604,7 +1660,6 @@ private fun PersistentMiniPlayerOverlay(
     val active = playerController.activeBundle
     val activeMusic = playerController.activeMusicTrack
     val density = LocalDensity.current
-    val cfg = LocalConfiguration.current
     val bottomClearance = if (hasFloatingBottomBar) 74.dp else 10.dp
     val remoteOffsetDp = if (remoteController.isConnected) 62.dp else 0.dp
     val vertSwipeThresholdPx = with(density) { 48.dp.toPx() }
@@ -1616,16 +1671,9 @@ private fun PersistentMiniPlayerOverlay(
     val pipWidthPx = with(density) { pipWidthDp.toPx() }
     val edgePeekPx = with(density) { 28.dp.toPx() }
     val horizPadPx = with(density) { horizPadDp.toPx() }
-    val maxLeftDragPx = with(density) { (cfg.screenWidthDp.dp - pipWidthDp - horizPadDp * 2).toPx() }.let { (it - railPx).coerceAtLeast(60f) }
-    val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
-    val tuckLeftX = -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
-    val maxUpDragPx = with(density) {
-        val barExtra = if (isTablet) 66.dp else 0.dp
-        (cfg.screenHeightDp.dp - pipVideoHeightDp - barExtra - bottomClearance - remoteOffsetDp - 84.dp).toPx().coerceAtLeast(80f)
-    }
     val pipDismissDownPx = with(density) { 64.dp.toPx() }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
@@ -1637,6 +1685,19 @@ private fun PersistentMiniPlayerOverlay(
             ),
         contentAlignment = Alignment.BottomEnd
     ) {
+        val maxLeftDragPx = with(density) { (maxWidth - pipWidthDp).toPx() }.let { (it - railPx).coerceAtLeast(60f) }
+        val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
+        val canTuckLeft = railPx <= 0f
+        val minDragX = if (canTuckLeft) {
+            -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
+        } else {
+            -maxLeftDragPx
+        }
+        val tuckLeftX = if (canTuckLeft) minDragX else -maxLeftDragPx
+        val maxUpDragPx = with(density) {
+            val barExtra = if (isTablet) 66.dp else 0.dp
+            (maxHeight - pipVideoHeightDp - barExtra - remoteOffsetDp - 24.dp).toPx().coerceAtLeast(80f)
+        }
         if (remoteController.isConnected) {
             val rDev = remoteController.connectedDevice
             val rState = remoteController.desktopState
@@ -1768,9 +1829,16 @@ private fun PersistentMiniPlayerOverlay(
             }
         } else if (active != null) {
             val pipScope = rememberCoroutineScope()
-            val pipX = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
-            val pipY = remember(cfg.screenWidthDp, cfg.screenHeightDp) { Animatable(0f) }
-            var tuckedSide by remember(cfg.screenWidthDp, cfg.screenHeightDp) { mutableIntStateOf(0) }
+            val pipX = remember { Animatable(0f) }
+            val pipY = remember { Animatable(0f) }
+            var tuckedSide by remember { mutableIntStateOf(0) }
+            LaunchedEffect(maxLeftDragPx, maxUpDragPx, railPx, canTuckLeft) {
+                if (!canTuckLeft && tuckedSide < 0) tuckedSide = 0
+                val clampedX = pipX.value.coerceIn(minDragX, tuckRightX)
+                val clampedY = pipY.value.coerceIn(-maxUpDragPx, 0f)
+                if (clampedX != pipX.value) pipX.snapTo(clampedX)
+                if (clampedY != pipY.value) pipY.snapTo(clampedY)
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = RoundedCornerShape(if (isTablet) 16.dp else 14.dp),
@@ -1781,12 +1849,12 @@ private fun PersistentMiniPlayerOverlay(
                     .offset { IntOffset(pipX.value.roundToInt(), pipY.value.roundToInt()) }
                     .width(pipWidthDp)
                     .clip(RoundedCornerShape(if (isTablet) 16.dp else 14.dp))
-                    .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx, tuckLeftX, tuckRightX) {
+                    .pointerInput(active.video.id, maxLeftDragPx, maxUpDragPx, minDragX, tuckRightX, canTuckLeft) {
                         detectDragGestures(
                             onDrag = { change, amount ->
                                 change.consume()
                                 pipScope.launch {
-                                    pipX.snapTo((pipX.value + amount.x).coerceIn(tuckLeftX, tuckRightX))
+                                    pipX.snapTo((pipX.value + amount.x).coerceIn(minDragX, tuckRightX))
                                     pipY.snapTo((pipY.value + amount.y).coerceIn(-maxUpDragPx, pipDismissDownPx * 1.4f))
                                 }
                             },
@@ -1806,7 +1874,7 @@ private fun PersistentMiniPlayerOverlay(
                                             launch { pipX.animateTo(tuckRightX, spring(stiffness = Spring.StiffnessMediumLow)) }
                                             launch { pipY.animateTo(snapY, spring(stiffness = Spring.StiffnessMediumLow)) }
                                         }
-                                    } else if (pipX.value < -maxLeftDragPx - pipWidthPx * 0.36f) {
+                                    } else if (canTuckLeft && pipX.value < -maxLeftDragPx - pipWidthPx * 0.36f) {
                                         tuckedSide = -1
                                         val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
                                         if (reduceMotion) {
@@ -2011,9 +2079,15 @@ private fun FloatingGlassBottomNav(
     items: List<NavTabEntry>,
     selectedTabIndex: Int,
     maxWidthDp: Dp,
+    forceDark: Boolean = false,
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDarkSurface = forceDark || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val lightContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val lightOutline = MaterialTheme.colorScheme.outlineVariant
     val capsuleShape = RoundedCornerShape(28.dp)
     val selectedPos = items.indexOfFirst { it.index == selectedTabIndex }
     val activeFraction = if (selectedPos >= 0 && items.isNotEmpty()) {
@@ -2030,7 +2104,7 @@ private fun FloatingGlassBottomNav(
                 if (selectedPos >= 0) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x55FF1E3D), Color.Transparent),
+                            colors = listOf(accent.copy(alpha = if (isDarkSurface) 0.34f else 0.16f), Color.Transparent),
                             center = Offset(size.width * activeFraction, size.height * 0.90f),
                             radius = size.height * 1.45f
                         ),
@@ -2039,7 +2113,7 @@ private fun FloatingGlassBottomNav(
                     )
                 }
                 drawRoundRect(
-                    color = Color(0x3D1D4ED8),
+                    color = if (isDarkSurface) Color(0x3D1D4ED8) else Color(0x14000000),
                     topLeft = Offset(0f, 3.dp.toPx()),
                     size = size,
                     cornerRadius = CornerRadius(corner, corner)
@@ -2047,19 +2121,28 @@ private fun FloatingGlassBottomNav(
             }
             .clip(capsuleShape)
             .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xE8171C2B),
-                        Color(0xF50B0D14),
-                        Color(0xFA07090F)
+                brush = if (isDarkSurface) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xE8171C2B),
+                            Color(0xF50B0D14),
+                            Color(0xFA07090F)
+                        )
                     )
-                )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            lightContainer.copy(alpha = 0.97f),
+                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f)
+                        )
+                    )
+                }
             )
             .drawBehind {
                 if (selectedPos >= 0) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x4DFF1E3D), Color.Transparent),
+                            colors = listOf(accent.copy(alpha = if (isDarkSurface) 0.30f else 0.14f), Color.Transparent),
                             center = Offset(size.width * activeFraction, size.height * 0.48f),
                             radius = size.height * 1.1f
                         ),
@@ -2069,16 +2152,26 @@ private fun FloatingGlassBottomNav(
                 }
             }
             .border(
-                width = 1.35.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color(0xFFFF2442),
-                        Color(0xFF38BDF8),
-                        Color(0xFF3B82F6),
-                        Color(0xFFA855F7),
-                        Color(0xFF38BDF8)
+                width = if (isDarkSurface) 1.35.dp else 1.dp,
+                brush = if (isDarkSurface) {
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            accent,
+                            Color(0xFF38BDF8),
+                            Color(0xFF3B82F6),
+                            Color(0xFFA855F7),
+                            Color(0xFF38BDF8)
+                        )
                     )
-                ),
+                } else {
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            lightOutline,
+                            accent.copy(alpha = 0.35f),
+                            lightOutline
+                        )
+                    )
+                },
                 shape = capsuleShape
             )
     ) {
@@ -2090,12 +2183,20 @@ private fun FloatingGlassBottomNav(
                 .height(1.dp)
                 .background(
                     Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.28f),
-                            Color(0xFF7DD3FC).copy(alpha = 0.45f),
-                            Color.Transparent
-                        )
+                        if (isDarkSurface) {
+                            listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.28f),
+                                Color(0xFF7DD3FC).copy(alpha = 0.45f),
+                                Color.Transparent
+                            )
+                        } else {
+                            listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.7f),
+                                Color.Transparent
+                            )
+                        }
                     )
                 )
         )
@@ -2115,7 +2216,7 @@ private fun FloatingGlassBottomNav(
                                 Brush.verticalGradient(
                                     listOf(
                                         Color.Transparent,
-                                        Color.White.copy(alpha = 0.14f),
+                                        if (isDarkSurface) Color.White.copy(alpha = 0.14f) else lightOutline.copy(alpha = 0.55f),
                                         Color.Transparent
                                     )
                                 )
@@ -2127,6 +2228,9 @@ private fun FloatingGlassBottomNav(
                     selectedIcon = entry.selectedIcon,
                     unselectedIcon = entry.unselectedIcon,
                     label = entry.label,
+                    isDarkSurface = isDarkSurface,
+                    accent = accent,
+                    onAccent = onAccent,
                     onClick = { onSelectTab(entry.index) },
                     modifier = Modifier.weight(1f),
                     badgeCount = entry.badgeCount
@@ -2142,6 +2246,9 @@ private fun YouTubeNavItem(
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
     label: String,
+    isDarkSurface: Boolean,
+    accent: Color,
+    onAccent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badgeCount: Int = 0
@@ -2174,27 +2281,19 @@ private fun YouTubeNavItem(
                                     .drawBehind {
                                         drawCircle(
                                             brush = Brush.radialGradient(
-                                                listOf(Color(0x70FF1E3D), Color.Transparent)
+                                                listOf(accent.copy(alpha = 0.44f), Color.Transparent)
                                             ),
                                             radius = size.maxDimension * 0.72f
                                         )
                                     }
                                     .clip(pillShape)
-                                    .background(
-                                        brush = Brush.linearGradient(
-                                            colors = listOf(
-                                                Color(0xFFFF2746),
-                                                Color(0xFFD9102E),
-                                                Color(0xFF9F0A22)
-                                            )
-                                        )
-                                    )
+                                    .background(accent)
                                     .border(
                                         width = 0.8.dp,
                                         brush = Brush.verticalGradient(
                                             listOf(
-                                                Color.White.copy(alpha = 0.42f),
-                                                Color(0xFFFF6B81).copy(alpha = 0.18f)
+                                                onAccent.copy(alpha = 0.35f),
+                                                accent.copy(alpha = 0.25f)
                                             )
                                         ),
                                         shape = pillShape
@@ -2208,7 +2307,13 @@ private fun YouTubeNavItem(
                     Icon(
                         imageVector = if (selected) selectedIcon else unselectedIcon,
                         contentDescription = label,
-                        tint = if (selected) Color.White else Color(0xFFE2E8F0),
+                        tint = if (selected) {
+                            onAccent
+                        } else if (isDarkSurface) {
+                            Color(0xFFE2E8F0)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -2233,7 +2338,12 @@ private fun YouTubeNavItem(
                 lineHeight = 11.sp,
                 letterSpacing = (-0.25).sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) Color.White else Color(0xB8CBD5E1),
+                color = when {
+                    selected && isDarkSurface -> Color.White
+                    selected -> accent
+                    isDarkSurface -> Color(0xB8CBD5E1)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2246,7 +2356,7 @@ private fun YouTubeNavItem(
                     .height(2.5.dp)
                     .drawBehind {
                         drawRoundRect(
-                            color = Color(0xAAFF1E3D),
+                            color = accent.copy(alpha = 0.65f),
                             topLeft = Offset(-3.dp.toPx(), -1.dp.toPx()),
                             size = size.copy(
                                 width = size.width + 6.dp.toPx(),
@@ -2259,9 +2369,9 @@ private fun YouTubeNavItem(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                Color(0xFFFF1E3D),
-                                Color(0xFFFFA6B4),
-                                Color(0xFFFF1E3D)
+                                accent,
+                                onAccent.copy(alpha = 0.72f),
+                                accent
                             )
                         )
                     )

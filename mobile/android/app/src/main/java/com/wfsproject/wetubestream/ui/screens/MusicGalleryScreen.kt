@@ -91,6 +91,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -124,6 +125,7 @@ import com.wfsproject.wetubestream.downloads.LocalMusicLibrary
 import com.wfsproject.wetubestream.downloads.LrcParser
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.components.AudioFxSheet
+import com.wfsproject.wetubestream.ui.components.persistAudioMixerPatch
 import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -328,8 +330,15 @@ fun MusicGalleryScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val subtitleText = when {
+                        categoryIdx == 1 && selectedGroup == null -> "${groupItems.size} ${tr("mobile.albums")}"
+                        categoryIdx == 2 && selectedGroup == null -> "${groupItems.size} ${tr("mobile.artists")}"
+                        categoryIdx == 3 && selectedGroup == null -> "${groupItems.size} ${tr("mobile.folders")}"
+                        categoryIdx == 6 && selectedGroup == null -> "${localPlaylists.size} ${tr("nav.playlists")}"
+                        else -> "${visibleTracks.size} ${tr("mobile.songs")}"
+                    }
                     Text(
-                        text = "${visibleTracks.size} ${tr("mobile.songs")}",
+                        text = subtitleText,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -340,21 +349,24 @@ fun MusicGalleryScreen(
                 }) {
                     Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, contentDescription = tr("topbar.search_placeholder"))
                 }
-                IconButton(onClick = {
-                    isGridView = !isGridView
-                    galleryPrefs.edit().putBoolean("is_grid_view", isGridView).apply()
-                }) {
-                    Icon(
-                        if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                        contentDescription = if (isGridView) tr("mobile.list_view") else tr("mobile.grid_view")
-                    )
+                val showingTrackList = (categoryIdx !in 1..3 && categoryIdx != 6) || selectedGroup != null
+                if (showingTrackList) {
+                    IconButton(onClick = {
+                        isGridView = !isGridView
+                        galleryPrefs.edit().putBoolean("is_grid_view", isGridView).apply()
+                    }) {
+                        Icon(
+                            if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                            contentDescription = if (isGridView) tr("mobile.list_view") else tr("mobile.grid_view")
+                        )
+                    }
                 }
                 Box {
                     IconButton(onClick = { sortMenuOpen = true }) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = tr("mobile.sort"))
                     }
                     DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                        listOf(0 to "A - Z", 1 to tr("mobile.sort_newest"), 2 to tr("mobile.artists"), 3 to "Duration").forEach { (idx, lbl) ->
+                        listOf(0 to "A - Z", 1 to tr("mobile.sort_newest"), 2 to tr("mobile.artists"), 3 to tr("mobile.duration")).forEach { (idx, lbl) ->
                             DropdownMenuItem(
                                 text = { Text(if (sortMode == idx) "✓ $lbl" else lbl) },
                                 onClick = {
@@ -827,6 +839,7 @@ fun MusicGalleryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(bottom = 24.dp)
             ) {
                 Row(
@@ -1017,12 +1030,8 @@ fun MusicGalleryScreen(
         AudioFxSheet(
             controller = controller,
             tr = tr,
-            onPersistAudio = { preset, boostMb, stable ->
-                onPatchSettings {
-                    put("audio_preset", preset)
-                    put("audio_boost_mb", boostMb)
-                    put("stable_volume", stable)
-                }
+            onPersistAudio = { mixerState ->
+                persistAudioMixerPatch(mixerState, onPatchSettings)
             },
             onDismiss = { showAudioFxSheet = false }
         )
@@ -1044,12 +1053,13 @@ private fun MusicNowPlayingSheet(
     onDismiss: () -> Unit
 ) {
     val dur = controller.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
-    var dragPos by remember { mutableFloatStateOf(-1f) }
+    var dragPos by remember(track.contentUri) { mutableFloatStateOf(-1f) }
     val pos = if (dragPos >= 0f) dragPos.toLong() else controller.positionMs.coerceIn(0L, dur)
     var showLyrics by remember { mutableStateOf(false) }
     val lyrics = controller.activeMusicLyrics
     val activeLyricIdx = remember(lyrics, pos) { LrcParser.activeIndex(lyrics, pos) }
     val lyricsListState = rememberLazyListState()
+    val npSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     LaunchedEffect(showLyrics, activeLyricIdx) {
         if (showLyrics && activeLyricIdx >= 0 && activeLyricIdx < lyrics.size) {
@@ -1057,7 +1067,7 @@ private fun MusicNowPlayingSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = npSheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1234,7 +1244,7 @@ private fun MusicNowPlayingSheet(
                     Icon(Icons.Default.NightsStay, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        controller.sleepTimerLabel ?: "Timer",
+                        controller.sleepTimerLabel ?: tr("mobile.sleep_timer"),
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1276,7 +1286,8 @@ private fun MusicQueueSheet(
     tr: (String) -> String,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = queueSheetState) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),

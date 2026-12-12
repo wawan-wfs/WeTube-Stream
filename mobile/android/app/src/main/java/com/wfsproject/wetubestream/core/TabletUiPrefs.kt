@@ -76,8 +76,10 @@ object TabletUiPrefs {
     }
 
     fun resolveFeedColumns(maxWidthDp: Int, isTablet: Boolean, cfg: TabletUiConfig): Int {
+        if (cfg.layoutMode == "phone") return 1
+        val cap = (maxWidthDp / 200).coerceIn(1, 4)
         if (isTablet && cfg.gridColumns in 2..4) {
-            return cfg.gridColumns
+            return minOf(cfg.gridColumns, cap)
         }
         return when {
             maxWidthDp >= 1200 -> 4

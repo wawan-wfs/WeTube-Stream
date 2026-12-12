@@ -444,18 +444,39 @@ impl Render for DownloadsPage {
                         )
                         .child(
                             icon_button(SharedString::from(format!("dlf-{id}")), "folder-open", cx)
+                                .tooltip(|w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Reveal in folder")
+                                        .build(w, cx)
+                                })
                                 .on_click(move |_, _, cx| {
                                     crate::ui::app::reveal_in_folder(&p2, cx)
                                 }),
                         )
                         .child(
                             icon_button(SharedString::from(format!("dld-{id}")), "trash-2", cx)
-                                .on_click(move |_, _, cx| crate::downloads::delete_file(id, cx)),
+                                .tooltip(|w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Delete from disk")
+                                        .build(w, cx)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    crate::ui::app::confirm(
+                                        "Delete downloaded file?",
+                                        "This permanently deletes the file from disk.",
+                                        "Delete",
+                                        window,
+                                        cx,
+                                        move |_, cx| crate::downloads::delete_file(id, cx),
+                                    );
+                                }),
                         )
                     })
                     .when(!running, |d| {
                         d.child(
                             icon_button(SharedString::from(format!("dlr-{id}")), "x", cx)
+                                .tooltip(|w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Remove from list")
+                                        .build(w, cx)
+                                })
                                 .on_click(move |_, _, cx| crate::downloads::remove(id, cx)),
                         )
                     }),
@@ -808,6 +829,12 @@ impl Render for DownloadsPage {
                                     .child(
                                         icon_button(SharedString::from(format!("mgfav-{idx}")), "heart", cx)
                                             .when(is_fav, |b| b.text_color(p.accent).bg(p.chip))
+                                            .tooltip(|w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "Toggle favorite",
+                                                )
+                                                .build(w, cx)
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if this.favorites.contains(&fav_p) {
                                                     this.favorites.remove(&fav_p);
@@ -818,7 +845,12 @@ impl Render for DownloadsPage {
                                                 cx.notify();
                                             })),
                                     )
-                                    .child(icon_button(SharedString::from(format!("mgpl-{idx}")), "list-video", cx).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                    .child(icon_button(SharedString::from(format!("mgpl-{idx}")), "list-video", cx).tooltip(|w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Add to playlist",
+                                        )
+                                        .build(w, cx)
+                                    }).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                         let page_w = cx.entity().downgrade();
                                         let track_path = pl_track_p.clone();
                                         let mut items = Vec::new();
@@ -884,9 +916,22 @@ impl Render for DownloadsPage {
                                         });
                                         navigate(Route::Watch { id: nav_id.clone(), playlist: None, start: None }, window, cx);
                                     }))
-                                    .child(icon_button(SharedString::from(format!("mgf-{idx}")), "folder-open", cx).on_click(move |_, _, cx| {
-                                        crate::ui::app::reveal_in_folder(&reveal_p, cx);
-                                    })),
+                                    .child(
+                                        icon_button(
+                                            SharedString::from(format!("mgf-{idx}")),
+                                            "folder-open",
+                                            cx,
+                                        )
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Reveal in folder",
+                                            )
+                                            .build(w, cx)
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            crate::ui::app::reveal_in_folder(&reveal_p, cx);
+                                        }),
+                                    ),
                             ),
                     );
                 }

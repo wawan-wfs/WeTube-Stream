@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +74,7 @@ import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import java.io.File
@@ -89,7 +91,7 @@ fun DownloadsScreen(
     onNotify: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var filter by remember { mutableIntStateOf(0) } // 0=All, 1=Video, 2=Audio
+    var filter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Video, 2=Audio
     var pendingDelete by remember { mutableStateOf<DownloadItem?>(null) }
     var permTick by remember { mutableIntStateOf(0) }
 
@@ -313,11 +315,12 @@ fun DownloadsScreen(
                     maxWidth >= 840.dp -> 2
                     else -> 1
                 }
+                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
                 if (cols > 1) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(cols),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 136.dp, start = 12.dp, end = 12.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = listBottomPad, start = 12.dp, end = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -341,7 +344,7 @@ fun DownloadsScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 136.dp, start = 12.dp, end = 12.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = listBottomPad, start = 12.dp, end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(filtered, key = { it.id }) { item ->

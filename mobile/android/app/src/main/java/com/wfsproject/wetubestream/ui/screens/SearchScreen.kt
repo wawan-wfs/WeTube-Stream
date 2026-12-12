@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -102,6 +103,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -292,12 +294,13 @@ fun SearchScreen(
         }
     }
 
+    val currentOnResultsVisible by rememberUpdatedState(onResultsVisibleChange)
     LaunchedEffect(submitted) {
-        onResultsVisibleChange(submitted.isNotBlank())
+        currentOnResultsVisible(submitted.isNotBlank())
     }
 
     DisposableEffect(Unit) {
-        onDispose { onResultsVisibleChange(false) }
+        onDispose { currentOnResultsVisible(false) }
     }
 
     LaunchedEffect(Unit) {
@@ -651,7 +654,7 @@ fun SearchScreen(
                         state = listState,
                         modifier = Modifier
                             .then(if (isTabletSearch) Modifier.widthIn(max = 1040.dp).fillMaxSize() else Modifier.fillMaxSize()),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 200.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))
                     ) {
                         itemsIndexed(channels, key = { idx, ch -> "ch_${ch.id}_$idx" }) { _, ch ->
                             Surface(
@@ -883,7 +886,11 @@ fun SearchScreen(
                             FilterChip(
                                 selected = selected,
                                 onClick = { filterFeaturesMask = filterFeaturesMask xor flag },
-                                label = { Text(label, fontSize = 12.sp) }
+                                label = { Text(label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             )
                         }
                     }

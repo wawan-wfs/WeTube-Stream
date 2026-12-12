@@ -51,6 +51,9 @@ pub struct SettingsPage {
     /// SponsorBlock contribution stats for the private ID (None while loading)
     sb_stats: Option<Result<crate::api::services::SbUserInfo, String>>,
     sb_serial: u64,
+    eq_band_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 10],
+    drag_eq_band: Option<usize>,
+    drag_eq_bands: Option<Vec<f32>>,
     _subs: Vec<Subscription>,
 }
 
@@ -208,6 +211,11 @@ impl SettingsPage {
             last_lang: s.ui_language.clone(),
             sb_stats: None,
             sb_serial: 0,
+            eq_band_bounds: std::array::from_fn(|_| {
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default()))
+            }),
+            drag_eq_band: None,
+            drag_eq_bands: None,
             _subs: subs,
         };
         page.load_sb_stats(cx);
@@ -863,12 +871,12 @@ impl SettingsPage {
             ))
             .child(row(
                 "Audio preset",
-                "Studio equalizer curve applied during playback",
+                "Studio equalizer curve & Custom Mixer (bass, treble, pitch, preamp, surround, reverb)",
                 self.choice(
                     "eq",
                     &crate::player::controller::AUDIO_PRESETS
                         .iter()
-                        .map(|(k, l)| (k.to_string(), *l))
+                        .map(|(k, _)| (k.to_string(), crate::player::controller::audio_preset_label(k)))
                         .collect::<Vec<_>>(),
                     s.audio_preset.clone(),
                     |s, v| s.audio_preset = v,
@@ -876,6 +884,9 @@ impl SettingsPage {
                 ),
                 cx,
             ))
+            .when(s.audio_preset == "custom", |d| {
+                d.child(self.eq_mixer_card(&s, cx))
+            })
             .child(row(
                 "Audio boost",
                 "Extra loudness boost above 0 dB for quiet tracks",
@@ -2545,7 +2556,7 @@ impl Render for SettingsPage {
             Section::Data => this.data(cx),
             Section::About => this.about(cx),
         };
-        if !query.is_empty() {
+        let scroller = if !query.is_empty() {
             // search: matching rows from every section (hide sections with 0 matches)
             let mut all = div().flex().flex_col().gap_4();
             let mut total_matches = 0usize;
@@ -2570,7 +2581,7 @@ impl Render for SettingsPage {
                 all = all.child(empty_state("search-x", "No matching settings", "", cx));
             }
             QUERY.with(|q| q.borrow_mut().clear());
-            return page_scroll("settings-scroll", &self.scroll).child(
+            page_scroll("settings-scroll", &self.scroll).child(
                 layout.child(nav).child(
                     div()
                         .flex()
@@ -2583,73 +2594,877 @@ impl Render for SettingsPage {
                         .child(section_title(format!("Results for “{query}”"), cx).text_2xl())
                         .child(all),
                 ),
-            );
-        }
-        let content = match self.section {
-            Section::General => self.general(cx),
-            Section::Player => self.player(cx),
-            Section::Premium => self.premium(cx),
-            Section::Tweaks => self.tweaks(cx),
-            Section::SponsorBlock => self.sponsorblock(cx),
-            Section::Content => self.content(cx),
-            Section::Subscriptions => self.subscriptions(cx),
-            Section::Privacy => self.privacy(cx),
-            Section::Network => self.network(cx),
-            Section::Downloads => self.downloads(cx),
-            Section::Data => self.data(cx),
-            Section::About => self.about(cx),
+            )
+        } else {
+            let content = match self.section {
+                Section::General => self.general(cx),
+                Section::Player => self.player(cx),
+                Section::Premium => self.premium(cx),
+                Section::Tweaks => self.tweaks(cx),
+                Section::SponsorBlock => self.sponsorblock(cx),
+                Section::Content => self.content(cx),
+                Section::Subscriptions => self.subscriptions(cx),
+                Section::Privacy => self.privacy(cx),
+                Section::Network => self.network(cx),
+                Section::Downloads => self.downloads(cx),
+                Section::Data => self.data(cx),
+                Section::About => self.about(cx),
+            };
+            let title = SECTIONS
+                .iter()
+                .find(|s| s.0 == self.section)
+                .map(|s| crate::i18n::t(s.1))
+                .unwrap_or("");
+            let can_reset = !matches!(self.section, Section::About | Section::Data);
+            page_scroll("settings-scroll", &self.scroll).child(
+                layout.child(nav).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .flex_1()
+                        .max_w(px(860.))
+                        .min_w_0()
+                        .when(!wide, |d| d.flex_none().w_full())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(section_title(title, cx).text_2xl())
+                                .when(can_reset, |d| {
+                                    let sec = self.section;
+                                    let weak = cx.entity().downgrade();
+                                    d.child(pill("sec-reset", Some("rotate-ccw"), "Reset section", cx).on_click(cx.listener(move |this, _, window, cx| {
+                                        if sec == Section::Content {
+                                            let weak = weak.clone();
+                                            crate::ui::app::confirm(
+                                                "Reset Content & Blocklists?",
+                                                "This clears blocked keywords, blocked channels, and feed filters.",
+                                                "Reset",
+                                                window,
+                                                cx,
+                                                move |window, cx| {
+                                                    let _ = weak.update(cx, |this, cx| this.reset_section(Section::Content, window, cx));
+                                                },
+                                            );
+                                        } else {
+                                            this.reset_section(sec, window, cx);
+                                        }
+                                    })))
+                                }),
+                        )
+                        .child(content),
+                ),
+            )
         };
-        let title = SECTIONS
-            .iter()
-            .find(|s| s.0 == self.section)
-            .map(|s| crate::i18n::t(s.1))
-            .unwrap_or("");
-        let can_reset = !matches!(self.section, Section::About | Section::Data);
-        page_scroll("settings-scroll", &self.scroll).child(
-            layout.child(nav).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .flex_1().max_w(px(860.))
-                    .min_w_0()
-                    .when(!wide, |d| d.flex_none().w_full())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(section_title(title, cx).text_2xl())
-                            .when(can_reset, |d| {
-                                let sec = self.section;
-                                let weak = cx.entity().downgrade();
-                                d.child(pill("sec-reset", Some("rotate-ccw"), "Reset section", cx).on_click(cx.listener(move |this, _, window, cx| {
-                                    if sec == Section::Content {
-                                        let weak = weak.clone();
-                                        crate::ui::app::confirm(
-                                            "Reset Content & Blocklists?",
-                                            "This clears blocked keywords, blocked channels, and feed filters.",
-                                            "Reset",
-                                            window,
-                                            cx,
-                                            move |window, cx| {
-                                                let _ = weak.update(cx, |this, cx| this.reset_section(Section::Content, window, cx));
-                                            },
-                                        );
-                                    } else {
-                                        this.reset_section(sec, window, cx);
-                                    }
-                                })))
-                            }),
-                    )
-                    .child(content),
-            ),
-        )
+        div()
+            .size_full()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                let Some(idx) = this.drag_eq_band else {
+                    return;
+                };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.finish_eq_drag(window, cx);
+                    return;
+                }
+                let db = Self::eq_db_in(this.eq_band_bounds[idx].get(), ev.position.y);
+                let mut bands = this.drag_eq_bands.take().unwrap_or_else(|| {
+                    let mut b = store::settings_snapshot().eq_custom_bands.clone();
+                    b.resize(wetube_core::store::EQ_BAND_COUNT, 0.0);
+                    b
+                });
+                if bands.len() < wetube_core::store::EQ_BAND_COUNT {
+                    bands.resize(wetube_core::store::EQ_BAND_COUNT, 0.0);
+                }
+                let changed = (bands[idx] - db).abs() >= 0.05;
+                bands[idx] = db;
+                this.drag_eq_bands = Some(bands.clone());
+                if changed {
+                    let mut tmp = (*store::settings_snapshot()).clone();
+                    tmp.audio_preset = "custom".into();
+                    tmp.eq_custom_bands = bands;
+                    crate::player::controller::player(cx).update(cx, |p, _| {
+                        p.apply_audio_filters_with(&tmp);
+                    });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_eq_drag(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_eq_drag(window, cx)),
+            )
+            .child(scroller)
     }
 }
 
 impl SettingsPage {
+    fn eq_db_in(b: Bounds<Pixels>, y: Pixels) -> f32 {
+        let h: f32 = b.size.height.into();
+        let thumb_r = 6.0_f32;
+        let usable = h - thumb_r * 2.0;
+        if usable <= 1.0 {
+            return 0.0;
+        }
+        let dy: f32 = (y - b.origin.y).into();
+        let frac = ((dy - thumb_r) / usable).clamp(0.0, 1.0);
+        let raw = 12.0 - frac * 24.0;
+        ((raw * 2.0).round() / 2.0).clamp(-12.0, 12.0)
+    }
+
+    fn finish_eq_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_eq_band = None;
+        if let Some(bands) = self.drag_eq_bands.take() {
+            store::update_settings(|st| {
+                st.audio_preset = "custom".into();
+                st.eq_custom_bands = bands;
+            });
+            after_change("eq", window, cx);
+        }
+    }
+
+    fn eq_mixer_card(&self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        let hidden = QUERY.with(|q| {
+            let q = q.borrow();
+            if q.is_empty() {
+                return false;
+            }
+            let haystack = format!(
+                "equalizer eq custom mixer band curve gain preamp bass treble pitch semitone surround 3d reverb studio room hall stadium {} {} {} {} {} {} {} {}",
+                crate::i18n::t("mobile.eq_mixer_title"),
+                crate::i18n::t("mobile.eq_curves"),
+                crate::i18n::t("mobile.eq_preamp"),
+                crate::i18n::t("mobile.eq_bass_knob"),
+                crate::i18n::t("mobile.eq_treble_knob"),
+                crate::i18n::t("mobile.eq_pitch"),
+                crate::i18n::t("mobile.eq_surround"),
+                crate::i18n::t("mobile.eq_reverb"),
+            )
+            .to_lowercase();
+            !q.split_whitespace().all(|tok| haystack.contains(tok))
+        });
+        if hidden {
+            return div().into_any_element();
+        }
+        QUERY_MATCHES.with(|c| c.set(c.get() + 1));
+        let p = pal(cx);
+        let bands = self.drag_eq_bands.as_ref().cloned().unwrap_or_else(|| {
+            if s.eq_custom_bands.len() == wetube_core::store::EQ_BAND_COUNT {
+                s.eq_custom_bands.clone()
+            } else {
+                vec![0.0; wetube_core::store::EQ_BAND_COUNT]
+            }
+        });
+        let fmt_signed = |val: f32, suffix: &str| -> String {
+            if val.abs() < 0.05 {
+                format!("0{suffix}")
+            } else if (val - val.round()).abs() < 0.05 {
+                format!("{:+.0}{suffix}", val)
+            } else {
+                format!("{:+.1}{suffix}", val)
+            }
+        };
+        let active_val_color = if p.dark { p.accent } else { p.text };
+        let pill_chip = |id: SharedString, label: String, active: bool| {
+            div()
+                .id(id)
+                .focusable()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if active { p.accent } else { p.border })
+                .focus_visible(move |st| st.border_color(p.text))
+                .bg(if active { p.accent } else { p.surface })
+                .hover(move |st| {
+                    if active {
+                        st.opacity(0.9)
+                    } else {
+                        st.bg(p.hover)
+                    }
+                })
+                .cursor_pointer()
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { p.on_accent } else { p.text })
+                .child(label)
+        };
+        let knob_row = |id: &'static str,
+                        label: &'static str,
+                        val: f32,
+                        min_v: f32,
+                        max_v: f32,
+                        step: f32,
+                        suffix: &'static str,
+                        on_set: fn(&mut Settings, f32)| {
+            let is_bipolar = min_v < 0.0 && max_v > 0.0;
+            let (fill_left, fill_w) = if is_bipolar {
+                if val >= 0.05 {
+                    let mag = (val / max_v).clamp(0.0, 1.0) * 0.5;
+                    (0.5, mag)
+                } else if val <= -0.05 {
+                    let mag = (val / min_v).clamp(0.0, 1.0) * 0.5;
+                    (0.5 - mag, mag)
+                } else {
+                    (0.5, 0.0)
+                }
+            } else {
+                let w = ((val - min_v) / (max_v - min_v)).clamp(0.0, 1.0);
+                (0.0, w)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .py_1()
+                .child(
+                    div()
+                        .w(px(145.))
+                        .text_xs()
+                        .text_color(p.text2)
+                        .child(crate::i18n::t(label)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-dec")))
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(p.border)
+                        .focus_visible(move |st| st.border_color(p.text))
+                        .bg(p.surface)
+                        .hover(|st| st.bg(p.hover))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(p.text)
+                        .child("−")
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let next = (val - step).clamp(min_v, max_v);
+                            store::update_settings(|st| {
+                                st.audio_preset = "custom".into();
+                                on_set(st, next);
+                            });
+                            after_change("eq", window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(p.hover)
+                        .overflow_hidden()
+                        .when(is_bipolar, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(relative(0.5))
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(1.))
+                                    .bg(p.border),
+                            )
+                        })
+                        .when(fill_w > 0.001, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(relative(fill_left))
+                                    .w(relative(fill_w))
+                                    .rounded_full()
+                                    .bg(p.accent),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-rst")))
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .w(px(62.))
+                        .text_center()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(move |st| st.border_color(p.text))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(p.hover))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if val.abs() >= 0.05 {
+                            active_val_color
+                        } else {
+                            p.text
+                        })
+                        .child(fmt_signed(val, suffix))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            store::update_settings(|st| {
+                                st.audio_preset = "custom".into();
+                                on_set(st, 0.0);
+                            });
+                            after_change("eq", window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-inc")))
+                        .focusable()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(p.border)
+                        .focus_visible(move |st| st.border_color(p.text))
+                        .bg(p.surface)
+                        .hover(|st| st.bg(p.hover))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(p.text)
+                        .child("+")
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let next = (val + step).clamp(min_v, max_v);
+                            store::update_settings(|st| {
+                                st.audio_preset = "custom".into();
+                                on_set(st, next);
+                            });
+                            after_change("eq", window, cx);
+                        })),
+                )
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .my_2()
+            .p_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(crate::i18n::t("mobile.eq_mixer_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text3)
+                                    .child(crate::i18n::t("mobile.eq_bands_hint")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-eq-reset")
+                            .focusable()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(p.border)
+                            .focus_visible(move |st| st.border_color(p.text))
+                            .bg(p.surface)
+                            .hover(|st| st.bg(p.hover))
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child(crate::i18n::t("mobile.eq_reset"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.drag_eq_bands = None;
+                                store::update_settings(|st| {
+                                    st.audio_preset = "custom".into();
+                                    st.eq_custom_bands =
+                                        vec![0.0; wetube_core::store::EQ_BAND_COUNT];
+                                    st.eq_preamp_db = 0.0;
+                                    st.eq_bass_db = 0.0;
+                                    st.eq_treble_db = 0.0;
+                                    st.eq_pitch_semitones = 0.0;
+                                    st.eq_surround = 0;
+                                    st.eq_reverb = "none".into();
+                                });
+                                after_change("eq", window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div().flex().flex_wrap().gap_1p5().children(
+                    wetube_core::store::EQ_CURVE_PRESETS
+                        .iter()
+                        .map(|(curve_id, curve_vals)| {
+                            let key = match *curve_id {
+                                "flat" => "mobile.eq_flat",
+                                "pop" => "mobile.eq_curve_pop",
+                                "rock" => "mobile.eq_curve_rock",
+                                "jazz" => "mobile.eq_curve_jazz",
+                                "edm" => "mobile.eq_curve_edm",
+                                "acoustic" => "mobile.eq_curve_acoustic",
+                                "vocal" => "mobile.eq_curve_vocal",
+                                "deep_bass" => "mobile.eq_curve_deep_bass",
+                                "bright" => "mobile.eq_curve_bright",
+                                _ => "mobile.eq_flat",
+                            };
+                            let active = bands
+                                .iter()
+                                .zip(curve_vals.iter())
+                                .all(|(a, b)| (a - b).abs() < 0.15);
+                            let vals = *curve_vals;
+                            pill_chip(
+                                SharedString::from(format!("set-eq-curve-{curve_id}")),
+                                crate::i18n::t(key).into(),
+                                active,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.drag_eq_bands = None;
+                                    store::update_settings(|st| {
+                                        st.audio_preset = "custom".into();
+                                        st.eq_custom_bands = vals.to_vec();
+                                    });
+                                    after_change("eq", window, cx);
+                                },
+                            ))
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .children((0..wetube_core::store::EQ_BAND_COUNT).map(|idx| {
+                        let db = bands[idx].clamp(-12.0, 12.0);
+                        let rail_h = 96.0_f32;
+                        let thumb_r = 6.0_f32;
+                        let usable = rail_h - thumb_r * 2.0;
+                        let norm_y = ((12.0 - db) / 24.0).clamp(0.0, 1.0);
+                        let thumb_top = (norm_y * usable).clamp(0.0, usable);
+                        let thumb_center = thumb_top + thumb_r;
+                        let center_y = rail_h * 0.5;
+                        let (bar_top, bar_h) = if db >= 0.05 {
+                            (thumb_center, (center_y - thumb_center).max(1.0))
+                        } else if db <= -0.05 {
+                            (center_y, (thumb_center - center_y).max(1.0))
+                        } else {
+                            (center_y, 0.0)
+                        };
+                        let bcell = self.eq_band_bounds[idx].clone();
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("set-eq-val-{idx}")))
+                                    .focusable()
+                                    .tab_index(0)
+                                    .role(Role::Button)
+                                    .px_1()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(transparent_black())
+                                    .focus_visible(move |st| st.border_color(p.text))
+                                    .hover(|st| st.bg(p.hover))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if db.abs() >= 0.05 {
+                                        active_val_color
+                                    } else {
+                                        p.text2
+                                    })
+                                    .cursor_pointer()
+                                    .child(fmt_signed(db, ""))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.drag_eq_bands = None;
+                                        store::update_settings(|st| {
+                                            st.audio_preset = "custom".into();
+                                            if st.eq_custom_bands.len()
+                                                < wetube_core::store::EQ_BAND_COUNT
+                                            {
+                                                st.eq_custom_bands
+                                                    .resize(wetube_core::store::EQ_BAND_COUNT, 0.0);
+                                            }
+                                            st.eq_custom_bands[idx] = 0.0;
+                                        });
+                                        after_change("eq", window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("set-eq-inc-{idx}")))
+                                    .focusable()
+                                    .tab_index(0)
+                                    .role(Role::Button)
+                                    .px_1p5()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .focus_visible(move |st| st.border_color(p.text))
+                                    .bg(p.surface)
+                                    .hover(|st| st.bg(p.hover))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .child("+")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.drag_eq_bands = None;
+                                        let next = (db + 0.5).clamp(-12.0, 12.0);
+                                        store::update_settings(|st| {
+                                            st.audio_preset = "custom".into();
+                                            if st.eq_custom_bands.len()
+                                                < wetube_core::store::EQ_BAND_COUNT
+                                            {
+                                                st.eq_custom_bands
+                                                    .resize(wetube_core::store::EQ_BAND_COUNT, 0.0);
+                                            }
+                                            st.eq_custom_bands[idx] = next;
+                                        });
+                                        after_change("eq", window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("set-eq-fader-{idx}")))
+                                    .relative()
+                                    .w_full()
+                                    .max_w(px(28.))
+                                    .h(px(rail_h))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        canvas(move |b, _, _| bcell.set(b), |_, _, _, _| {})
+                                            .absolute()
+                                            .size_full(),
+                                    )
+                                    .child(div().w(px(5.)).h_full().rounded_full().bg(p.hover))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(center_y))
+                                            .w(px(14.))
+                                            .h(px(1.))
+                                            .bg(p.border),
+                                    )
+                                    .when(bar_h > 0.5, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(bar_top))
+                                                .w(px(5.))
+                                                .h(px(bar_h))
+                                                .rounded_full()
+                                                .bg(p.accent),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(thumb_top))
+                                            .size(px(12.))
+                                            .rounded_full()
+                                            .bg(p.surface)
+                                            .border_2()
+                                            .border_color(p.accent),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.drag_eq_band = Some(idx);
+                                            let next_db = Self::eq_db_in(
+                                                this.eq_band_bounds[idx].get(),
+                                                ev.position.y,
+                                            );
+                                            let mut next_bands =
+                                                this.drag_eq_bands.take().unwrap_or_else(|| {
+                                                    let mut b = store::settings_snapshot()
+                                                        .eq_custom_bands
+                                                        .clone();
+                                                    b.resize(
+                                                        wetube_core::store::EQ_BAND_COUNT,
+                                                        0.0,
+                                                    );
+                                                    b
+                                                });
+                                            next_bands[idx] = next_db;
+                                            this.drag_eq_bands = Some(next_bands.clone());
+                                            let mut tmp = (*store::settings_snapshot()).clone();
+                                            tmp.audio_preset = "custom".into();
+                                            tmp.eq_custom_bands = next_bands;
+                                            crate::player::controller::player(cx)
+                                                .update(cx, |pl, _| {
+                                                    pl.apply_audio_filters_with(&tmp)
+                                                });
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("set-eq-dec-{idx}")))
+                                    .focusable()
+                                    .tab_index(0)
+                                    .role(Role::Button)
+                                    .px_1p5()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .focus_visible(move |st| st.border_color(p.text))
+                                    .bg(p.surface)
+                                    .hover(|st| st.bg(p.hover))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .child("−")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.drag_eq_bands = None;
+                                        let next = (db - 0.5).clamp(-12.0, 12.0);
+                                        store::update_settings(|st| {
+                                            st.audio_preset = "custom".into();
+                                            if st.eq_custom_bands.len()
+                                                < wetube_core::store::EQ_BAND_COUNT
+                                            {
+                                                st.eq_custom_bands
+                                                    .resize(wetube_core::store::EQ_BAND_COUNT, 0.0);
+                                            }
+                                            st.eq_custom_bands[idx] = next;
+                                        });
+                                        after_change("eq", window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text3)
+                                    .child(wetube_core::store::EQ_BAND_LABELS[idx]),
+                            )
+                    })),
+            )
+            .child(knob_row(
+                "set-eq-pre",
+                "mobile.eq_preamp",
+                s.eq_preamp_db,
+                -12.0,
+                12.0,
+                1.0,
+                " dB",
+                |st, v| st.eq_preamp_db = v,
+            ))
+            .child(knob_row(
+                "set-eq-bass",
+                "mobile.eq_bass_knob",
+                s.eq_bass_db,
+                -12.0,
+                12.0,
+                1.0,
+                " dB",
+                |st, v| st.eq_bass_db = v,
+            ))
+            .child(knob_row(
+                "set-eq-treb",
+                "mobile.eq_treble_knob",
+                s.eq_treble_db,
+                -12.0,
+                12.0,
+                1.0,
+                " dB",
+                |st, v| st.eq_treble_db = v,
+            ))
+            .child(knob_row(
+                "set-eq-pitch",
+                "mobile.eq_pitch",
+                s.eq_pitch_semitones,
+                -12.0,
+                12.0,
+                0.5,
+                " st",
+                |st, v| st.eq_pitch_semitones = v,
+            ))
+            .child({
+                let val = s.eq_surround.clamp(0, 100);
+                let frac = val as f32 / 100.0;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .w(px(145.))
+                            .text_xs()
+                            .text_color(p.text2)
+                            .child(crate::i18n::t("mobile.eq_surround")),
+                    )
+                    .child(
+                        div()
+                            .id("set-eq-surr-dec")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .hover(|st| st.bg(p.hover))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(p.text)
+                            .child("−")
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let next = (val - 10).clamp(0, 100);
+                                store::update_settings(|st| {
+                                    st.audio_preset = "custom".into();
+                                    st.eq_surround = next;
+                                });
+                                after_change("eq", window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(p.hover)
+                            .overflow_hidden()
+                            .child(div().h_full().w(relative(frac)).rounded_full().bg(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .id("set-eq-surr-rst")
+                            .w(px(62.))
+                            .text_center()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(p.hover))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if val > 0 { active_val_color } else { p.text })
+                            .child(format!("{val}%"))
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                store::update_settings(|st| {
+                                    st.audio_preset = "custom".into();
+                                    st.eq_surround = 0;
+                                });
+                                after_change("eq", window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("set-eq-surr-inc")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .hover(|st| st.bg(p.hover))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(p.text)
+                            .child("+")
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let next = (val + 10).clamp(0, 100);
+                                store::update_settings(|st| {
+                                    st.audio_preset = "custom".into();
+                                    st.eq_surround = next;
+                                });
+                                after_change("eq", window, cx);
+                            })),
+                    )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text2)
+                            .child(crate::i18n::t("mobile.eq_reverb")),
+                    )
+                    .child(div().flex().flex_wrap().gap_1().children(
+                        wetube_core::store::EQ_REVERB_MODES.iter().map(|mode| {
+                            let active = s.eq_reverb == *mode;
+                            let key = match *mode {
+                                "studio" => "mobile.eq_reverb_studio",
+                                "room" => "mobile.eq_reverb_room",
+                                "hall" => "mobile.eq_reverb_hall",
+                                "stadium" => "mobile.eq_reverb_stadium",
+                                _ => "mobile.eq_reverb_none",
+                            };
+                            let mode_s = (*mode).to_string();
+                            pill_chip(
+                                SharedString::from(format!("set-eq-rev-{mode}")),
+                                crate::i18n::t(key).into(),
+                                active,
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let m = mode_s.clone();
+                                    store::update_settings(|st| {
+                                        st.audio_preset = "custom".into();
+                                        st.eq_reverb = m;
+                                    });
+                                    after_change("eq", window, cx);
+                                },
+                            ))
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn reset_section(&mut self, sec: Section, window: &mut Window, cx: &mut Context<Self>) {
         let def = Settings::default();
         store::update_settings(|s| match sec {
@@ -2712,6 +3527,13 @@ impl SettingsPage {
                 s.stable_volume = def.stable_volume;
                 s.audio_preset = def.audio_preset;
                 s.audio_boost_mb = def.audio_boost_mb;
+                s.eq_custom_bands = def.eq_custom_bands;
+                s.eq_preamp_db = def.eq_preamp_db;
+                s.eq_bass_db = def.eq_bass_db;
+                s.eq_treble_db = def.eq_treble_db;
+                s.eq_pitch_semitones = def.eq_pitch_semitones;
+                s.eq_surround = def.eq_surround;
+                s.eq_reverb = def.eq_reverb;
                 s.pitch_correction = def.pitch_correction;
                 s.audio_mono = def.audio_mono;
                 s.audio_balance = def.audio_balance;

@@ -15,7 +15,46 @@ pub const AUDIO_PRESETS: &[(&str, &str)] = &[
     ("voice", "Voice / Podcast"),
     ("bass", "Bass boost"),
     ("night", "Late night"),
+    ("custom", "Custom Mixer"),
 ];
+
+pub fn audio_preset_label(key: &str) -> &'static str {
+    match key {
+        "flat" => crate::i18n::t("mobile.eq_flat"),
+        "bass" => crate::i18n::t("mobile.eq_bass"),
+        "voice" => crate::i18n::t("mobile.eq_voice"),
+        "cinema" => crate::i18n::t("mobile.eq_cinema"),
+        "night" => crate::i18n::t("mobile.eq_night"),
+        "custom" => crate::i18n::t("mobile.eq_custom"),
+        _ => crate::i18n::t("mobile.eq_flat"),
+    }
+}
+
+pub fn custom_eq_has_effect(s: &store::Settings) -> bool {
+    if s.audio_preset != "custom" {
+        return false;
+    }
+    s.eq_custom_bands
+        .iter()
+        .any(|g| g.is_finite() && g.abs() >= 0.05)
+        || (s.eq_preamp_db.is_finite() && s.eq_preamp_db.abs() >= 0.05)
+        || (s.eq_bass_db.is_finite() && s.eq_bass_db.abs() >= 0.05)
+        || (s.eq_treble_db.is_finite() && s.eq_treble_db.abs() >= 0.05)
+        || (s.eq_pitch_semitones.is_finite() && s.eq_pitch_semitones.abs() >= 0.05)
+        || s.eq_surround > 0
+        || s.eq_reverb != "none"
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CustomEqConfig<'a> {
+    pub bands: &'a [f32],
+    pub preamp_db: f32,
+    pub bass_db: f32,
+    pub treble_db: f32,
+    pub pitch_semitones: f32,
+    pub surround: i32,
+    pub reverb: &'a str,
+}
 
 pub const ASPECT_MODES: &[(&str, &str)] = &[
     ("fit", "Fit (default)"),
@@ -67,6 +106,7 @@ pub struct OsdNotice {
     pub until: std::time::Instant,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_audio_filter(
     stable_volume: bool,
     preset: &str,
@@ -75,6 +115,7 @@ pub fn build_audio_filter(
     balance: f32,
     compressor: bool,
     silence_skip: bool,
+    custom: Option<&CustomEqConfig<'_>>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if stable_volume || preset == "night" {
@@ -93,6 +134,56 @@ pub fn build_audio_filter(
         "voice" => parts.push("lavfi=[highpass=f=85,equalizer=f=250:t=q:w=1.2:g=-2,equalizer=f=3000:t=q:w=1.4:g=4.5,lowpass=f=11000]".into()),
         "bass" => parts.push("lavfi=[equalizer=f=65:t=q:w=1.0:g=5.5,equalizer=f=140:t=q:w=1.0:g=3]".into()),
         "night" => parts.push("lavfi=[equalizer=f=70:t=q:w=1.0:g=-3.5,equalizer=f=3200:t=q:w=1.4:g=2.5]".into()),
+        "custom" => {
+            if let Some(cfg) = custom {
+                let mut eq_parts: Vec<String> = Vec::new();
+                for (freq, &raw_gain) in
+                    wetube_core::store::EQ_BAND_FREQS.iter().zip(cfg.bands.iter())
+                {
+                    if raw_gain.is_finite() && raw_gain.abs() >= 0.05 {
+                        let g = raw_gain.clamp(-12.0, 12.0);
+                        eq_parts.push(format!("equalizer=f={freq}:t=q:w=1.41:g={g:.1}"));
+                    }
+                }
+                if cfg.bass_db.is_finite() && cfg.bass_db.abs() >= 0.05 {
+                    let g = cfg.bass_db.clamp(-12.0, 12.0);
+                    eq_parts.push(format!("bass=g={g:.1}:f=100:w=0.6"));
+                }
+                if cfg.treble_db.is_finite() && cfg.treble_db.abs() >= 0.05 {
+                    let g = cfg.treble_db.clamp(-12.0, 12.0);
+                    eq_parts.push(format!("treble=g={g:.1}:f=6000:w=0.6"));
+                }
+                if !eq_parts.is_empty() {
+                    parts.push(format!("lavfi=[aresample=48000,{}]", eq_parts.join(",")));
+                }
+                if cfg.preamp_db.is_finite() && cfg.preamp_db.abs() >= 0.05 {
+                    let pre = cfg.preamp_db.clamp(-12.0, 12.0);
+                    parts.push(format!("lavfi=[volume={pre:.1}dB]"));
+                }
+                if cfg.pitch_semitones.is_finite() && cfg.pitch_semitones.abs() >= 0.05 {
+                    let semi = cfg.pitch_semitones.clamp(-12.0, 12.0) as f64;
+                    let ratio = 2.0_f64.powf(semi / 12.0);
+                    let rate = (48000.0 * ratio).round() as u32;
+                    let inv = (48000.0 / rate as f64).clamp(0.5, 2.0);
+                    parts.push(format!(
+                        "lavfi=[aresample=48000,asetrate={rate},aresample=48000,atempo={inv:.5}]"
+                    ));
+                }
+                if !mono && cfg.surround > 0 {
+                    let m = 1.0 + (cfg.surround.clamp(0, 100) as f64 / 100.0) * 1.5;
+                    parts.push(format!(
+                        "lavfi=[aformat=channel_layouts=stereo,extrastereo=m={m:.2}]"
+                    ));
+                }
+                match cfg.reverb {
+                    "studio" => parts.push("lavfi=[aecho=0.85:0.9:22:0.2]".into()),
+                    "room" => parts.push("lavfi=[aecho=0.8:0.88:35:0.25]".into()),
+                    "hall" => parts.push("lavfi=[aecho=0.8:0.88:60|95:0.35|0.25]".into()),
+                    "stadium" => parts.push("lavfi=[aecho=0.75:0.85:90|160:0.45|0.3]".into()),
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     }
     let clamped_boost = boost_mb.clamp(0, 1000);
@@ -1401,8 +1492,21 @@ impl Player {
     }
 
     pub fn apply_audio_filters(&self) {
-        let Some(m) = &self.mpv else { return };
         let s = store::settings_snapshot();
+        self.apply_audio_filters_with(&s);
+    }
+
+    pub fn apply_audio_filters_with(&self, s: &store::Settings) {
+        let Some(m) = &self.mpv else { return };
+        let custom = CustomEqConfig {
+            bands: &s.eq_custom_bands,
+            preamp_db: s.eq_preamp_db,
+            bass_db: s.eq_bass_db,
+            treble_db: s.eq_treble_db,
+            pitch_semitones: s.eq_pitch_semitones,
+            surround: s.eq_surround,
+            reverb: &s.eq_reverb,
+        };
         m.set(
             "af",
             &build_audio_filter(
@@ -1413,6 +1517,7 @@ impl Player {
                 s.audio_balance,
                 s.audio_compressor,
                 s.audio_silence_skip,
+                Some(&custom),
             ),
         );
         m.set_flag("audio-pitch-correction", s.pitch_correction);
@@ -2767,7 +2872,7 @@ mod chapter_tests {
 #[cfg(test)]
 mod studio_tests {
     use super::{
-        AbLoop, VideoItem, ab_loop_next, ab_loop_wrap_target, build_audio_filter,
+        AbLoop, CustomEqConfig, VideoItem, ab_loop_next, ab_loop_wrap_target, build_audio_filter,
         format_sleep_remaining, queue_dedup_vec, queue_insert_next, queue_move, queue_remove,
         queue_reverse_vec,
     };
@@ -2775,29 +2880,101 @@ mod studio_tests {
     #[test]
     fn audio_filter_builds_expected_lavfi_chains() {
         assert_eq!(
-            build_audio_filter(false, "flat", 0, false, 0.0, false, false),
+            build_audio_filter(false, "flat", 0, false, 0.0, false, false, None),
             ""
         );
         assert_eq!(
-            build_audio_filter(true, "flat", 0, false, 0.0, false, false),
+            build_audio_filter(true, "flat", 0, false, 0.0, false, false, None),
             "lavfi=[dynaudnorm=f=200:g=15:p=0.92:m=6]"
         );
-        let cinema = build_audio_filter(true, "cinema", 0, false, 0.0, false, false);
+        let cinema = build_audio_filter(true, "cinema", 0, false, 0.0, false, false, None);
         assert!(cinema.contains("dynaudnorm="));
         assert!(cinema.contains("equalizer=f=60"));
-        let night = build_audio_filter(false, "night", 0, false, 0.0, false, false);
+        let night = build_audio_filter(false, "night", 0, false, 0.0, false, false, None);
         assert!(night.contains("dynaudnorm="));
         assert!(night.contains("equalizer=f=3200"));
-        let boosted = build_audio_filter(false, "flat", 600, false, 0.0, false, false);
+        let boosted = build_audio_filter(false, "flat", 600, false, 0.0, false, false, None);
         assert!(boosted.contains("volume=6.0dB"));
-        assert!(build_audio_filter(false, "flat", 0, true, 0.5, false, false).contains("pan=mono"));
         assert!(
-            build_audio_filter(false, "flat", 0, false, -0.5, false, false)
+            build_audio_filter(false, "flat", 0, true, 0.5, false, false, None)
+                .contains("pan=mono")
+        );
+        assert!(
+            build_audio_filter(false, "flat", 0, false, -0.5, false, false, None)
                 .contains("stereotools=balance_out=-0.50")
         );
-        let pod = build_audio_filter(false, "flat", 0, false, 0.0, true, true);
+        let pod = build_audio_filter(false, "flat", 0, false, 0.0, true, true, None);
         assert!(pod.contains("acompressor="));
         assert!(pod.contains("silenceremove="));
+    }
+
+    #[test]
+    fn custom_mixer_builds_full_lavfi_chain() {
+        let bands = [6.0, 0.0, -3.5, 0.0, 2.0, 0.0, 0.0, 4.5, 0.0, -2.0];
+        let cfg = CustomEqConfig {
+            bands: &bands,
+            preamp_db: 3.5,
+            bass_db: 5.0,
+            treble_db: 4.0,
+            pitch_semitones: 4.0,
+            surround: 80,
+            reverb: "hall",
+        };
+        let chain = build_audio_filter(false, "custom", 0, false, 0.0, false, false, Some(&cfg));
+        assert!(chain.contains("aresample=48000,equalizer=f=31:t=q:w=1.41:g=6.0"));
+        assert!(chain.contains("equalizer=f=125:t=q:w=1.41:g=-3.5"));
+        assert!(chain.contains("equalizer=f=16000:t=q:w=1.41:g=-2.0"));
+        assert!(!chain.contains("equalizer=f=62:"));
+        assert!(chain.contains("bass=g=5.0:f=100:w=0.6"));
+        assert!(chain.contains("treble=g=4.0:f=6000:w=0.6"));
+        assert!(chain.contains("volume=3.5dB"));
+        assert!(chain.contains("asetrate=60476,aresample=48000,atempo=0.79370"));
+        assert!(chain.contains("aformat=channel_layouts=stereo,extrastereo=m=2.20"));
+        assert!(chain.contains("aecho=0.8:0.88:60|95:0.35|0.25"));
+
+        let up_octave = CustomEqConfig {
+            bands: &[0.0; 10],
+            preamp_db: 0.0,
+            bass_db: 0.0,
+            treble_db: 0.0,
+            pitch_semitones: 12.0,
+            surround: 50,
+            reverb: "none",
+        };
+        let up = build_audio_filter(
+            false,
+            "custom",
+            0,
+            true,
+            0.0,
+            false,
+            false,
+            Some(&up_octave),
+        );
+        assert!(up.contains("asetrate=96000,aresample=48000,atempo=0.50000"));
+        assert!(!up.contains("extrastereo"));
+        assert!(up.contains("pan=mono"));
+
+        let down_octave = CustomEqConfig {
+            bands: &[0.0; 10],
+            preamp_db: 0.0,
+            bass_db: 0.0,
+            treble_db: 0.0,
+            pitch_semitones: -12.0,
+            surround: 0,
+            reverb: "none",
+        };
+        let down = build_audio_filter(
+            false,
+            "custom",
+            0,
+            false,
+            0.0,
+            false,
+            false,
+            Some(&down_octave),
+        );
+        assert!(down.contains("asetrate=24000,aresample=48000,atempo=2.00000"));
     }
 
     #[test]

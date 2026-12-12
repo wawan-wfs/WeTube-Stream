@@ -38,6 +38,7 @@ pub struct WatchPage {
     counted_rating: i8,
     desc_expanded: bool,
     comments: Option<Load<CommentPage>>,
+    comments_serial: u64,
     comments_more_loading: bool,
     comment_sort_new: bool,
     /// "Timed" view: comments that mention a timestamp, shown once playback reaches it
@@ -214,6 +215,7 @@ impl WatchPage {
             counted_rating: 0,
             desc_expanded: false,
             comments: None,
+            comments_serial: 0,
             comments_more_loading: false,
             comment_sort_new: false,
             comment_timed: false,
@@ -938,9 +940,14 @@ impl WatchPage {
         if !append {
             self.comments = Some(Load::Loading);
         }
+        self.comments_serial += 1;
+        let serial = self.comments_serial;
         cx.spawn(async move |this, cx| {
             let res = blocking(move || innertube::comments(&token)).await;
             let _ = this.update(cx, |this, cx| {
+                if this.comments_serial != serial {
+                    return;
+                }
                 this.comments_more_loading = false;
                 match (res, append) {
                     (Ok(page), true) => {
@@ -990,7 +997,11 @@ impl WatchPage {
                         }
                     }
                     Err(e) => {
-                        this.replies.insert(comment_id, Load::Error(e.to_string()));
+                        if append {
+                            toast(cx, crate::ui::friendly_error(&e.to_string()));
+                        } else {
+                            this.replies.insert(comment_id, Load::Error(e.to_string()));
+                        }
                     }
                 }
                 cx.notify();
@@ -1147,11 +1158,12 @@ impl WatchPage {
                                         }),
                                 )
                                 .child(
-                                    pill("lm-notes", Some("bookmark"), notes_label, cx)
-                                        .when(notes_open(), |d| {
-                                            d.bg(p.chip_active_bg).text_color(p.chip_active_fg)
-                                        })
-                                        .on_click(|_, _, cx| toggle_notes(cx)),
+                                    if notes_open() {
+                                        primary_pill("lm-notes", Some("bookmark"), notes_label, cx)
+                                    } else {
+                                        pill("lm-notes", Some("bookmark"), notes_label, cx)
+                                    }
+                                    .on_click(|_, _, cx| toggle_notes(cx)),
                                 ),
                         ),
                 )
@@ -2534,17 +2546,25 @@ impl WatchPage {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    pill("tr-follow", Some("locate-fixed"), "Follow", cx)
-                                        .when(self.transcript_follow, |d| {
-                                            d.bg(p.chip_active_bg).text_color(p.chip_active_fg)
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    if self.transcript_follow {
+                                        primary_pill(
+                                            "tr-follow",
+                                            Some("locate-fixed"),
+                                            "Follow",
+                                            cx,
+                                        )
+                                    } else {
+                                        pill("tr-follow", Some("locate-fixed"), "Follow", cx)
+                                    }
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.transcript_follow = !this.transcript_follow;
                                             if this.transcript_follow {
                                                 this.transcript_shown = None;
                                             }
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .when(tracks.len() > 1, |d| {
                                     let tracks = tracks.clone();

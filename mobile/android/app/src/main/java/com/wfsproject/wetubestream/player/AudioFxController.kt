@@ -1,91 +1,447 @@
 package com.wfsproject.wetubestream.player
 
 import android.media.AudioManager
+import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.PresetReverb
+import android.os.Build
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
- * Safely manages Android LoudnessEnhancer (Stable Volume + Audio Boost)
- * and Equalizer presets on the active ExoPlayer audio session.
+ * Snapshot of all audio FX & custom studio mixer controls shared between UI, PlayerController,
+ * and AudioFxController.
+ */
+data class AudioMixerState(
+    val preset: String = "flat",
+    val boostMb: Int = 0,
+    val stableVolume: Boolean = false,
+    val bands: List<Float> = List(AudioEqMath.BAND_COUNT) { 0f },
+    val preampDb: Float = 0f,
+    val bassDb: Float = 0f,
+    val trebleDb: Float = 0f,
+    val pitchSemitones: Float = 0f,
+    val surround: Int = 0,
+    val reverb: String = "none"
+) {
+    fun normalized(): AudioMixerState {
+        val normPreset = if (preset in VALID_PRESETS) preset else "flat"
+        val normBands = List(AudioEqMath.BAND_COUNT) { idx ->
+            val v = bands.getOrNull(idx) ?: 0f
+            if (v.isFinite()) v.coerceIn(-12f, 12f) else 0f
+        }
+        val normRev = if (reverb in VALID_REVERBS) reverb else "none"
+        return AudioMixerState(
+            preset = normPreset,
+            boostMb = boostMb.coerceIn(0, 1000),
+            stableVolume = stableVolume,
+            bands = normBands,
+            preampDb = if (preampDb.isFinite()) preampDb.coerceIn(-12f, 12f) else 0f,
+            bassDb = if (bassDb.isFinite()) bassDb.coerceIn(-12f, 12f) else 0f,
+            trebleDb = if (trebleDb.isFinite()) trebleDb.coerceIn(-12f, 12f) else 0f,
+            pitchSemitones = if (pitchSemitones.isFinite()) pitchSemitones.coerceIn(-12f, 12f) else 0f,
+            surround = surround.coerceIn(0, 100),
+            reverb = normRev
+        )
+    }
+
+    fun isCustomActive(): Boolean = preset == "custom"
+
+    fun hasActiveDsp(): Boolean {
+        val s = normalized()
+        if (s.preset != "flat") return true
+        return s.boostMb > 0 || s.stableVolume
+    }
+
+    companion object {
+        val VALID_PRESETS = setOf("flat", "bass", "voice", "cinema", "night", "custom")
+        val VALID_REVERBS = listOf("none", "studio", "room", "hall", "stadium")
+    }
+}
+
+/**
+ * Pure-Kotlin 10-band EQ math helpers (shared between DSP rendering, visual frequency response
+ * curve, and JVM unit tests without any Android framework dependency).
+ */
+object AudioEqMath {
+    const val BAND_COUNT = 10
+    val BAND_FREQS_HZ = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+    val BAND_CUTOFFS_HZ = floatArrayOf(44f, 88f, 177f, 354f, 707f, 1414f, 2828f, 5657f, 11314f, 20000f)
+    val BAND_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+
+    private val BASS_SHELF_WEIGHTS = floatArrayOf(1.0f, 0.72f, 0.35f, 0.1f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private val TREBLE_SHELF_WEIGHTS = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0.15f, 0.45f, 0.8f, 1.0f)
+
+    val CURVE_PRESETS: List<Pair<String, List<Float>>> = listOf(
+        "flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+        "pop" to listOf(-1.5f, 1.5f, 4.0f, 4.5f, 2.5f, 0.0f, -1.5f, -1.5f, 1.0f, 2.5f),
+        "rock" to listOf(4.5f, 3.5f, 2.0f, 0.5f, -1.5f, -1.0f, 1.5f, 3.5f, 4.5f, 4.0f),
+        "jazz" to listOf(3.0f, 2.0f, 1.0f, 2.0f, -1.5f, -1.5f, 0.0f, 1.5f, 3.0f, 3.5f),
+        "edm" to listOf(6.0f, 5.0f, 3.0f, 0.5f, -1.5f, 0.5f, 2.5f, 3.5f, 4.5f, 5.0f),
+        "acoustic" to listOf(3.0f, 2.5f, 1.5f, 0.5f, 2.0f, 2.0f, 3.0f, 3.5f, 3.0f, 2.0f),
+        "vocal" to listOf(-2.5f, -1.5f, 0.5f, 2.5f, 4.5f, 4.5f, 3.0f, 1.5f, 0.5f, -1.0f),
+        "deep_bass" to listOf(7.5f, 6.0f, 4.0f, 1.5f, 0.0f, -0.5f, 0.0f, 1.0f, 1.5f, 1.5f),
+        "bright" to listOf(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 6.0f, 6.5f)
+    )
+
+    fun effectiveBandGainsDb(state: AudioMixerState): FloatArray {
+        val s = state.normalized()
+        return when (s.preset) {
+            "bass" -> floatArrayOf(6.0f, 5.5f, 3.5f, 1.5f, 0.5f, 0.0f, -0.5f, -0.5f, 0.0f, 0.5f)
+            "voice" -> floatArrayOf(-3.5f, -2.5f, -1.0f, -1.5f, 1.5f, 3.5f, 4.5f, 4.0f, 2.0f, -1.0f)
+            "cinema" -> floatArrayOf(3.5f, 3.0f, 1.5f, 0.0f, -0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 2.5f)
+            "night" -> floatArrayOf(-4.0f, -3.5f, -1.5f, 0.0f, 1.5f, 2.5f, 3.5f, 2.5f, -1.0f, -2.5f)
+            "custom" -> FloatArray(BAND_COUNT) { idx ->
+                val raw = s.bands[idx] +
+                    s.bassDb * BASS_SHELF_WEIGHTS[idx] +
+                    s.trebleDb * TREBLE_SHELF_WEIGHTS[idx]
+                raw.coerceIn(-12f, 12f)
+            }
+            else -> FloatArray(BAND_COUNT) { 0f }
+        }
+    }
+
+    fun sampleCurveAtHz(bandsDb: FloatArray, freqHz: Float): Float {
+        if (bandsDb.isEmpty()) return 0f
+        if (bandsDb.size == 1 || freqHz <= BAND_FREQS_HZ[0]) return bandsDb[0]
+        val last = minOf(bandsDb.size - 1, BAND_FREQS_HZ.size - 1)
+        if (freqHz >= BAND_FREQS_HZ[last]) return bandsDb[last]
+
+        val targetLog = ln(freqHz.toDouble())
+        for (i in 0 until last) {
+            val f0 = BAND_FREQS_HZ[i]
+            val f1 = BAND_FREQS_HZ[i + 1]
+            if (freqHz >= f0 && freqHz <= f1) {
+                val l0 = ln(f0.toDouble())
+                val l1 = ln(f1.toDouble())
+                val t = if (l1 > l0) ((targetLog - l0) / (l1 - l0)).toFloat() else 0f
+                return bandsDb[i] + (bandsDb[i + 1] - bandsDb[i]) * t.coerceIn(0f, 1f)
+            }
+        }
+        return bandsDb[last]
+    }
+
+    fun semitonesToPitchFactor(semitones: Float): Float {
+        if (!semitones.isFinite() || abs(semitones) < 0.01f) return 1.0f
+        val clamped = semitones.coerceIn(-12f, 12f)
+        return 2.0.pow(clamped / 12.0).toFloat().coerceIn(0.5f, 2.0f)
+    }
+}
+
+/**
+ * Safely manages Android LoudnessEnhancer (Stable Volume + Audio Boost),
+ * DynamicsProcessing (10-band studio EQ + input preamp + soft limiter on API 28+),
+ * Equalizer fallback (for devices/emulators without DynamicsProcessing),
+ * BassBoost, Virtualizer (3D Surround), and PresetReverb on the active ExoPlayer session.
  */
 class AudioFxController {
     private var currentSessionId: Int = 0
     private var failedLoudnessSessionId: Int = 0
+    private var failedDpSessionId: Int = 0
     private var failedEqSessionId: Int = 0
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var equalizer: Equalizer? = null
+    private var failedBassSessionId: Int = 0
+    private var failedVirtSessionId: Int = 0
+    private var failedReverbAttempted: Boolean = false
 
-    private var lastPreset: String = "flat"
-    private var lastBoostMb: Int = 0
-    private var lastStableVolume: Boolean = false
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    @Suppress("DEPRECATION")
+    private var virtualizer: android.media.audiofx.Virtualizer? = null
+    private var presetReverb: PresetReverb? = null
+
+    private var lastState: AudioMixerState = AudioMixerState()
 
     fun attach(audioSessionId: Int) {
         if (audioSessionId <= 0 || audioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) return
         if (audioSessionId != currentSessionId) {
-            release()
+            releaseSessionEffects()
             currentSessionId = audioSessionId
         }
-        apply(lastPreset, lastBoostMb, lastStableVolume)
+        apply(lastState)
+    }
+
+    fun attachAndApply(audioSessionId: Int, state: AudioMixerState) {
+        if (audioSessionId > 0 && audioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE) {
+            if (audioSessionId != currentSessionId) {
+                releaseSessionEffects()
+                currentSessionId = audioSessionId
+            }
+        }
+        apply(state)
     }
 
     fun apply(preset: String, boostMb: Int, stableVolume: Boolean) {
-        lastPreset = preset
-        lastBoostMb = boostMb.coerceIn(0, 1000)
-        lastStableVolume = stableVolume
+        apply(
+            lastState.copy(
+                preset = preset,
+                boostMb = boostMb,
+                stableVolume = stableVolume
+            )
+        )
+    }
+
+    fun apply(state: AudioMixerState) {
+        val norm = state.normalized()
+        lastState = norm
 
         val session = currentSessionId
         if (session <= 0) return
 
-        val effectiveGain = ((if (stableVolume) 350 else 0) + lastBoostMb).coerceIn(0, 1200)
-        if (effectiveGain > 0 && loudnessEnhancer == null && session != failedLoudnessSessionId) {
-            runCatching { loudnessEnhancer = LoudnessEnhancer(session) }
-                .onFailure { failedLoudnessSessionId = session }
-        }
-        runCatching {
-            loudnessEnhancer?.let { le ->
-                le.setTargetGain(effectiveGain)
-                le.enabled = effectiveGain > 0
+        val effectiveGains = AudioEqMath.effectiveBandGainsDb(norm)
+        val hasEqCurves = effectiveGains.any { abs(it) >= 0.05f }
+        val hasPreamp = norm.isCustomActive() && abs(norm.preampDb) >= 0.05f
+        val wantCustomDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            norm.preset != "flat" &&
+            (hasEqCurves || hasPreamp)
+
+        var dpActive = false
+        if (wantCustomDp && dynamicsProcessing == null && session != failedDpSessionId) {
+            runCatching {
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2,
+                    true,
+                    AudioEqMath.BAND_COUNT,
+                    false,
+                    0,
+                    false,
+                    0,
+                    true
+                ).build()
+                dynamicsProcessing = DynamicsProcessing(0, session, cfg)
+            }.onFailure {
+                dynamicsProcessing = null
+                failedDpSessionId = session
             }
         }
+        runCatching {
+            dynamicsProcessing?.let { dp ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    if (wantCustomDp) {
+                        val eq = DynamicsProcessing.Eq(true, true, AudioEqMath.BAND_COUNT)
+                        for (b in 0 until AudioEqMath.BAND_COUNT) {
+                            eq.setBand(
+                                b,
+                                DynamicsProcessing.EqBand(
+                                    true,
+                                    AudioEqMath.BAND_CUTOFFS_HZ[b],
+                                    effectiveGains[b]
+                                )
+                            )
+                        }
+                        dp.setPreEqAllChannelsTo(eq)
+                        dp.setInputGainAllChannelsTo(if (norm.isCustomActive()) norm.preampDb else 0f)
+                        dp.setLimiterAllChannelsTo(
+                            DynamicsProcessing.Limiter(
+                                true,
+                                true,
+                                0,
+                                1.5f,
+                                60f,
+                                8f,
+                                -1.0f,
+                                0f
+                            )
+                        )
+                        dp.enabled = true
+                        dpActive = true
+                    } else {
+                        dp.enabled = false
+                    }
+                }
+            }
+        }.onFailure {
+            runCatching { dynamicsProcessing?.release() }
+            dynamicsProcessing = null
+            failedDpSessionId = session
+            dpActive = false
+        }
 
-        if (preset != "flat" && equalizer == null && session != failedEqSessionId) {
+        // Release Equalizer whenever DynamicsProcessing is active so two EQs are never allocated on one session.
+        if (dpActive && equalizer != null) {
+            runCatching { equalizer?.release() }
+            equalizer = null
+        }
+
+        // Equalizer fallback: only allocated on pre-API 28 or if DynamicsProcessing failed on this session.
+        val needFallbackEq = !dpActive &&
+            norm.preset != "flat" &&
+            hasEqCurves &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || session == failedDpSessionId)
+        if (needFallbackEq && equalizer == null && session != failedEqSessionId) {
             runCatching { equalizer = Equalizer(0, session) }
                 .onFailure { failedEqSessionId = session }
         }
         runCatching {
             equalizer?.let { eq ->
-                val bands = eq.numberOfBands.toInt()
-                if (bands <= 0) return@let
-                val range = eq.bandLevelRange
-                val minLvl = range[0].toInt()
-                val maxLvl = range[1].toInt()
-                val span = ((maxLvl - minLvl) / 2).coerceAtLeast(300)
-
-                val gains = when (preset) {
-                    "bass" -> floatArrayOf(0.55f, 0.35f, 0.05f, -0.05f, 0.0f)
-                    "voice" -> floatArrayOf(-0.25f, 0.05f, 0.45f, 0.40f, 0.15f)
-                    "cinema" -> floatArrayOf(0.35f, 0.15f, -0.10f, 0.20f, 0.40f)
-                    "night" -> floatArrayOf(-0.35f, -0.10f, 0.35f, 0.25f, -0.25f)
-                    else -> floatArrayOf(0f, 0f, 0f, 0f, 0f)
+                if (!needFallbackEq) {
+                    eq.enabled = false
+                } else {
+                    val bands = eq.numberOfBands.toInt()
+                    if (bands > 0) {
+                        val range = eq.bandLevelRange
+                        val minLvl = range[0].toInt()
+                        val maxLvl = range[1].toInt()
+                        eq.enabled = true
+                        for (b in 0 until bands) {
+                            val centerHz = eq.getCenterFreq(b.toShort()) / 1000f
+                            val gainDb = AudioEqMath.sampleCurveAtHz(effectiveGains, centerHz)
+                            val targetMb = (gainDb * 100f).roundToInt().coerceIn(minLvl, maxLvl).toShort()
+                            eq.setBandLevel(b.toShort(), targetMb)
+                        }
+                    }
                 }
+            }
+        }
 
-                eq.enabled = preset != "flat"
-                for (b in 0 until bands) {
-                    val idx = if (bands == 1) 2 else ((b.toFloat() / (bands - 1)) * 4f).toInt().coerceIn(0, 4)
-                    val target = (gains[idx] * span).toInt().coerceIn(minLvl, maxLvl).toShort()
-                    eq.setBandLevel(b.toShort(), target)
+        // LoudnessEnhancer handles Stable Volume + Volume Boost + fallback positive Preamp.
+        val fallbackPreampMb = if (!dpActive && norm.isCustomActive() && norm.preampDb > 0.05f) {
+            (norm.preampDb * 100f).roundToInt()
+        } else {
+            0
+        }
+        val effectiveBoost = ((if (norm.stableVolume) 350 else 0) + norm.boostMb + fallbackPreampMb)
+            .coerceIn(0, 1200)
+        if (effectiveBoost > 0 && loudnessEnhancer == null && session != failedLoudnessSessionId) {
+            runCatching { loudnessEnhancer = LoudnessEnhancer(session) }
+                .onFailure { failedLoudnessSessionId = session }
+        }
+        runCatching {
+            loudnessEnhancer?.let { le ->
+                le.setTargetGain(effectiveBoost)
+                le.enabled = effectiveBoost > 0
+            }
+        }
+
+        // Extra hardware BassBoost when user raises Custom Bass knob.
+        val wantBass = norm.isCustomActive() && norm.bassDb > 0.25f
+        if (wantBass && bassBoost == null && session != failedBassSessionId) {
+            runCatching { bassBoost = BassBoost(0, session) }
+                .onFailure { failedBassSessionId = session }
+        }
+        runCatching {
+            bassBoost?.let { bb ->
+                if (wantBass && bb.strengthSupported) {
+                    val scale = if (dpActive) 450f else 850f
+                    val strength = ((norm.bassDb / 12f) * scale).roundToInt().coerceIn(0, 1000).toShort()
+                    bb.setStrength(strength)
+                    bb.enabled = strength > 0
+                } else {
+                    bb.enabled = false
                 }
+            }
+        }
+
+        // 3D Surround via Android Virtualizer.
+        @Suppress("DEPRECATION")
+        val wantVirt = norm.isCustomActive() && norm.surround > 0
+        @Suppress("DEPRECATION")
+        if (wantVirt && virtualizer == null && session != failedVirtSessionId) {
+            runCatching { virtualizer = android.media.audiofx.Virtualizer(0, session) }
+                .onFailure { failedVirtSessionId = session }
+        }
+        @Suppress("DEPRECATION")
+        runCatching {
+            virtualizer?.let { virt ->
+                if (wantVirt && virt.strengthSupported) {
+                    val strength = (norm.surround.coerceIn(0, 100) * 10).toShort()
+                    virt.setStrength(strength)
+                    virt.enabled = strength > 0
+                } else {
+                    virt.enabled = false
+                }
+            }
+        }
+
+        // Aux PresetReverb (session 0, attached to ExoPlayer via setAuxEffectInfo).
+        val wantReverb = norm.isCustomActive() && norm.reverb != "none"
+        if (!wantReverb && presetReverb != null) {
+            runCatching {
+                presetReverb?.enabled = false
+                presetReverb?.release()
+            }
+            presetReverb = null
+        } else if (wantReverb && presetReverb == null && !failedReverbAttempted) {
+            runCatching { presetReverb = PresetReverb(0, 0) }
+                .onFailure {
+                    presetReverb = null
+                    failedReverbAttempted = true
+                }
+        }
+        if (wantReverb) {
+            runCatching {
+                presetReverb?.let { pr ->
+                    pr.preset = when (norm.reverb) {
+                        "studio" -> PresetReverb.PRESET_SMALLROOM
+                        "room" -> PresetReverb.PRESET_MEDIUMROOM
+                        "hall" -> PresetReverb.PRESET_MEDIUMHALL
+                        "stadium" -> PresetReverb.PRESET_LARGEHALL
+                        else -> PresetReverb.PRESET_NONE
+                    }
+                    pr.enabled = true
+                }
+            }.onFailure {
+                runCatching { presetReverb?.release() }
+                presetReverb = null
+                failedReverbAttempted = true
             }
         }
     }
 
-    fun release() {
+    fun disableReverb() {
+        lastState = lastState.copy(reverb = "none")
+        runCatching {
+            presetReverb?.enabled = false
+            presetReverb?.release()
+        }
+        presetReverb = null
+    }
+
+    fun activeAuxEffectId(): Int {
+        val pr = presetReverb ?: return NO_AUX_EFFECT_ID
+        val enabled = lastState.isCustomActive() && lastState.reverb != "none" && runCatching { pr.enabled }.getOrDefault(false)
+        return if (enabled) runCatching { pr.id }.getOrDefault(NO_AUX_EFFECT_ID) else NO_AUX_EFFECT_ID
+    }
+
+    fun activeAuxSendLevel(): Float {
+        return if (activeAuxEffectId() != NO_AUX_EFFECT_ID) 0.85f else 0f
+    }
+
+    companion object {
+        const val NO_AUX_EFFECT_ID = 0
+    }
+
+    private fun releaseSessionEffects() {
         runCatching { loudnessEnhancer?.release() }
+        runCatching { dynamicsProcessing?.release() }
         runCatching { equalizer?.release() }
+        runCatching { bassBoost?.release() }
+        @Suppress("DEPRECATION")
+        runCatching { virtualizer?.release() }
         loudnessEnhancer = null
+        dynamicsProcessing = null
         equalizer = null
+        bassBoost = null
+        virtualizer = null
         currentSessionId = 0
         failedLoudnessSessionId = 0
+        failedDpSessionId = 0
         failedEqSessionId = 0
+        failedBassSessionId = 0
+        failedVirtSessionId = 0
+        failedReverbAttempted = false
+    }
+
+    fun release() {
+        releaseSessionEffects()
+        runCatching { presetReverb?.release() }
+        presetReverb = null
+        failedReverbAttempted = false
     }
 }

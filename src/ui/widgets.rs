@@ -457,17 +457,17 @@ fn open_link(url: &str, window: &mut Window, cx: &mut App) {
     } else if let Some(h) = url.strip_prefix("st-handle:") {
         let url = format!("https://www.youtube.com/{}", crate::api::http::urldecode(h));
         cx.spawn(async move |cx| {
-            if let Ok(crate::api::innertube::ResolvedUrl::Channel(id)) =
-                blocking(move || crate::api::innertube::resolve_url(&url)).await
-            {
-                cx.update(|cx| {
+            let resolved = blocking(move || crate::api::innertube::resolve_url(&url)).await;
+            cx.update(|cx| match resolved {
+                Ok(crate::api::innertube::ResolvedUrl::Channel(id)) => {
                     if let Some(w) = crate::ui::app::main_window(cx) {
                         let _ = w.update(cx, |_, window, cx| {
                             crate::ui::app::navigate(crate::ui::app::Route::Channel(id), window, cx)
                         });
                     }
-                });
-            }
+                }
+                _ => toast(cx, "Could not open channel"),
+            });
         })
         .detach();
     } else if let Some(r) = crate::api::innertube::parse_youtube_url(url) {

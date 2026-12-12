@@ -226,12 +226,14 @@ class MainActivity : ComponentActivity() {
                 loadCore()
             }
 
+            val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+            val isTabletLayout = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletConfig)
             val darkTheme = when (settings.theme) {
                 "light" -> false
                 "dark" -> true
                 else -> isSystemInDarkTheme()
             }
-            val darkStatus = darkTheme || watchOpenState || shortsActiveState
+            val darkStatus = darkTheme || shortsActiveState || fullscreenState || (watchOpenState && !isTabletLayout)
             val darkNav = darkTheme || fullscreenState || shortsActiveState
             LaunchedEffect(darkStatus, darkNav) {
                 enableEdgeToEdge(
@@ -444,11 +446,11 @@ class MainActivity : ComponentActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_J -> {
-                        playerController.seekByMs(-10_000L)
+                        playerController.seekByMs(-playerController.seekStepMs)
                         return true
                     }
                     KeyEvent.KEYCODE_L -> {
-                        playerController.seekByMs(10_000L)
+                        playerController.seekByMs(playerController.seekStepMs)
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> if (watchOpenState) {

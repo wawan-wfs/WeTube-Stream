@@ -10,6 +10,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -71,12 +72,23 @@ fun WeTubeTheme(
         "dark" -> true
         else -> isSystemInDarkTheme()
     }
-    val accent = Color((0xFF000000L or (accentHex and 0xFFFFFFL)).toInt())
-    val onAccent = if (accentHex == 0x3EA6FFL || accentHex == 0xFFA000L || accentHex == 0x00BFA5L) {
+    val rawAccent = accentHex and 0xFFFFFFL
+    val darkAccent = Color((0xFF000000L or rawAccent).toInt())
+    val darkOnAccent = if (rawAccent == 0x3EA6FFL || rawAccent == 0xFFA000L || rawAccent == 0x00BFA5L) {
         Color(0xFF0B0B0D)
     } else {
         Color.White
     }
+    // Darken bright accents on light surfaces so primary text & buttons maintain >= 4.5:1 WCAG AA contrast.
+    val lightAccent = when (rawAccent) {
+        0x3EA6FFL -> Color(0xFF0B6BCB)
+        0x00BFA5L -> Color(0xFF00796B)
+        0xFFA000L -> Color(0xFFAD5F00)
+        0x2BA640L -> Color(0xFF1E7E34)
+        0xFF0033L -> Color(0xFFD5002B)
+        else -> darkAccent
+    }
+    val lightOnAccent = Color.White
 
     val scheme = if (dynamicColor && !highContrast && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val ctx = LocalContext.current
@@ -85,6 +97,7 @@ fun WeTubeTheme(
             dynamic.copy(
                 background = Color.Black,
                 surface = Color.Black,
+                surfaceContainerLowest = Color.Black,
                 surfaceContainerLow = Color.Black
             )
         } else {
@@ -95,13 +108,15 @@ fun WeTubeTheme(
         val surf = if (oledBlack) Color.Black else YouTubeColors.DarkSurface
         val surf2 = if (oledBlack) Color(0xFF1A1A1A) else YouTubeColors.DarkChip
         val elev = if (oledBlack) Color(0xFF121212) else YouTubeColors.DarkSurfaceElevated
+        val containerHighest = if (oledBlack) Color(0xFF222226) else Color(0xFF2E2E32)
+        val tintedContainer = darkAccent.copy(alpha = 0.22f).compositeOver(surf)
         darkColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            primaryContainer = surf2,
+            primary = darkAccent,
+            onPrimary = darkOnAccent,
+            primaryContainer = tintedContainer,
             onPrimaryContainer = YouTubeColors.DarkTextPrimary,
-            secondary = accent,
-            onSecondary = onAccent,
+            secondary = darkAccent,
+            onSecondary = darkOnAccent,
             secondaryContainer = surf2,
             onSecondaryContainer = YouTubeColors.DarkTextPrimary,
             background = bg,
@@ -110,31 +125,43 @@ fun WeTubeTheme(
             onSurface = YouTubeColors.DarkTextPrimary,
             surfaceVariant = surf2,
             onSurfaceVariant = if (highContrast) Color(0xFFDCDCE2) else YouTubeColors.DarkTextSecondary,
+            surfaceContainerLowest = bg,
             surfaceContainerLow = bg,
             surfaceContainer = elev,
             surfaceContainerHigh = surf2,
-            outline = if (highContrast) Color(0xFF646470) else YouTubeColors.DarkDivider
+            surfaceContainerHighest = containerHighest,
+            outline = if (highContrast) Color(0xFF646470) else YouTubeColors.DarkDivider,
+            outlineVariant = if (highContrast) Color(0xFF4C4C56) else Color(0xFF333338),
+            inverseSurface = YouTubeColors.LightSurfaceElevated,
+            inverseOnSurface = YouTubeColors.LightTextPrimary
         )
     } else {
+        val surf = YouTubeColors.LightSurface
+        val tintedContainer = lightAccent.copy(alpha = 0.14f).compositeOver(surf)
         lightColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            primaryContainer = YouTubeColors.LightChip,
+            primary = lightAccent,
+            onPrimary = lightOnAccent,
+            primaryContainer = tintedContainer,
             onPrimaryContainer = YouTubeColors.LightTextPrimary,
-            secondary = accent,
-            onSecondary = onAccent,
+            secondary = lightAccent,
+            onSecondary = lightOnAccent,
             secondaryContainer = YouTubeColors.LightChip,
             onSecondaryContainer = YouTubeColors.LightTextPrimary,
             background = YouTubeColors.LightBg,
             onBackground = YouTubeColors.LightTextPrimary,
-            surface = YouTubeColors.LightSurface,
+            surface = surf,
             onSurface = YouTubeColors.LightTextPrimary,
             surfaceVariant = YouTubeColors.LightChip,
             onSurfaceVariant = if (highContrast) Color(0xFF282828) else YouTubeColors.LightTextSecondary,
+            surfaceContainerLowest = YouTubeColors.LightBg,
             surfaceContainerLow = YouTubeColors.LightBg,
             surfaceContainer = YouTubeColors.LightSurfaceElevated,
             surfaceContainerHigh = YouTubeColors.LightChip,
-            outline = if (highContrast) Color(0xFF848494) else YouTubeColors.LightDivider
+            surfaceContainerHighest = Color(0xFFEAECEF),
+            outline = if (highContrast) Color(0xFF848494) else YouTubeColors.LightDivider,
+            outlineVariant = if (highContrast) Color(0xFF9A9AA8) else Color(0xFFDADDE2),
+            inverseSurface = YouTubeColors.DarkSurfaceElevated,
+            inverseOnSurface = YouTubeColors.DarkTextPrimary
         )
     }
 

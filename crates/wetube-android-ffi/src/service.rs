@@ -344,6 +344,30 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.sb_min_duration",
     "mobile.hide_upcoming",
     "mobile.save_search_history",
+    "mobile.eq_custom",
+    "mobile.eq_mixer_title",
+    "mobile.eq_preamp",
+    "mobile.eq_bass_knob",
+    "mobile.eq_treble_knob",
+    "mobile.eq_pitch",
+    "mobile.eq_surround",
+    "mobile.eq_reverb",
+    "mobile.eq_reverb_none",
+    "mobile.eq_reverb_studio",
+    "mobile.eq_reverb_room",
+    "mobile.eq_reverb_hall",
+    "mobile.eq_reverb_stadium",
+    "mobile.eq_curves",
+    "mobile.eq_curve_pop",
+    "mobile.eq_curve_rock",
+    "mobile.eq_curve_jazz",
+    "mobile.eq_curve_edm",
+    "mobile.eq_curve_acoustic",
+    "mobile.eq_curve_vocal",
+    "mobile.eq_curve_deep_bass",
+    "mobile.eq_curve_bright",
+    "mobile.eq_reset",
+    "mobile.eq_bands_hint",
 ];
 
 #[derive(Serialize)]
@@ -395,6 +419,13 @@ pub struct SettingsDto {
     pub stable_volume: bool,
     pub audio_preset: String,
     pub audio_boost_mb: i32,
+    pub eq_custom_bands: Vec<f32>,
+    pub eq_preamp_db: f32,
+    pub eq_bass_db: f32,
+    pub eq_treble_db: f32,
+    pub eq_pitch_semitones: f32,
+    pub eq_surround: i32,
+    pub eq_reverb: String,
     pub jump_ahead: bool,
     pub resume_playback: bool,
     pub check_updates: bool,
@@ -464,6 +495,13 @@ fn current_settings_dto() -> SettingsDto {
         stable_volume: s.stable_volume,
         audio_preset: s.audio_preset.clone(),
         audio_boost_mb: s.audio_boost_mb,
+        eq_custom_bands: s.eq_custom_bands.clone(),
+        eq_preamp_db: s.eq_preamp_db,
+        eq_bass_db: s.eq_bass_db,
+        eq_treble_db: s.eq_treble_db,
+        eq_pitch_semitones: s.eq_pitch_semitones,
+        eq_surround: s.eq_surround,
+        eq_reverb: s.eq_reverb.clone(),
         jump_ahead: s.jump_ahead,
         resume_playback: s.resume_playback,
         check_updates: s.check_updates,
@@ -1930,6 +1968,13 @@ pub struct SettingsPatch {
     pub stable_volume: Option<bool>,
     pub audio_preset: Option<String>,
     pub audio_boost_mb: Option<i32>,
+    pub eq_custom_bands: Option<Vec<f32>>,
+    pub eq_preamp_db: Option<f32>,
+    pub eq_bass_db: Option<f32>,
+    pub eq_treble_db: Option<f32>,
+    pub eq_pitch_semitones: Option<f32>,
+    pub eq_surround: Option<i32>,
+    pub eq_reverb: Option<String>,
     pub jump_ahead: Option<bool>,
     pub resume_playback: Option<bool>,
     pub check_updates: Option<bool>,
@@ -2054,12 +2099,47 @@ pub fn update_settings_patch(patch_json: &str) -> String {
             s.stable_volume = v;
         }
         if let Some(ap) = patch.audio_preset
-            && matches!(ap.as_str(), "flat" | "bass" | "voice" | "cinema" | "night")
+            && matches!(
+                ap.as_str(),
+                "flat" | "bass" | "voice" | "cinema" | "night" | "custom"
+            )
         {
             s.audio_preset = ap;
         }
         if let Some(v) = patch.audio_boost_mb {
             s.audio_boost_mb = v.clamp(0, 1000);
+        }
+        if let Some(mut bands) = patch.eq_custom_bands {
+            store::sanitize_eq_bands(&mut bands);
+            s.eq_custom_bands = bands;
+        }
+        if let Some(v) = patch.eq_preamp_db
+            && v.is_finite()
+        {
+            s.eq_preamp_db = store::sanitize_eq_db(v);
+        }
+        if let Some(v) = patch.eq_bass_db
+            && v.is_finite()
+        {
+            s.eq_bass_db = store::sanitize_eq_db(v);
+        }
+        if let Some(v) = patch.eq_treble_db
+            && v.is_finite()
+        {
+            s.eq_treble_db = store::sanitize_eq_db(v);
+        }
+        if let Some(v) = patch.eq_pitch_semitones
+            && v.is_finite()
+        {
+            s.eq_pitch_semitones = store::sanitize_eq_db(v);
+        }
+        if let Some(v) = patch.eq_surround {
+            s.eq_surround = v.clamp(0, 100);
+        }
+        if let Some(rev) = patch.eq_reverb
+            && store::EQ_REVERB_MODES.contains(&rev.as_str())
+        {
+            s.eq_reverb = rev;
         }
         if let Some(v) = patch.jump_ahead {
             s.jump_ahead = v;
@@ -3102,6 +3182,43 @@ mod tests {
 
         let bad: Value = serde_json::from_str(&update_settings_patch("not json")).unwrap();
         assert_eq!(bad["ok"], false);
+    }
+
+    #[test]
+    fn settings_patch_sanitizes_custom_eq_mixer_fields() {
+        ensure_test_dir();
+        let res: Value = serde_json::from_str(&update_settings_patch(
+            r#"{
+                "audio_preset": "custom",
+                "eq_custom_bands": [-18.0, 4.5, 22.0],
+                "eq_preamp_db": -16.0,
+                "eq_bass_db": 15.0,
+                "eq_treble_db": -15.0,
+                "eq_pitch_semitones": 20.0,
+                "eq_surround": 140,
+                "eq_reverb": "hall"
+            }"#,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["data"]["audio_preset"], "custom");
+        let bands = res["data"]["eq_custom_bands"].as_array().unwrap();
+        assert_eq!(bands.len(), store::EQ_BAND_COUNT);
+        assert_eq!(bands[0].as_f64().unwrap(), -12.0);
+        assert_eq!(bands[1].as_f64().unwrap(), 4.5);
+        assert_eq!(bands[2].as_f64().unwrap(), 12.0);
+        assert_eq!(bands[9].as_f64().unwrap(), 0.0);
+        assert_eq!(res["data"]["eq_preamp_db"].as_f64().unwrap(), -12.0);
+        assert_eq!(res["data"]["eq_bass_db"].as_f64().unwrap(), 12.0);
+        assert_eq!(res["data"]["eq_treble_db"].as_f64().unwrap(), -12.0);
+        assert_eq!(res["data"]["eq_pitch_semitones"].as_f64().unwrap(), 12.0);
+        assert_eq!(res["data"]["eq_surround"], 100);
+        assert_eq!(res["data"]["eq_reverb"], "hall");
+
+        let bad_rev: Value =
+            serde_json::from_str(&update_settings_patch(r#"{"eq_reverb":"cathedral"}"#)).unwrap();
+        assert_eq!(bad_rev["ok"], true);
+        assert_eq!(bad_rev["data"]["eq_reverb"], "hall");
     }
 
     #[test]
