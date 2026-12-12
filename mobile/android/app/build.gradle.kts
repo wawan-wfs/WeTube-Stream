@@ -13,8 +13,8 @@ android {
         applicationId = "com.wfsproject.wetubestream"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.9.0-alpha"
+        versionCode = 6
+        versionName = "0.10.0-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
