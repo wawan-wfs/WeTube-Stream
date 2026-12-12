@@ -3140,7 +3140,9 @@ pub fn get_shorts_feed(continuation: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
+
+    static SETTINGS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn ensure_test_dir() {
         static INIT: OnceLock<()> = OnceLock::new();
@@ -3170,7 +3172,9 @@ mod tests {
 
     #[test]
     fn settings_patch_updates_language_and_theme_safely() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
+        let prev = store::settings_snapshot();
         let res: Value = serde_json::from_str(&update_settings_patch(
             r#"{"ui_language":"id","theme":"dark","oled_black":true,"audio_boost_mb":1500}"#,
         ))
@@ -3182,11 +3186,14 @@ mod tests {
 
         let bad: Value = serde_json::from_str(&update_settings_patch("not json")).unwrap();
         assert_eq!(bad["ok"], false);
+        store::update_settings(|s| *s = prev.as_ref().clone());
     }
 
     #[test]
     fn settings_patch_sanitizes_custom_eq_mixer_fields() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
+        let prev = store::settings_snapshot();
         let res: Value = serde_json::from_str(&update_settings_patch(
             r#"{
                 "audio_preset": "custom",
@@ -3219,6 +3226,7 @@ mod tests {
             serde_json::from_str(&update_settings_patch(r#"{"eq_reverb":"cathedral"}"#)).unwrap();
         assert_eq!(bad_rev["ok"], true);
         assert_eq!(bad_rev["data"]["eq_reverb"], "hall");
+        store::update_settings(|s| *s = prev.as_ref().clone());
     }
 
     #[test]
@@ -3319,7 +3327,9 @@ mod tests {
 
     #[test]
     fn profile_rename_channel_speed_and_extended_patch_work() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
+        let prev = store::settings_snapshot();
         let created: Value = serde_json::from_str(&create_profile("Gaming", 0xFF0033)).unwrap();
         let pid = created["data"]["id"].as_i64().unwrap();
         let renamed: Value = serde_json::from_str(&rename_profile(pid, "Pro Gaming")).unwrap();
@@ -3350,10 +3360,12 @@ mod tests {
         assert_eq!(patched["data"]["hide_related"], true);
         assert_eq!(patched["data"]["caption_size"], 140);
         assert_eq!(patched["data"]["sb_actions"]["sponsor"], "ask");
+        store::update_settings(|s| *s = prev.as_ref().clone());
     }
 
     #[test]
     fn partial_video_item_and_watched_filter_and_caption_scale_work() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
         // Simulates Kotlin Json(encodeDefaults = false) omitting default booleans
         let minimal_json = r#"{"id":"partVid1234","title":"Partial Video","channel_name":"Chan"}"#;
@@ -3414,6 +3426,7 @@ mod tests {
 
     #[test]
     fn wave12_and_wave13_ffi_guards_and_new_endpoints_work() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
 
         // get_home_feed invalid index
@@ -3530,6 +3543,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_ids_and_roundtrips_parity_settings() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ensure_test_dir();
 
         let empty_prog: Value = serde_json::from_str(&record_progress("{}", 10.0, 100.0)).unwrap();

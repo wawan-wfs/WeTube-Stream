@@ -818,16 +818,13 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static QUITTING: AtomicBool = AtomicBool::new(false);
-    static MEDIA_KEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 
     pub fn start() -> Option<UnboundedReceiver<DesktopEvent>> {
         None
     }
 
     pub fn set_main_window(_window: &Window) {}
-    pub fn sync_settings(_tray_enabled: bool, media_keys_enabled: bool, _accent: u32) {
-        MEDIA_KEYS_ENABLED.store(media_keys_enabled, Ordering::Relaxed);
-    }
+    pub fn sync_settings(_tray_enabled: bool, _media_keys_enabled: bool, _accent: u32) {}
     pub fn set_tray_tooltip(_text: &str) {}
     pub fn set_taskbar_progress(_fraction: Option<f32>, _error: bool) {}
     pub fn hide_main_window(_window: &Window) {}
@@ -839,7 +836,6 @@ mod win {
         QUITTING.store(true, Ordering::SeqCst);
     }
     pub fn is_quitting() -> bool {
-        let _ = MEDIA_KEYS_ENABLED.load(Ordering::Relaxed);
         QUITTING.load(Ordering::Relaxed)
     }
     pub fn shutdown() {
@@ -855,15 +851,12 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static QUITTING: AtomicBool = AtomicBool::new(false);
-    static MEDIA_KEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 
     pub fn start() -> Option<UnboundedReceiver<DesktopEvent>> {
         None
     }
     pub fn set_main_window(_window: &Window) {}
-    pub fn sync_settings(_tray_enabled: bool, media_keys_enabled: bool, _accent: u32) {
-        MEDIA_KEYS_ENABLED.store(media_keys_enabled, Ordering::Relaxed);
-    }
+    pub fn sync_settings(_tray_enabled: bool, _media_keys_enabled: bool, _accent: u32) {}
     pub fn set_tray_tooltip(_text: &str) {}
     pub fn set_taskbar_progress(_fraction: Option<f32>, _error: bool) {}
     pub fn hide_main_window(_window: &Window) {}

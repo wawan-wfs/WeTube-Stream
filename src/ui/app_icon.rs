@@ -123,6 +123,10 @@ pub fn apply(cx: &mut App) {
         let _ = cx;
         update_menu_icon(accent);
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (cx, accent);
+    }
 }
 
 #[cfg(windows)]
@@ -258,7 +262,7 @@ fn update_menu_icon(accent: u32) {
     let Some(base) = dirs::data_dir() else { return };
     let dir = base.join("icons/hicolor/256x256/apps");
     let path = dir.join("wetube-stream.png");
-    if std::fs::read(&path).map(|b| b == png).unwrap_or(false) {
+    if std::fs::read(&path).is_ok_and(|b| b == png) {
         return;
     }
     let _ = std::fs::create_dir_all(&dir);

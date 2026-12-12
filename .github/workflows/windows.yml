@@ -46,7 +46,7 @@ jobs:
       - name: Format & Clippy
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --exclude wetube-android-ffi --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
 
       # libmpv is loaded at runtime, so building and testing don't need it
       - name: Build

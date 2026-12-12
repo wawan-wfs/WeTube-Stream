@@ -625,7 +625,12 @@ impl Mpv {
         lib()
             .ok()
             .and_then(|(_, f)| f.client_api_version)
-            .map(|fun| unsafe { fun() as u64 })
+            .map(|fun| {
+                #[allow(clippy::unnecessary_cast)]
+                unsafe {
+                    fun() as u64
+                }
+            })
             .unwrap_or(0)
     }
 
