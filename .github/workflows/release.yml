@@ -1,9 +1,9 @@
 name: Release
 
-# Builds every download in public on GitHub's runners, then puts them on a draft
-# release together with SHA256SUMS.txt and a signed build provenance attestation
-# for each file. Publishing the draft is left to a maintainer; once published,
-# immutable releases keep the files from being changed.
+# Builds every download in public on GitHub's runners, stages them on a draft
+# release with SHA256SUMS.txt and a signed build provenance attestation for each
+# file, verifies all 15 uploaded assets, then publishes the release automatically
+# (keeping pre-release versions marked as Pre-release).
 #
 # Start it by pushing a version tag (git tag v0.7.3-alpha && git push origin v0.7.3-alpha)
 # or from the Actions tab, choosing the tag under "Use workflow from".
@@ -171,7 +171,7 @@ jobs:
         with:
           subject-path: "dist/*"
 
-      - name: Draft release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -179,7 +179,13 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           pre=()
-          case "$VERSION" in *-*) pre=(--prerelease) ;; esac
+          expect_pre="false"
+          case "$VERSION" in
+            *-*)
+              pre=(--prerelease)
+              expect_pre="true"
+              ;;
+          esac
           notes_file=".github/release-notes/$TAG.md"
           notes=(--generate-notes)
           if [ -f "$notes_file" ]; then
@@ -200,17 +206,28 @@ jobs:
               --title "WeTube Stream $VERSION" "${notes[@]}"
           fi
 
-          # Confirm draft state and each individual asset name after upload.
+          # Confirm draft state and each individual asset name after upload before publishing.
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > actual-assets.txt
           (cd dist && printf '%s\n' *) | LC_ALL=C sort > expected-assets.txt
           diff -u expected-assets.txt actual-assets.txt
           test "$(wc -l < actual-assets.txt)" -eq 15
 
+          if [ "$expect_pre" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease \
+              --title "WeTube Stream $VERSION"
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false \
+              --title "WeTube Stream $VERSION"
+          fi
+
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          test "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = "$expect_pre"
+
           {
-            echo "### Draft release $TAG is ready"
+            echo "### Release $TAG published (prerelease=$expect_pre)"
             echo
-            echo "Check the notes and publish it from the Releases page."
+            echo "All 15 release assets verified and published."
             echo
             echo '```'
             cat dist/SHA256SUMS.txt
