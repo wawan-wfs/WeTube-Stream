@@ -17,6 +17,7 @@ pub enum DesktopEvent {
 }
 
 /// Normalizes and truncates tray tooltip text to fit Win32 NOTIFYICONDATAW (128 UTF-16 code units).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn truncate_tray_tip(text: &str) -> String {
     let cleaned: String = text
         .chars()
@@ -43,6 +44,7 @@ pub fn truncate_tray_tip(text: &str) -> String {
 }
 
 /// Converts a 0.0..=1.0 progress fraction to taskbar progress units out of 1000.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn taskbar_progress_units(fraction: f32) -> u64 {
     if !fraction.is_finite() {
         return 0;

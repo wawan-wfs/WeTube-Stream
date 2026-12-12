@@ -6762,6 +6762,7 @@ impl Render for AppView {
 }
 
 /// Maximizes, or restores a maximized window.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn toggle_maximize(window: &mut Window) {
     if !window.is_maximized() {
         window.zoom_window();
