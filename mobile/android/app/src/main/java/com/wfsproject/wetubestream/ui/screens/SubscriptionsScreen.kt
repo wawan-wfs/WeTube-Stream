@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +76,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -131,6 +135,7 @@ fun SubscriptionsScreen(
     var loading by remember { mutableStateOf(!loadedOnce) }
     var refreshing by remember { mutableStateOf(false) }
     var feedError by remember { mutableStateOf<String?>(null) }
+    var loadGen by remember { mutableIntStateOf(0) }
     val pullRefreshState = rememberPullToRefreshState()
 
     fun loadProfilesAndHistory() {
@@ -148,21 +153,30 @@ fun SubscriptionsScreen(
     }
 
     fun load(refresh: Boolean) {
+        val gen = ++loadGen
         scope.launch {
             try {
                 if (refresh) refreshing = true else if (!loadedOnce) loading = true
                 feedError = null
                 var latestSubs = subs
                 var latestFeed = feed
+                var feedOk = false
                 WeTubeRepository.getSubscriptions().onSuccess { latestSubs = it }
                 WeTubeRepository.getSubscriptionsFeed(refresh).fold(
-                    onSuccess = { latestFeed = it.distinctBy { v -> v.id } },
+                    onSuccess = {
+                        latestFeed = it.distinctBy { v -> v.id }
+                        feedOk = true
+                    },
                     onFailure = { feedError = it.message ?: "Failed to load" }
                 )
-                onUpdateSubsCache(latestSubs.distinctBy { it.channelId }, latestFeed)
+                if (gen == loadGen && feedOk) {
+                    onUpdateSubsCache(latestSubs.distinctBy { it.channelId }, latestFeed)
+                }
             } finally {
-                loading = false
-                refreshing = false
+                if (gen == loadGen) {
+                    loading = false
+                    refreshing = false
+                }
             }
         }
     }
@@ -495,13 +509,15 @@ fun SubscriptionsScreen(
             headerContent(12.dp)
         }
 
-        val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
+        val tabletCfg = LocalTabletUiConfig.current
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
         when {
             loading -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val skelCols = TabletUiPrefs.resolveFeedColumns(
                     maxWidthDp = maxWidth.value.toInt(),
                     isTablet = isTabletMode,
-                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                    cfg = tabletCfg
                 )
                 if (skelCols == 1) {
                     LazyColumn(
@@ -543,7 +559,7 @@ fun SubscriptionsScreen(
                 val cols = TabletUiPrefs.resolveFeedColumns(
                     maxWidthDp = maxWidth.value.toInt(),
                     isTablet = isTabletMode,
-                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                    cfg = tabletCfg
                 )
                 PullToRefreshBox(
                     state = pullRefreshState,

@@ -811,7 +811,7 @@ impl Render for DownloadsPage {
                                     .gap_3()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(icon("music").size_5().text_color(p.accent))
+                                    .child(icon("music").size_5().text_color(p.accent_fg))
                                     .child(
                                         div()
                                             .flex()
@@ -828,7 +828,7 @@ impl Render for DownloadsPage {
                                     .gap_1()
                                     .child(
                                         icon_button(SharedString::from(format!("mgfav-{idx}")), "heart", cx)
-                                            .when(is_fav, |b| b.text_color(p.accent).bg(p.chip))
+                                            .when(is_fav, |b| b.text_color(p.accent_fg).bg(p.chip))
                                             .tooltip(|w, cx| {
                                                 gpui_kit::component::tooltip::Tooltip::new(
                                                     "Toggle favorite",

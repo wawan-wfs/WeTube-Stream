@@ -59,15 +59,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.OnlinePlaylistPayload
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -135,9 +139,10 @@ fun PlaylistScreen(
                     if (gen == loadGen) {
                         payload = payload?.let { cur ->
                             val seen = cur.videos.map { it.id }.toHashSet()
+                            val added = more.videos.filter { it.id !in seen }.distinctBy { it.id }
                             cur.copy(
-                                videos = cur.videos + more.videos.filter { it.id !in seen },
-                                continuation = more.continuation
+                                videos = cur.videos + added,
+                                continuation = if (added.isEmpty() && more.continuation == tok) null else more.continuation
                             )
                         }
                         loadingMore = false
@@ -266,16 +271,21 @@ fun PlaylistScreen(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.clickable(enabled = !info.channelId.isNullOrBlank()) {
-                                            info.channelId?.let(onOpenChannel)
-                                        }
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable(enabled = !info.channelId.isNullOrBlank()) {
+                                                info.channelId?.let(onOpenChannel)
+                                            }
                                     )
                                     Text(" • ", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Text(
                                     info.videoCountText ?: "${pl.videos.size} videos",
                                     fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
                             if (pl.description.isNotBlank()) {
@@ -364,13 +374,17 @@ fun PlaylistScreen(
                         }
                     }
 
+                    val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
+                    val tabletCfg = LocalTabletUiConfig.current
+                    val screenCfg = LocalConfiguration.current
+                    val isTabletMode = TabletUiPrefs.resolveIsTablet(screenCfg.screenWidthDp, screenCfg.screenHeightDp, tabletCfg)
                     @Composable
                     fun PlaylistVideosList(cols: Int, includeHeader: Boolean, modifier: Modifier) {
                         val chunks = remember(pl.videos, cols) { pl.videos.withIndex().toList().chunked(cols) }
                         LazyColumn(
                             state = listState,
                             modifier = modifier.navigationBarsPadding(),
-                            contentPadding = PaddingValues(top = if (includeHeader) 0.dp else 10.dp, bottom = 104.dp)
+                            contentPadding = PaddingValues(top = if (includeHeader) 0.dp else 10.dp, bottom = listBottomPad)
                         ) {
                             if (includeHeader) {
                                 item {
@@ -470,7 +484,7 @@ fun PlaylistScreen(
                     }
 
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val isTwoPane = maxWidth >= 840.dp
+                        val isTwoPane = tabletCfg.layoutMode != "phone" && maxWidth >= 840.dp
                         if (isTwoPane) {
                             val listCols = if (maxWidth >= 1120.dp) 2 else 1
                             Row(modifier = Modifier.fillMaxSize()) {
@@ -480,7 +494,7 @@ fun PlaylistScreen(
                                         .fillMaxHeight()
                                         .verticalScroll(rememberScrollState())
                                         .navigationBarsPadding()
-                                        .padding(bottom = 120.dp)
+                                        .padding(bottom = listBottomPad)
                                 ) {
                                     PlaylistHeaderContent()
                                 }
@@ -492,7 +506,7 @@ fun PlaylistScreen(
                                 )
                             }
                         } else {
-                            val listCols = if (maxWidth >= 600.dp) 2 else 1
+                            val listCols = TabletUiPrefs.resolveFeedColumns(maxWidth.value.toInt(), isTabletMode, tabletCfg).coerceAtMost(2)
                             PlaylistVideosList(
                                 cols = listCols,
                                 includeHeader = true,

@@ -66,6 +66,7 @@ class AppUpdater(private val appContext: Context) {
         const val RELEASES_URL = "$REPO_URL/releases"
         private const val PREFS = "wetube_updater"
         private const val KEY_SKIPPED_TAG = "skipped_tag"
+        private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates"
 
         internal fun compareVersions(a: String, b: String): Int {
             val pa = parseVersion(a)
@@ -170,6 +171,13 @@ class AppUpdater(private val appContext: Context) {
     var showUpdateDialog by mutableStateOf(false)
     var pendingApkFile by mutableStateOf<File?>(null)
         private set
+    var autoDownloadUpdates by mutableStateOf(prefs.getBoolean(KEY_AUTO_DOWNLOAD_UPDATES, false))
+        private set
+
+    fun updateAutoDownloadUpdates(enabled: Boolean) {
+        autoDownloadUpdates = enabled
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled).apply()
+    }
 
     val devicePrimaryAbi: String
         get() = Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() } ?: "universal"
@@ -191,10 +199,14 @@ class AppUpdater(private val appContext: Context) {
             res.fold(
                 onSuccess = { (latestTag, release) ->
                     if (release != null) {
-                        status = AndroidUpdateStatus.Available(release)
                         val skipped = prefs.getString(KEY_SKIPPED_TAG, null)
-                        if (manual || skipped != release.tag) {
-                            showUpdateDialog = true
+                        if (!manual && autoDownloadUpdates && skipped != release.tag && release.asset != null) {
+                            downloadAndInstall(release, autoLaunchInstaller = false)
+                        } else {
+                            status = AndroidUpdateStatus.Available(release)
+                            if (manual || skipped != release.tag) {
+                                showUpdateDialog = true
+                            }
                         }
                     } else {
                         status = AndroidUpdateStatus.UpToDate(latestTag)
@@ -216,7 +228,7 @@ class AppUpdater(private val appContext: Context) {
         showUpdateDialog = false
     }
 
-    fun downloadAndInstall(release: AndroidReleaseInfo) {
+    fun downloadAndInstall(release: AndroidReleaseInfo, autoLaunchInstaller: Boolean = true) {
         if (status is AndroidUpdateStatus.Downloading) return
         val existing = (status as? AndroidUpdateStatus.ReadyToInstall)?.takeIf {
             it.release.tag == release.tag && it.apkFile.exists()
@@ -256,7 +268,11 @@ class AppUpdater(private val appContext: Context) {
                     prefs.edit().remove(KEY_SKIPPED_TAG).apply()
                     pendingApkFile = file
                     status = AndroidUpdateStatus.ReadyToInstall(release, file)
-                    launchApkInstaller(file, release)
+                    if (autoLaunchInstaller) {
+                        launchApkInstaller(file, release)
+                    } else {
+                        showUpdateDialog = true
+                    }
                 },
                 onFailure = { e ->
                     status = AndroidUpdateStatus.Error(

@@ -18,6 +18,10 @@ Thumbs.db
 
 # Android Gradle & compiled Rust JNI libraries
 /mobile/android/.gradle/
+/mobile/android/.kotlin/
 /mobile/android/**/build/
 /mobile/android/local.properties
 /mobile/android/app/src/main/jniLibs/
+
+# Generated static landing page output
+/site/dist/

@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,7 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,10 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.downloads.DownloadItem
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
 import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import java.io.File
@@ -158,17 +165,22 @@ fun DownloadsScreen(
                     Text(
                         tr("nav.downloads"),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         "$completedCount • ${DownloadManager.formatBytes(totalBytes)}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (completedFiltered.isNotEmpty()) {
                     Button(
-                        onClick = { onPlayOfflineQueue(completedFiltered, 0, false) }
+                        onClick = { onPlayOfflineQueue(completedFiltered, 0, false) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
@@ -282,9 +294,13 @@ fun DownloadsScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
         if (filtered.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 32.dp, end = 32.dp, top = 32.dp, bottom = listBottomPad),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -310,12 +326,14 @@ fun DownloadsScreen(
             }
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val cols = when {
-                    maxWidth >= 1200.dp -> 3
-                    maxWidth >= 840.dp -> 2
-                    else -> 1
+                val tabletCfg = LocalTabletUiConfig.current
+                val cfg = LocalConfiguration.current
+                val isTablet = TabletUiPrefs.resolveIsTablet(cfg.screenWidthDp, cfg.screenHeightDp, tabletCfg)
+                val cols = if (tabletCfg.layoutMode == "phone") {
+                    1
+                } else {
+                    TabletUiPrefs.resolveFeedColumns(maxWidth.value.toInt(), isTablet, tabletCfg).coerceAtMost(3)
                 }
-                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
                 if (cols > 1) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(cols),
@@ -529,7 +547,9 @@ private fun DownloadRowCard(
                         text = "${tr("mobile.downloading")} $pct%$segText • ${DownloadManager.formatBytes(item.downloadedBytes)}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(4.dp))
                     if (item.progress > 0f) {
@@ -568,7 +588,7 @@ private fun DownloadRowCard(
                         Icon(
                             Icons.Default.DownloadDone,
                             contentDescription = null,
-                            tint = Color(0xFF2BA640),
+                            tint = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF2BA640) else Color(0xFF1E7E34),
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))

@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +92,7 @@ import com.wfsproject.wetubestream.core.AuthStatusDto
 import com.wfsproject.wetubestream.core.HistoryEntry
 import com.wfsproject.wetubestream.core.LocalPlaylistSummary
 import com.wfsproject.wetubestream.core.PlaylistItem
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WatchInsightsDto
@@ -96,6 +101,7 @@ import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.downloads.DownloadStatus
 import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -353,10 +359,15 @@ fun LibraryScreen(
                     )
                 }
             }
+            val tabletCfg = LocalTabletUiConfig.current
+            val screenCfg = LocalConfiguration.current
+            val isTabletMode = TabletUiPrefs.resolveIsTablet(screenCfg.screenWidthDp, screenCfg.screenHeightDp, tabletCfg)
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val cols = if (maxWidth >= 600.dp) 2 else 1
+                val cols = TabletUiPrefs.resolveFeedColumns(maxWidth.value.toInt(), isTabletMode, tabletCfg).coerceAtMost(3)
                 val chunks = remember(playlistVideos, cols) { playlistVideos.withIndex().toList().chunked(cols) }
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = listBottomPad)) {
                     if (cols == 1) {
                         itemsIndexed(playlistVideos, key = { idx, v -> "lp_${v.id}_$idx" }) { idx, v ->
                             LocalPlaylistItemBlock(idx = idx, v = v, rounded = false)
@@ -503,17 +514,26 @@ fun LibraryScreen(
                         it.video.channelName.contains(q, ignoreCase = true)
                 }
             }
+            val tabletCfg = LocalTabletUiConfig.current
+            val screenCfg = LocalConfiguration.current
+            val isTabletMode = TabletUiPrefs.resolveIsTablet(screenCfg.screenWidthDp, screenCfg.screenHeightDp, tabletCfg)
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val cols = if (maxWidth >= 600.dp) 2 else 1
+                val cols = TabletUiPrefs.resolveFeedColumns(maxWidth.value.toInt(), isTabletMode, tabletCfg).coerceAtMost(3)
                 val chunks = remember(filteredHistory, cols) { filteredHistory.withIndex().toList().chunked(cols) }
                 @Composable
                 fun HistoryRowItem(entry: HistoryEntry, rounded: Boolean, modifier: Modifier = Modifier) {
                     val frac = if (entry.duration > 0.0) (entry.progress / entry.duration).toFloat() else null
-                    Row(
-                        modifier = modifier,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
+                    val onRemove: () -> Unit = {
+                        scope.launch {
+                            WeTubeRepository.removeHistoryItem(entry.video.id).onSuccess {
+                                history = history.filterNot { it.video.id == entry.video.id }
+                            }
+                        }
+                    }
+                    if (cols > 1) {
+                        Box(modifier = modifier) {
                             YouTubeVideoCard(
                                 video = entry.video,
                                 tr = tr,
@@ -534,23 +554,64 @@ fun LibraryScreen(
                                 onCastToDesktop = onCastToDesktop,
                                 onQueueOnDesktop = onQueueOnDesktop
                             )
-                        }
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    WeTubeRepository.removeHistoryItem(entry.video.id).onSuccess {
-                                        history = history.filterNot { it.video.id == entry.video.id }
-                                    }
+                            Surface(
+                                color = Color(0x99000000),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onRemove)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = tr("common.delete"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                            },
-                            modifier = Modifier.padding(end = 6.dp)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = modifier,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = tr("common.delete"),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                YouTubeVideoCard(
+                                    video = entry.video,
+                                    tr = tr,
+                                    roundedCorners = rounded,
+                                    isDownloaded = downloadManager.findCompletedForVideo(entry.video.id) != null,
+                                    progressFraction = frac,
+                                    hideViewCounts = hideViewCounts,
+                                    onClick = { onPlayVideo(entry.video) },
+                                    onChannelClick = entry.video.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                                        { onOpenChannel(cid) }
+                                    },
+                                    onDownloadClick = { onDownloadVideo(entry.video) },
+                                    onSavePlaylistClick = { onSavePlaylistVideo(entry.video) },
+                                    onShareClick = { onShareVideo(entry.video) },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onBlockChannel = onBlockChannel,
+                                    onCastToDesktop = onCastToDesktop,
+                                    onQueueOnDesktop = onQueueOnDesktop
+                                )
+                            }
+                            IconButton(
+                                onClick = onRemove,
+                                modifier = Modifier.padding(end = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = tr("common.delete"),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -559,7 +620,7 @@ fun LibraryScreen(
                         Text(tr("mobile.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))) {
+                LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = listBottomPad)) {
                     if (cols == 1) {
                         itemsIndexed(filteredHistory, key = { idx, entry -> "fh_${entry.video.id}_$idx" }) { _, entry ->
                             HistoryRowItem(entry = entry, rounded = false, modifier = Modifier.fillMaxWidth())
@@ -602,10 +663,11 @@ fun LibraryScreen(
                 it.channelName.contains(q, ignoreCase = true)
         }
     }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         modifier = Modifier.fillMaxHeight().widthIn(max = 1040.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp))
+        contentPadding = PaddingValues(bottom = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom)
     ) {
         item {
             val acc = authStatus.account
@@ -896,15 +958,32 @@ fun LibraryScreen(
                                 modifier = Modifier.padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AsyncImage(
-                                    model = ap.thumbnail,
-                                    contentDescription = ap.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.background)
-                                )
+                                if (!ap.thumbnail.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = ap.thumbnail,
+                                        contentDescription = ap.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.background)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.background),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.PlaylistPlay,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

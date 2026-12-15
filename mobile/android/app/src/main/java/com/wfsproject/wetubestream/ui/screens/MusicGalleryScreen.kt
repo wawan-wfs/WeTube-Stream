@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -251,12 +252,17 @@ fun MusicGalleryScreen(
         }
     }
 
-    val groupItems = remember(categoryIdx, allCombined, searchQuery) {
-        val raw = when (categoryIdx) {
-            1 -> allCombined.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
-            2 -> allCombined.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
-            3 -> allCombined.groupBy { it.folderName }.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
+    val groupItems = remember(categoryIdx, allCombined, searchQuery, sortMode) {
+        val grouped = when (categoryIdx) {
+            1 -> allCombined.groupBy { it.album }.entries.map { it.key to it.value }
+            2 -> allCombined.groupBy { it.artist }.entries.map { it.key to it.value }
+            3 -> allCombined.groupBy { it.folderName }.entries.map { it.key to it.value }
             else -> emptyList()
+        }
+        val raw = when (sortMode) {
+            1 -> grouped.sortedByDescending { (_, tracks) -> tracks.maxOfOrNull { it.dateAdded } ?: 0L }
+            3 -> grouped.sortedByDescending { (_, tracks) -> tracks.sumOf { it.durationMs } }
+            else -> grouped.sortedBy { (name, _) -> name.lowercase() }
         }
         val q = searchQuery.trim()
         if (q.isEmpty()) raw else raw.filter { (name, tracks) ->
@@ -311,7 +317,7 @@ fun MusicGalleryScreen(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             // Top App Bar
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
@@ -1067,7 +1073,10 @@ private fun MusicNowPlayingSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = npSheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = npSheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1180,7 +1189,7 @@ private fun MusicNowPlayingSheet(
                 Surface(
                     color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
-                    modifier = Modifier.size(58.dp).clickable { controller.togglePlayPause() }
+                    modifier = Modifier.size(58.dp).clip(CircleShape).clickable { controller.togglePlayPause() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -1332,12 +1341,12 @@ private fun MusicQueueSheet(
                                     }
                                 )
                                 .clickable { controller.playLocalMusicAt(idx) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(32.dp)
                                     .pointerInput(track.contentUri) {
                                         detectVerticalDragGestures(
                                             onDragStart = {
@@ -1379,9 +1388,9 @@ private fun MusicQueueSheet(
                             MusicArtworkBox(
                                 artUri = track.albumArtUri,
                                 fallbackIcon = Icons.Default.MusicNote,
-                                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(6.dp))
+                                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(6.dp))
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     track.title,
@@ -1399,13 +1408,13 @@ private fun MusicQueueSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.ArrowUpward, contentDescription = tr("mobile.queue") + " +", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.moveLocalMusicQueueItem(idx, idx + 1) }, enabled = idx < controller.musicQueue.lastIndex, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.ArrowDownward, contentDescription = tr("mobile.queue") + " -", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { controller.removeLocalMusicFromQueue(idx) }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = tr("common.delete"), modifier = Modifier.size(18.dp))
                             }
                         }

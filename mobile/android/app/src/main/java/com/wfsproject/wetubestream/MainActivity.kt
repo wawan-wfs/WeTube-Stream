@@ -233,8 +233,8 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 else -> isSystemInDarkTheme()
             }
-            val darkStatus = darkTheme || shortsActiveState || fullscreenState || (watchOpenState && !isTabletLayout)
-            val darkNav = darkTheme || fullscreenState || shortsActiveState
+            val darkStatus = darkTheme || fullscreenState || (watchOpenState && !isTabletLayout)
+            val darkNav = darkTheme || fullscreenState
             LaunchedEffect(darkStatus, darkNav) {
                 enableEdgeToEdge(
                     statusBarStyle = if (darkStatus) {

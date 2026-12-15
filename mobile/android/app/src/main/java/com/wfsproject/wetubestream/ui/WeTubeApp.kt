@@ -5,10 +5,16 @@ import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +52,7 @@ import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
@@ -105,6 +112,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -185,6 +193,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 
 val LocalBottomOverlayPadding = compositionLocalOf { 0.dp }
+val LocalTabletUiConfig = compositionLocalOf { TabletUiConfig() }
 
 @Composable
 fun WeTubeApp(
@@ -573,7 +582,10 @@ fun WeTubeApp(
     val tabStateHolder = rememberSaveableStateHolder()
     var homeScrollTopSeq by remember { mutableIntStateOf(0) }
 
-    CompositionLocalProvider(LocalBottomOverlayPadding provides bottomOverlayPad) {
+    CompositionLocalProvider(
+        LocalBottomOverlayPadding provides bottomOverlayPad,
+        LocalTabletUiConfig provides tabletConfig
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     if (musicGalleryOpen) {
         MusicGalleryScreen(
@@ -846,7 +858,7 @@ fun WeTubeApp(
                             add(Triple(3, Icons.Default.Download to Icons.Outlined.Download, tr("nav.downloads")))
                             add(Triple(4, Icons.Default.AccountCircle to Icons.Outlined.AccountCircle, tr("nav.you")))
                         }
-                        val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f || navIndex == 1
+                        val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
                         val accent = MaterialTheme.colorScheme.primary
                         val onAccent = MaterialTheme.colorScheme.onPrimary
                         val railBorder = if (isDarkSurface) {
@@ -873,69 +885,98 @@ fun WeTubeApp(
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHigh
                         }
-                        Surface(
-                            shape = RoundedCornerShape(30.dp),
-                            color = railContainerColor,
-                            tonalElevation = 0.dp,
-                            shadowElevation = if (isDarkSurface) 12.dp else 4.dp,
-                            border = BorderStroke(if (isDarkSurface) 1.25.dp else 1.dp, railBorder),
+                        Box(
                             modifier = Modifier
+                                .fillMaxHeight()
                                 .then(if (navIndex == 1) Modifier.statusBarsPadding() else Modifier)
                                 .navigationBarsPadding()
-                                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
-                                .fillMaxHeight()
+                                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            NavigationRail(
-                                containerColor = Color.Transparent,
-                                windowInsets = WindowInsets(0, 0, 0, 0),
-                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                color = railContainerColor,
+                                tonalElevation = 0.dp,
+                                shadowElevation = if (isDarkSurface) 12.dp else 4.dp,
+                                border = BorderStroke(if (isDarkSurface) 1.25.dp else 1.dp, railBorder)
                             ) {
-                                Spacer(Modifier.height(10.dp))
-                                railItems.forEach { (idx, icons, lbl) ->
-                                    val sel = navIndex == idx
-                                    NavigationRailItem(
-                                        selected = sel,
-                                        onClick = {
-                                            if (idx == 0 && navIndex == 0) homeScrollTopSeq++ else navIndex = idx
-                                        },
-                                        icon = {
-                                            if (idx == 3 && activeDownloadCount > 0) {
-                                                BadgedBox(
-                                                    badge = {
-                                                        Badge {
-                                                            Text(if (activeDownloadCount > 99) "99+" else activeDownloadCount.toString())
+                                Column(
+                                    modifier = Modifier
+                                        .width(78.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    railItems.forEach { (idx, icons, lbl) ->
+                                        val sel = navIndex == idx
+                                        val iconColor = if (sel) {
+                                            onAccent
+                                        } else if (isDarkSurface) {
+                                            Color(0xFFE2E8F0)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        val textColor = if (sel) {
+                                            if (isDarkSurface) Color.White else accent
+                                        } else if (isDarkSurface) {
+                                            Color(0xB8CBD5E1)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .clickable {
+                                                    if (idx == 0 && navIndex == 0) homeScrollTopSeq++ else navIndex = idx
+                                                }
+                                                .padding(vertical = 4.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .width(56.dp)
+                                                    .height(32.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(if (sel) accent else Color.Transparent)
+                                            ) {
+                                                if (idx == 3 && activeDownloadCount > 0) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge {
+                                                                Text(if (activeDownloadCount > 99) "99+" else activeDownloadCount.toString())
+                                                            }
                                                         }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (sel) icons.first else icons.second,
+                                                            contentDescription = lbl,
+                                                            tint = iconColor,
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
                                                     }
-                                                ) {
+                                                } else {
                                                     Icon(
                                                         imageVector = if (sel) icons.first else icons.second,
-                                                        contentDescription = lbl
+                                                        contentDescription = lbl,
+                                                        tint = iconColor,
+                                                        modifier = Modifier.size(22.dp)
                                                     )
                                                 }
-                                            } else {
-                                                Icon(
-                                                    imageVector = if (sel) icons.first else icons.second,
-                                                    contentDescription = lbl
-                                                )
                                             }
-                                        },
-                                        label = {
+                                            Spacer(Modifier.height(3.dp))
                                             Text(
-                                                lbl,
+                                                text = lbl,
                                                 fontSize = 10.sp,
                                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = textColor,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                        },
-                                        colors = NavigationRailItemDefaults.colors(
-                                            selectedIconColor = onAccent,
-                                            selectedTextColor = if (isDarkSurface) Color.White else accent,
-                                            unselectedIconColor = if (isDarkSurface) Color(0xFFE2E8F0) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = if (isDarkSurface) Color(0xB8CBD5E1) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            indicatorColor = accent
-                                        )
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1125,7 +1166,7 @@ fun WeTubeApp(
                 items = navItems,
                 selectedTabIndex = activeDisplayTab,
                 maxWidthDp = if (isTablet) 580.dp else 440.dp,
-                forceDark = navIndex == 1 && !searchOpen,
+                forceDark = false,
                 onSelectTab = { idx ->
                     val wasSearch = searchOpen
                     if (wasSearch) {
@@ -1184,13 +1225,9 @@ fun WeTubeApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
-                        }
-                    }
-                }
+                // Empty pointerInput isolates hit-testing from the background Scaffold without
+                // consuming child pointer changes on high-refresh-rate touchscreens (e.g. 240Hz S22 Ultra).
+                .pointerInput(Unit) {}
         ) {
             WatchScreen(
                 controller = playerController,
@@ -1970,6 +2007,72 @@ private fun PersistentMiniPlayerOverlay(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                        }
+                        if (playerController.audioOnly) {
+                            val miniPhase = if (playerController.isPlaying) {
+                                val trAnim = rememberInfiniteTransition(label = "miniSpec")
+                                val ph by trAnim.animateFloat(
+                                    initialValue = 0f,
+                                    targetValue = (2.0 * kotlin.math.PI).toFloat(),
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(durationMillis = 1400, easing = LinearEasing),
+                                        repeatMode = RepeatMode.Restart
+                                    ),
+                                    label = "miniSpecPhase"
+                                )
+                                ph
+                            } else {
+                                0.5f
+                            }
+                            val miniAccent = MaterialTheme.colorScheme.primary
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color(0x99060912), Color(0xCC0A1020), Color(0xE005070E))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Surface(
+                                        color = Color(0xCC0E1629),
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, miniAccent.copy(alpha = 0.78f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Headphones,
+                                            contentDescription = tr("player.audio_only"),
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(6.dp).size(18.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Canvas(modifier = Modifier.width(46.dp).height(12.dp)) {
+                                        val bars = 7
+                                        val slot = size.width / bars.toFloat()
+                                        val bw = (slot * 0.55f).coerceAtLeast(2.dp.toPx())
+                                        val gap = (slot - bw) * 0.5f
+                                        val cr = CornerRadius(bw * 0.5f, bw * 0.5f)
+                                        for (i in 0 until bars) {
+                                            val amp = if (playerController.isPlaying) {
+                                                val w = 0.5f + 0.5f * kotlin.math.sin(miniPhase * 2f + i * 0.75f)
+                                                (0.25f + 0.75f * w).coerceIn(0.2f, 1f)
+                                            } else {
+                                                0.25f
+                                            }
+                                            val bh = size.height * amp
+                                            drawRoundRect(
+                                                color = if (i % 2 == 0) Color(0xFF38BDF8) else miniAccent,
+                                                topLeft = Offset(i * slot + gap, size.height - bh),
+                                                size = Size(bw, bh),
+                                                cornerRadius = cr
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (tuckedSide == 0) {
                             Box(

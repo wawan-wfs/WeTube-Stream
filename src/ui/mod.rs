@@ -26,6 +26,7 @@ pub struct Pal {
     pub text2: Hsla,
     pub text3: Hsla,
     pub accent: Hsla,
+    pub accent_fg: Hsla,
     pub on_accent: Hsla,
     pub link: Hsla,
     pub success: Hsla,
@@ -76,6 +77,7 @@ impl Pal {
                 text2: rgb(if high_contrast { 0xd8d8e0 } else { 0xb8b8c0 }).into(),
                 text3: rgb(if high_contrast { 0xc0c0ca } else { 0xa1a1aa }).into(),
                 accent: rgb(accent).into(),
+                accent_fg: rgb(dark_accent_fg(accent)).into(),
                 on_accent: rgb(contrast_foreground(accent)).into(),
                 link: rgb(0x3ea6ff).into(),
                 success: rgb(0x75ce87).into(),
@@ -97,6 +99,7 @@ impl Pal {
                 text2: rgb(if high_contrast { 0x2c2c34 } else { 0x51515b }).into(),
                 text3: rgb(if high_contrast { 0x3e3e48 } else { 0x63636d }).into(),
                 accent: rgb(accent).into(),
+                accent_fg: rgb(light_accent_fg(accent)).into(),
                 on_accent: rgb(contrast_foreground(accent)).into(),
                 link: rgb(0x065fd4).into(),
                 success: rgb(0x207334).into(),
@@ -130,6 +133,53 @@ fn contrast_foreground(color: u32) -> u32 {
     }
 }
 
+pub fn contrast_for_gradient(c0: u32, c2: u32) -> u32 {
+    let ratio = |fg: u32, bg: u32| -> f64 {
+        let l1 = luminance(fg);
+        let l2 = luminance(bg);
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    };
+    let white_min = ratio(0xffffff, c0).min(ratio(0xffffff, c2));
+    let dark_min = ratio(0x111111, c0).min(ratio(0x111111, c2));
+    if dark_min > white_min {
+        0x111111
+    } else {
+        0xffffff
+    }
+}
+
+fn dark_accent_fg(color: u32) -> u32 {
+    match color {
+        0xab47bc => 0xc471d4,
+        _ => color,
+    }
+}
+
+fn light_accent_fg(color: u32) -> u32 {
+    match color {
+        0x3ea6ff => 0x0b6bcb,
+        0x00bfa5 => 0x00796b,
+        0xffa000 => 0xad5f00,
+        0x2ba640 => 0x1e7e34,
+        0xff0033 => 0xd5002b,
+        0xf0307e => 0xc2185b,
+        0xab47bc => 0x8e24aa,
+        mut c => {
+            for _ in 0..8 {
+                if luminance(c) <= 0.14 {
+                    break;
+                }
+                let r = (((c >> 16) & 0xff) as f64 * 0.85).round() as u32;
+                let g = (((c >> 8) & 0xff) as f64 * 0.85).round() as u32;
+                let b = ((c & 0xff) as f64 * 0.85).round() as u32;
+                c = (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
+            }
+            c
+        }
+    }
+}
+
 pub fn pal(cx: &App) -> Pal {
     *cx.global::<Pal>()
 }
@@ -158,11 +208,24 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
         window,
         cx,
     );
-    // Neutral caret and focus rings stay visible even with a bright accent.
+    // Keep caret, focus rings, and component tokens synchronized with OLED and High Contrast.
     let t = gpui_kit::component::Theme::global_mut(cx);
     t.caret = p.text;
     t.ring = p.text;
     t.selection = p.accent.opacity(0.35);
+    t.background = p.bg;
+    t.foreground = p.text;
+    t.border = p.border;
+    t.input = p.border;
+    t.muted = p.surface2;
+    t.muted_foreground = p.text2;
+    t.secondary = p.chip;
+    t.secondary_foreground = p.text;
+    t.secondary_hover = p.hover;
+    t.popover = p.surface;
+    t.popover_foreground = p.text;
+    t.scrollbar_thumb = p.text3.opacity(0.5);
+    t.scrollbar_thumb_hover = p.text2.opacity(0.8);
     cx.refresh_windows();
 }
 
@@ -173,6 +236,23 @@ pub fn icon(name: &str) -> Svg {
         .path(SharedString::from(format!("icons/{name}.svg")))
         .flex_none()
         .size_5()
+}
+
+/// Renders an SVG icon inheriting `window.text_style().color` from its enclosing element.
+#[derive(IntoElement)]
+struct InheritIcon {
+    path: SharedString,
+}
+
+impl RenderOnce for InheritIcon {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let color = window.text_style().color;
+        svg()
+            .path(self.path)
+            .flex_none()
+            .size_5()
+            .text_color(color)
+    }
 }
 
 // ───────────────────────── background work ─────────────────────────
@@ -334,7 +414,9 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<D
             "x" => "Close".to_string(),
             _ => name.replace('-', " "),
         })
-        .child(icon(name))
+        .child(InheritIcon {
+            path: SharedString::from(format!("icons/{name}.svg")),
+        })
 }
 
 /// Primary contrast-safe pill action (solid `chip_active_bg` with matching icon & text).
@@ -519,6 +601,26 @@ pub fn spinner(cx: &App) -> impl IntoElement {
             .into_any_element()
     };
     div().flex().w_full().justify_center().py_8().child(body)
+}
+
+pub fn inline_spinner(cx: &App) -> AnyElement {
+    let p = pal(cx);
+    if crate::store::settings_snapshot().reduced_motion {
+        icon("loader-circle")
+            .size_4()
+            .text_color(p.text2)
+            .into_any_element()
+    } else {
+        icon("loader-circle")
+            .size_4()
+            .text_color(p.text2)
+            .with_animation(
+                "spin-inline",
+                Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element()
+    }
 }
 
 pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Div {

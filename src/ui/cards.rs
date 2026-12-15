@@ -586,7 +586,7 @@ pub fn compact_row(
         .rounded_lg()
         .cursor_pointer()
         .when(active, |d| d.bg(p.hover))
-        .hover(move |s| s.bg(p.surface))
+        .when(!active, move |d| d.hover(move |s| s.bg(p.surface)))
         .on_click(move |_, window, cx| match &on_click {
             Some(f) => f(window, cx),
             None => navigate(route.clone(), window, cx),
@@ -627,6 +627,58 @@ pub fn compact_row(
             v,
             cx,
         ))
+        .into_any_element()
+}
+
+pub fn compact_queue_row(
+    v: &VideoItem,
+    active: bool,
+    on_click: Option<crate::ui::ToastCallback>,
+    cx: &mut App,
+) -> AnyElement {
+    let p = pal(cx);
+    let (title, thumb) = branded(v, cx);
+    let route = watch_route(v);
+    div()
+        .id(SharedString::from(format!("cqr-{}", v.id)))
+        .on_hover(prefetch_hover(&v.id))
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .p_1()
+        .rounded_lg()
+        .cursor_pointer()
+        .when(active, |d| d.bg(p.hover))
+        .when(!active, move |d| d.hover(move |s| s.bg(p.surface)))
+        .on_click(move |_, window, cx| match &on_click {
+            Some(f) => f(window, cx),
+            None => navigate(route.clone(), window, cx),
+        })
+        .child(thumbnail(v, thumb, px(104.), px(58.), px(6.), cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .line_clamp(2)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .truncate()
+                        .child(v.channel_name.clone()),
+                ),
+        )
         .into_any_element()
 }
 
@@ -742,7 +794,7 @@ pub fn subscribe_button(
             d.bg(p.chip)
                 .text_color(p.text)
                 .hover(move |s| s.bg(p.hover))
-                .child(icon("bell").size_4())
+                .child(icon("bell").size_4().text_color(p.text))
                 .child("Subscribed")
         })
         .when(!subscribed, |d| {

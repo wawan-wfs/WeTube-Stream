@@ -310,7 +310,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(icon("clock").size_5().text_color(p.accent))
+                                .child(icon("clock").size_5().text_color(p.accent_fg))
                                 .child(section_title(crate::i18n::t("home.continue_watching"), cx)),
                         )
                         .child(
@@ -347,7 +347,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(icon("zap").text_color(p.accent))
+                        .child(icon("zap").text_color(p.accent_fg))
                         .child(section_title("Shorts", cx)),
                 )
                 .child(

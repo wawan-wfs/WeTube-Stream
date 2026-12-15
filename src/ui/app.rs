@@ -1421,7 +1421,7 @@ impl AppView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().flex().items_center().gap_2().child(spinner(cx)).child(div().text_xs().text_color(p.text3).child("Waiting for sign-in…")))
+                        .child(div().flex().items_center().gap_2().child(inline_spinner(cx)).child(div().text_xs().text_color(p.text3).child("Waiting for sign-in…")))
                         .child(cancel),
                 )
                 .child(cookies_link);
@@ -1560,7 +1560,7 @@ impl AppView {
                     .items_center()
                     .gap_3()
                     .py_4()
-                    .child(spinner(cx))
+                    .child(inline_spinner(cx))
                     .child(div().text_sm().text_color(p.text2).child("Getting a code…")),
             );
         }
@@ -2191,7 +2191,7 @@ impl AppView {
                     }),
                 )
                 .child(icon(Self::tab_icon(&route)).size_4().text_color(if active {
-                    p.accent
+                    p.accent_fg
                 } else {
                     p.text2
                 }));
@@ -2256,7 +2256,7 @@ impl AppView {
                                         "volume-2"
                                     })
                                     .size_3p5()
-                                    .text_color(p.accent),
+                                    .text_color(p.accent_fg),
                                 )
                                 .on_click(|_, _, cx| {
                                     cx.stop_propagation();
@@ -4348,7 +4348,7 @@ impl AppView {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(icon("music").size_5().text_color(p.accent)),
+                                            .child(icon("music").size_5().text_color(p.accent_fg)),
                                     )
                                     .child(
                                         div()
@@ -4428,7 +4428,7 @@ impl AppView {
                                     ))
                                     .child(
                                         icon_button("md-rep", rep_icon, cx)
-                                            .when(rep_on, |b| b.text_color(p.accent).bg(p.chip))
+                                            .when(rep_on, |b| b.text_color(p.accent_fg).bg(p.chip))
                                             .on_click(|_, _, cx| {
                                                 player(cx)
                                                     .update(cx, |p, cx| p.cycle_repeat_mode(cx));
@@ -4534,9 +4534,9 @@ impl AppView {
                         .id("mini-resize-top")
                         .absolute()
                         .top_0()
-                        .left_0()
+                        .left(px(6.))
                         .right_0()
-                        .h(px(6.))
+                        .h(px(4.))
                         .cursor(CursorStyle::ResizeUpDown)
                         .on_mouse_down(MouseButton::Left, start(true)),
                 )
@@ -4544,10 +4544,10 @@ impl AppView {
                     div()
                         .id("mini-resize-left")
                         .absolute()
-                        .top_0()
+                        .top(px(6.))
                         .left_0()
                         .bottom_0()
-                        .w(px(6.))
+                        .w(px(4.))
                         .cursor(CursorStyle::ResizeLeftRight)
                         .on_mouse_down(MouseButton::Left, start(true)),
                 )
@@ -4557,7 +4557,7 @@ impl AppView {
                         .absolute()
                         .top_0()
                         .left_0()
-                        .size(px(12.))
+                        .size(px(6.))
                         .cursor(CursorStyle::ResizeUpLeftDownRight)
                         .on_mouse_down(MouseButton::Left, start(true)),
                 )
@@ -4869,35 +4869,43 @@ impl AppView {
                     )
                     .child(crate::ui::logo(px(64.))),
             )
-            .child(
+            .child({
+                let hero_fg = rgb(contrast_for_gradient(c0, c2));
                 div()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap_1p5()
-                    .mt_2()
-                    .px_3()
-                    .py_0p5()
-                    .rounded_full()
-                    .bg(hsla(0., 0., 1., 0.18))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.on_accent)
-                    .child(icon("sparkles").size_3p5().text_color(p.on_accent))
-                    .child("New version"),
-            )
-            .child(
-                div()
-                    .text_3xl()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.on_accent)
-                    .child(format!("WeTube Stream {version}")),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(p.on_accent.opacity(0.85))
-                    .child(meta.join("  ·  ")),
-            );
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .mt_2()
+                            .px_3()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(hsla(0., 0., 1., 0.18))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hero_fg)
+                            .child(icon("sparkles").size_3p5().text_color(hero_fg))
+                            .child("New version"),
+                    )
+                    .child(
+                        div()
+                            .text_3xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(hero_fg)
+                            .child(format!("WeTube Stream {version}")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(hero_fg.opacity(0.94))
+                            .child(meta.join("  ·  ")),
+                    )
+            });
 
         let mut body = div().flex().flex_col().gap_4().p_6();
         if !notes.trim().is_empty() {
@@ -5048,7 +5056,7 @@ impl AppView {
                         ),
                 )
                 .child({
-                    let btn_fg = rgb(contrast_foreground(c0));
+                    let btn_fg = rgb(contrast_for_gradient(c0, c2));
                     div()
                         .id("upd-go")
                         .flex()
@@ -5864,7 +5872,7 @@ impl AppView {
                         .when(active, |d| d.bg(p.hover))
                         .hover(move |s| s.bg(p.hover))
                         .child(icon(cmd.icon).size_4().text_color(if active {
-                            p.accent
+                            p.accent_fg
                         } else {
                             p.text2
                         }))
@@ -6138,7 +6146,7 @@ impl AppView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon("cast").size_5().text_color(if active { p.accent } else { p.text2 }))
+                            .child(icon("cast").size_5().text_color(if active { p.accent_fg } else { p.text2 }))
                             .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(p.text).child("Cast & Remote Control"))
                             .child(
                                 div()

@@ -281,7 +281,10 @@ fun CastConnectSheet(
                                         }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = YouTubeColors.Red, contentColor = Color.White)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             ) {
                                 Text(tr("mobile.cast_connect"))
                             }
@@ -308,16 +311,30 @@ fun CastConnectSheet(
                     onClick = {
                         remoteController.clearError()
                         val clean = manualHost.trim()
-                        val parts = clean.split(':')
-                        val h = parts[0].trim()
-                        val p = (parts.getOrNull(1)?.toIntOrNull() ?: 38422).coerceIn(1, 65535)
+                            .removePrefix("http://")
+                            .removePrefix("https://")
+                            .substringBefore('/')
+                        val colonIdx = clean.lastIndexOf(':')
+                        val (h, p) = if (colonIdx > 0 && clean.indexOf(']') < colonIdx) {
+                            clean.substring(0, colonIdx).trim().trim('[', ']') to
+                                (clean.substring(colonIdx + 1).toIntOrNull() ?: 38422).coerceIn(1, 65535)
+                        } else {
+                            clean.trim('[', ']') to 38422
+                        }
                         connecting = true
                         remoteController.probeHostInfo(h, p) { info ->
                             when {
                                 info == null -> {
-                                    connecting = false
                                     if (remoteController.lastError.isNullOrBlank()) {
-                                        remoteController.pairAndConnect(h, p, "") { _, _ -> }
+                                        remoteController.pairAndConnect(h, p, "") { ok, _ ->
+                                            connecting = false
+                                            if (ok) {
+                                                onDismiss()
+                                                onOpenRemoteControls()
+                                            }
+                                        }
+                                    } else {
+                                        connecting = false
                                     }
                                 }
                                 !info.pinRequired -> {
@@ -432,7 +449,7 @@ fun DesktopRemoteControlSheet(
     val state = remoteController.desktopState
     val dev = remoteController.connectedDevice
     var searchDraft by remember { mutableStateOf("") }
-    var seekDraft by remember { mutableFloatStateOf(-1f) }
+    var seekDraft by remember(state?.videoId) { mutableFloatStateOf(-1f) }
     var volDraft by remember { mutableFloatStateOf(-1f) }
     val accent = MaterialTheme.colorScheme.primary
     val desktopQueue = state?.queue.orEmpty()
@@ -566,7 +583,7 @@ fun DesktopRemoteControlSheet(
                     Surface(
                         color = accent,
                         shape = CircleShape,
-                        modifier = Modifier.size(54.dp).clickable { remoteController.togglePause() }
+                        modifier = Modifier.size(54.dp).clip(CircleShape).clickable { remoteController.togglePause() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -621,43 +638,43 @@ fun DesktopRemoteControlSheet(
                     val nextSpeed = speeds[(speeds.indexOfFirst { kotlin.math.abs(it - (state?.speed ?: 1.0)) < 0.05 } + 1) % speeds.size]
                     OutlinedButton(
                         onClick = { remoteController.setSpeed(nextSpeed) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("${state?.speed ?: 1.0}x", fontSize = 11.sp)
+                        Spacer(Modifier.width(3.dp))
+                        Text("${state?.speed ?: 1.0}x", fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = { remoteController.toggleLoop() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
                             Icons.Default.Repeat,
-                            contentDescription = null,
+                            contentDescription = "Loop",
                             tint = if (state?.loopVideo == true) accent else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(15.dp)
                         )
                     }
                     OutlinedButton(
                         onClick = { remoteController.toggleAudioOnly() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
                             Icons.Default.Headphones,
-                            contentDescription = null,
+                            contentDescription = tr("player.audio_only"),
                             tint = if (state?.audioOnly == true) accent else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(15.dp)
                         )
                     }
                     OutlinedButton(
                         onClick = { remoteController.toggleFullscreen() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Fullscreen, contentDescription = tr("mobile.fullscreen"), modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -701,7 +718,7 @@ fun DesktopRemoteControlSheet(
                         }
                     }
                 }
-                itemsIndexed(desktopQueue) { idx, q ->
+                itemsIndexed(desktopQueue, key = { idx, q -> "${idx}_${q.id}" }) { idx, q ->
                     val isCur = state?.queuePos == idx
                     Row(
                         modifier = Modifier

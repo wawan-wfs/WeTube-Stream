@@ -1372,7 +1372,11 @@ impl WatchPage {
                                                     .when(rating == 1, |d| d.bg(p.hover))
                                                     .hover(move |st| st.bg(p.hover))
                                                     .child(icon("thumbs-up").size_5().text_color(
-                                                        if rating == 1 { p.accent } else { p.text },
+                                                        if rating == 1 {
+                                                            p.accent_fg
+                                                        } else {
+                                                            p.text
+                                                        },
                                                     ))
                                                     .child(likes)
                                                     .on_click({
@@ -1402,7 +1406,7 @@ impl WatchPage {
                                                     .hover(move |st| st.bg(p.hover))
                                                     .child(icon("thumbs-down").size_5().text_color(
                                                         if rating == -1 {
-                                                            p.accent
+                                                            p.accent_fg
                                                         } else {
                                                             p.text
                                                         },
@@ -1784,7 +1788,7 @@ impl WatchPage {
                                 .gap_1()
                                 .text_xs()
                                 .text_color(p.text2)
-                                .child(icon("pin").size_3())
+                                .child(icon("pin").size_3().text_color(p.text2))
                                 .child("Pinned"),
                         )
                     })
@@ -2191,7 +2195,7 @@ impl WatchPage {
                             .flex_none()
                             .text_sm()
                             .text_center()
-                            .text_color(if active { p.accent } else { p.text2 })
+                            .text_color(if active { p.accent_fg } else { p.text2 })
                             .child(if active {
                                 "▶".to_string()
                             } else {
@@ -2512,151 +2516,181 @@ impl WatchPage {
                 .border_color(p.border)
                 .overflow_hidden()
                 .mb_4()
-                .child(
+                .child({
+                    let has_exports = copy_txt.is_some() || copy_srt.is_some() || copy_md.is_some();
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .p_3()
+                        .flex_col()
                         .bg(p.surface)
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_3()
+                                .pt_3()
+                                .pb_2()
                                 .child(
                                     div()
-                                        .text_base()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(p.text)
-                                        .child(crate::i18n::t("watch.transcript")),
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.text)
+                                                .child(crate::i18n::t("watch.transcript")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text2)
+                                                .truncate()
+                                                .child(track_name),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(p.text2)
-                                        .truncate()
-                                        .child(track_name),
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            if self.transcript_follow {
+                                                primary_pill(
+                                                    "tr-follow",
+                                                    Some("locate-fixed"),
+                                                    "Follow",
+                                                    cx,
+                                                )
+                                            } else {
+                                                pill("tr-follow", Some("locate-fixed"), "Follow", cx)
+                                            }
+                                            .on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.transcript_follow = !this.transcript_follow;
+                                                    if this.transcript_follow {
+                                                        this.transcript_shown = None;
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .when(tracks.len() > 1, |d| {
+                                            let tracks = tracks.clone();
+                                            let page = page.clone();
+                                            d.child(icon_button("tr-lang", "languages", cx).on_click(
+                                                move |ev, window, cx| {
+                                                    let items = tracks
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(idx, c)| {
+                                                            let page = page.clone();
+                                                            MenuItem::new(
+                                                                "captions",
+                                                                c.name.clone(),
+                                                                move |_, cx| {
+                                                                    if let Some(e) = page.upgrade() {
+                                                                        e.update(cx, |p, cx| {
+                                                                            p.load_transcript(idx, cx)
+                                                                        });
+                                                                    }
+                                                                },
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    open_menu(ev.position(), items, window, cx);
+                                                },
+                                            ))
+                                        })
+                                        .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
+                                            TRANSCRIPT_OPEN
+                                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                                            crate::ui::app::refresh_all_pages(cx);
+                                        })),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    if self.transcript_follow {
-                                        primary_pill(
-                                            "tr-follow",
-                                            Some("locate-fixed"),
-                                            "Follow",
-                                            cx,
+                        .when(has_exports, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_3()
+                                    .pb_2p5()
+                                    .when_some(copy_txt, |d, text| {
+                                        d.child(
+                                            pill(
+                                                "tr-txt",
+                                                Some("file-text"),
+                                                crate::i18n::t("watch.export_txt"),
+                                                cx,
+                                            )
+                                            .h_7()
+                                            .px_2p5()
+                                            .text_xs()
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    copy_to_clipboard_with_label(
+                                                        text.clone(),
+                                                        "Transcript TXT copied",
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
                                         )
-                                    } else {
-                                        pill("tr-follow", Some("locate-fixed"), "Follow", cx)
-                                    }
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.transcript_follow = !this.transcript_follow;
-                                            if this.transcript_follow {
-                                                this.transcript_shown = None;
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .when(tracks.len() > 1, |d| {
-                                    let tracks = tracks.clone();
-                                    let page = page.clone();
-                                    d.child(icon_button("tr-lang", "languages", cx).on_click(
-                                        move |ev, window, cx| {
-                                            let items = tracks
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(idx, c)| {
-                                                    let page = page.clone();
-                                                    MenuItem::new(
-                                                        "captions",
-                                                        c.name.clone(),
-                                                        move |_, cx| {
-                                                            if let Some(e) = page.upgrade() {
-                                                                e.update(cx, |p, cx| {
-                                                                    p.load_transcript(idx, cx)
-                                                                });
-                                                            }
-                                                        },
-                                                    )
-                                                })
-                                                .collect();
-                                            open_menu(ev.position(), items, window, cx);
-                                        },
-                                    ))
-                                })
-                                .when_some(copy_txt, |d, text| {
-                                    d.child(
-                                        pill(
-                                            "tr-txt",
-                                            Some("file-text"),
-                                            crate::i18n::t("watch.export_txt"),
-                                            cx,
+                                    })
+                                    .when_some(copy_srt, |d, text| {
+                                        d.child(
+                                            pill(
+                                                "tr-srt",
+                                                Some("captions"),
+                                                crate::i18n::t("watch.export_srt"),
+                                                cx,
+                                            )
+                                            .h_7()
+                                            .px_2p5()
+                                            .text_xs()
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    copy_to_clipboard_with_label(
+                                                        text.clone(),
+                                                        "Transcript SRT copied",
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
                                         )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                copy_to_clipboard_with_label(
-                                                    text.clone(),
-                                                    "Transcript TXT copied",
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                })
-                                .when_some(copy_srt, |d, text| {
-                                    d.child(
-                                        pill(
-                                            "tr-srt",
-                                            Some("captions"),
-                                            crate::i18n::t("watch.export_srt"),
-                                            cx,
+                                    })
+                                    .when_some(copy_md, |d, text| {
+                                        d.child(
+                                            pill(
+                                                "tr-md",
+                                                Some("copy"),
+                                                crate::i18n::t("watch.export_md"),
+                                                cx,
+                                            )
+                                            .h_7()
+                                            .px_2p5()
+                                            .text_xs()
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    copy_to_clipboard_with_label(
+                                                        text.clone(),
+                                                        "Transcript Markdown copied",
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
                                         )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                copy_to_clipboard_with_label(
-                                                    text.clone(),
-                                                    "Transcript SRT copied",
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                })
-                                .when_some(copy_md, |d, text| {
-                                    d.child(
-                                        pill(
-                                            "tr-md",
-                                            Some("copy"),
-                                            crate::i18n::t("watch.export_md"),
-                                            cx,
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                copy_to_clipboard_with_label(
-                                                    text.clone(),
-                                                    "Transcript Markdown copied",
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                })
-                                .child(icon_button("tr-close", "x", cx).on_click(|_, _, cx| {
-                                    TRANSCRIPT_OPEN
-                                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                                    crate::ui::app::refresh_all_pages(cx);
-                                })),
-                        ),
-                )
+                                    }),
+                            )
+                        })
+                })
                 .child(
                     div()
                         .px_3()
@@ -2941,7 +2975,7 @@ impl WatchPage {
                                 (i + 1).to_string()
                             }),
                     )
-                    .child(div().flex_1().min_w_0().child(compact_row(
+                    .child(div().flex_1().min_w_0().child(compact_queue_row(
                         v,
                         pos == Some(i),
                         Some(Arc::new(move |_, cx: &mut App| {
@@ -3169,7 +3203,7 @@ impl WatchPage {
                                 .w(px(36.))
                                 .h(px(14.))
                                 .rounded_full()
-                                .bg(if autoplay { p.text2 } else { p.hover })
+                                .bg(if autoplay { p.accent } else { p.hover })
                                 .relative()
                                 .child(
                                     div()
@@ -3178,7 +3212,7 @@ impl WatchPage {
                                         .left(if autoplay { px(16.) } else { px(-2.) })
                                         .size(px(20.))
                                         .rounded_full()
-                                        .bg(if autoplay { p.text } else { p.text3 }),
+                                        .bg(if autoplay { p.on_accent } else { p.text3 }),
                                 ),
                         )
                         .on_click(|_, _, cx| {

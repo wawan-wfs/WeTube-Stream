@@ -26,7 +26,7 @@ class ModelsSerializationTest {
         assertEquals("id", decoded.uiLanguage)
         assertFalse(decoded.showContinueWatching)
         assertTrue(decoded.rememberSpeedPerChannel)
-        assertEquals("0.10.0-alpha", decoded.version)
+        assertEquals("0.11.0-alpha", decoded.version)
     }
 
     @Test

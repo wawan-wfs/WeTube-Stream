@@ -35,6 +35,7 @@ pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
     "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
 ];
 pub const EQ_REVERB_MODES: &[&str] = &["none", "studio", "room", "hall", "stadium"];
+pub const KARAOKE_MODES: &[&str] = &["off", "soft", "remove"];
 pub const EQ_CURVE_PRESETS: &[(&str, [f32; EQ_BAND_COUNT])] = &[
     ("flat", [0.0; EQ_BAND_COUNT]),
     ("pop", [-1.5, 1.5, 4.0, 4.5, 2.5, 0.0, -1.5, -1.5, 1.0, 2.5]),
@@ -205,6 +206,7 @@ pub struct Settings {
     pub eq_pitch_semitones: f32,
     pub eq_surround: i32,
     pub eq_reverb: String,
+    pub karaoke_mode: String,
     pub pitch_correction: bool,
     pub video_aspect: String,
     pub video_deband: bool,
@@ -347,6 +349,7 @@ impl Default for Settings {
             eq_pitch_semitones: 0.0,
             eq_surround: 0,
             eq_reverb: "none".into(),
+            karaoke_mode: "off".into(),
             pitch_correction: true,
             video_aspect: "fit".into(),
             video_deband: false,
@@ -535,6 +538,9 @@ fn normalize_settings(s: &mut Settings) {
     s.eq_surround = s.eq_surround.clamp(0, 100);
     if !EQ_REVERB_MODES.contains(&s.eq_reverb.as_str()) {
         s.eq_reverb = "none".into();
+    }
+    if !KARAOKE_MODES.contains(&s.karaoke_mode.as_str()) {
+        s.karaoke_mode = "off".into();
     }
     if !matches!(s.video_aspect.as_str(), "fit" | "fill" | "16:9" | "4:3") {
         s.video_aspect = "fit".into();

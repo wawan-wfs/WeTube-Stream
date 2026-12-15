@@ -74,7 +74,7 @@ fun WeTubeTheme(
     }
     val rawAccent = accentHex and 0xFFFFFFL
     val darkAccent = Color((0xFF000000L or rawAccent).toInt())
-    val darkOnAccent = if (rawAccent == 0x3EA6FFL || rawAccent == 0xFFA000L || rawAccent == 0x00BFA5L) {
+    val darkOnAccent = if (rawAccent == 0x3EA6FFL || rawAccent == 0xFFA000L || rawAccent == 0x00BFA5L || rawAccent == 0x2BA640L) {
         Color(0xFF0B0B0D)
     } else {
         Color.White
@@ -86,6 +86,7 @@ fun WeTubeTheme(
         0xFFA000L -> Color(0xFFAD5F00)
         0x2BA640L -> Color(0xFF1E7E34)
         0xFF0033L -> Color(0xFFD5002B)
+        0xF0307EL -> Color(0xFFC2185B)
         else -> darkAccent
     }
     val lightOnAccent = Color.White
@@ -117,7 +118,7 @@ fun WeTubeTheme(
             onPrimaryContainer = YouTubeColors.DarkTextPrimary,
             secondary = darkAccent,
             onSecondary = darkOnAccent,
-            secondaryContainer = surf2,
+            secondaryContainer = if (oledBlack) Color(0xFF28282E) else Color(0xFF3A3A40),
             onSecondaryContainer = YouTubeColors.DarkTextPrimary,
             background = bg,
             onBackground = YouTubeColors.DarkTextPrimary,
@@ -145,7 +146,7 @@ fun WeTubeTheme(
             onPrimaryContainer = YouTubeColors.LightTextPrimary,
             secondary = lightAccent,
             onSecondary = lightOnAccent,
-            secondaryContainer = YouTubeColors.LightChip,
+            secondaryContainer = Color(0xFFE0E2E7),
             onSecondaryContainer = YouTubeColors.LightTextPrimary,
             background = YouTubeColors.LightBg,
             onBackground = YouTubeColors.LightTextPrimary,

@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -74,9 +75,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.ChannelPayload
 import com.wfsproject.wetubestream.core.PlaylistItem
+import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -235,10 +239,12 @@ fun ChannelScreen(
                 onSuccess = { next ->
                     if (reqChannel == channelId && gen == loadGen) {
                         val existing = videos.map { it.id }.toHashSet()
-                        videos = videos + next.videos.filter { it.id !in existing }
+                        val addedVids = next.videos.filter { it.id !in existing }.distinctBy { it.id }
+                        videos = videos + addedVids
                         val existingPl = playlists.map { it.id }.toHashSet()
-                        playlists = playlists + next.playlists.filter { it.id !in existingPl }
-                        continuation = next.continuation
+                        val addedPls = next.playlists.filter { it.id !in existingPl }.distinctBy { it.id }
+                        playlists = playlists + addedPls
+                        continuation = if (addedVids.isEmpty() && addedPls.isEmpty() && next.continuation == tok) null else next.continuation
                     }
                 },
                 onFailure = { e ->
@@ -369,17 +375,17 @@ fun ChannelScreen(
                             }
                         }
                     }
+                    val tabletCfg = LocalTabletUiConfig.current
+                    val screenCfg = LocalConfiguration.current
+                    val isTabletMode = TabletUiPrefs.resolveIsTablet(screenCfg.screenWidthDp, screenCfg.screenHeightDp, tabletCfg)
+                    val bottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
                     BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        val cols = when {
-                            maxWidth >= 840.dp -> 3
-                            maxWidth >= 600.dp -> 2
-                            else -> 1
-                        }
+                        val cols = TabletUiPrefs.resolveFeedColumns(maxWidth.value.toInt(), isTabletMode, tabletCfg).coerceAtMost(3)
                         val chunks = remember(visibleVideos, cols) { visibleVideos.withIndex().toList().chunked(cols) }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                            contentPadding = PaddingValues(bottom = 104.dp)
+                            contentPadding = PaddingValues(bottom = bottomPad)
                         ) {
                         item {
                             if (!cp.banner.isNullOrBlank()) {

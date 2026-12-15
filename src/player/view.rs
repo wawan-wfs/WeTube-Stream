@@ -174,6 +174,50 @@ fn speed_label(s: f64) -> String {
     }
 }
 
+fn render_audio_spectrum(
+    phase: f64,
+    playing: bool,
+    reduced_motion: bool,
+    accent: Hsla,
+    bar_count: usize,
+    max_h: f32,
+) -> Div {
+    let min_h = (max_h * 0.16).max(4.0);
+    div()
+        .flex()
+        .items_end()
+        .justify_center()
+        .gap(px(if bar_count > 16 { 4. } else { 3. }))
+        .h(px(max_h))
+        .children((0..bar_count).map(|i| {
+            let norm = if !playing || reduced_motion {
+                let s = ((i as f64 * 0.65).sin().abs() * 0.45 + 0.18).min(0.65);
+                s as f32
+            } else {
+                let f1 = (phase * 6.2 + i as f64 * 0.58).sin();
+                let f2 = (phase * 9.8 - i as f64 * 0.87).cos();
+                let f3 = (phase * 14.1 + i as f64 * 1.23).sin();
+                let amp = (0.5 + 0.25 * f1 + 0.15 * f2 + 0.10 * f3).clamp(0.08, 1.0);
+                // Taper slightly toward the outer edges for a balanced studio equalizer silhouette
+                let center = (bar_count as f64 - 1.0) * 0.5;
+                let dist = ((i as f64 - center) / center.max(1.0)).abs();
+                let env = 1.0 - 0.38 * dist * dist;
+                (amp * env).clamp(0.10, 1.0) as f32
+            };
+            let h = min_h + (max_h - min_h) * norm;
+            let bar_color = if i % 2 == 0 {
+                accent
+            } else {
+                accent.opacity(0.75)
+            };
+            div()
+                .w(px(if bar_count > 16 { 4. } else { 3. }))
+                .h(px(h))
+                .rounded_full()
+                .bg(bar_color)
+        }))
+}
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::add(&crate::perf::VIEW_RENDERS, 1);
@@ -258,6 +302,16 @@ impl Render for PlayerView {
                 let pp_ao = self.player.clone();
                 let pip = self.pip;
                 let pip_w: f32 = window.viewport_size().width.into();
+                let playing_audio = !paused && !loading && error.is_none();
+                if playing_audio && !st.reduced_motion {
+                    window.request_animation_frame();
+                }
+                let anim_phase = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(time);
+                let karaoke_active = st.karaoke_mode != "off";
+                let karaoke_lbl = super::controller::karaoke_mode_label(&st.karaoke_mode);
                 if mini {
                     // Mini-player already renders title & channel in #mini-info below this 16:9 box.
                     d.child(
@@ -277,8 +331,38 @@ impl Render for PlayerView {
                                         .size_full()
                                         .object_fit(ObjectFit::Cover),
                                 )
-                                .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.38)))
+                                .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.52)))
                             })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(44.))
+                                            .rounded_full()
+                                            .bg(p.accent.opacity(0.24))
+                                            .border_1()
+                                            .border_color(p.accent.opacity(0.6))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon("headphones").size_5().text_color(white())),
+                                    )
+                                    .child(render_audio_spectrum(
+                                        anim_phase,
+                                        playing_audio,
+                                        st.reduced_motion,
+                                        p.accent,
+                                        14,
+                                        24.0,
+                                    )),
+                            )
                             .child(
                                 div()
                                     .absolute()
@@ -326,6 +410,7 @@ impl Render for PlayerView {
                                     .when(!thumb.is_empty() && pip_w >= 340.0, |d| {
                                         d.child(
                                             div()
+                                                .relative()
                                                 .w(px(108.))
                                                 .aspect_ratio(16.0 / 9.0)
                                                 .flex_none()
@@ -334,9 +419,42 @@ impl Render for PlayerView {
                                                 .border_1()
                                                 .border_color(hsla(0., 0., 1., 0.14))
                                                 .child(
-                                                    img(SharedString::from(thumb))
+                                                    img(SharedString::from(thumb.clone()))
                                                         .size_full()
                                                         .object_fit(ObjectFit::Cover),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .bg(hsla(0., 0., 0., 0.42))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            icon("headphones")
+                                                                .size_6()
+                                                                .text_color(white()),
+                                                        ),
+                                                ),
+                                        )
+                                    })
+                                    .when(thumb.is_empty() && pip_w >= 340.0, |d| {
+                                        d.child(
+                                            div()
+                                                .size(px(64.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(p.accent.opacity(0.22))
+                                                .border_1()
+                                                .border_color(p.accent.opacity(0.55))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    icon("headphones")
+                                                        .size_7()
+                                                        .text_color(white()),
                                                 ),
                                         )
                                     })
@@ -366,6 +484,14 @@ impl Render for PlayerView {
                                                         .child(channel),
                                                 )
                                             })
+                                            .child(render_audio_spectrum(
+                                                anim_phase,
+                                                playing_audio,
+                                                st.reduced_motion,
+                                                p.accent,
+                                                14,
+                                                20.0,
+                                            ))
                                             .child(
                                                 div()
                                                     .flex()
@@ -436,34 +562,106 @@ impl Render for PlayerView {
                             .bg(linear_gradient(
                                 180.,
                                 linear_color_stop(rgb(0x18181b), 0.),
-                                linear_color_stop(rgb(0x0d0d0f), 1.),
+                                linear_color_stop(rgb(0x09090c), 1.),
                             ))
+                            .when(!thumb.is_empty(), |d| {
+                                d.child(
+                                    img(SharedString::from(thumb.clone()))
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover)
+                                        .opacity(0.18),
+                                )
+                                .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.55)))
+                            })
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap_4()
+                            .gap_3()
                             .pt_8()
                             .pb(px(68.))
                             .px_6()
-                            .when(!thumb.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .w(px(280.))
-                                        .max_w(relative(0.65))
-                                        .aspect_ratio(16.0 / 9.0)
-                                        .rounded_xl()
-                                        .overflow_hidden()
-                                        .border_1()
-                                        .border_color(hsla(0., 0., 1., 0.14))
-                                        .shadow_2xl()
-                                        .child(
-                                            img(SharedString::from(thumb))
-                                                .size_full()
-                                                .object_fit(ObjectFit::Cover),
-                                        ),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_4()
+                                    .when(!thumb.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .relative()
+                                                .w(px(210.))
+                                                .max_w(relative(0.5))
+                                                .aspect_ratio(16.0 / 9.0)
+                                                .rounded_xl()
+                                                .overflow_hidden()
+                                                .border_1()
+                                                .border_color(hsla(0., 0., 1., 0.16))
+                                                .shadow_2xl()
+                                                .child(
+                                                    img(SharedString::from(thumb.clone()))
+                                                        .size_full()
+                                                        .object_fit(ObjectFit::Cover),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .bg(hsla(0., 0., 0., 0.32))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            div()
+                                                                .size(px(48.))
+                                                                .rounded_full()
+                                                                .bg(p.accent.opacity(0.28))
+                                                                .border_1()
+                                                                .border_color(
+                                                                    p.accent.opacity(0.65),
+                                                                )
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(
+                                                                    icon("headphones")
+                                                                        .size_6()
+                                                                        .text_color(white()),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
+                                    })
+                                    .when(thumb.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .size(px(88.))
+                                                .rounded_full()
+                                                .bg(p.accent.opacity(0.22))
+                                                .border_2()
+                                                .border_color(p.accent.opacity(0.65))
+                                                .shadow_2xl()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    icon("headphones")
+                                                        .size_10()
+                                                        .text_color(white()),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(render_audio_spectrum(
+                                anim_phase,
+                                playing_audio,
+                                st.reduced_motion,
+                                p.accent,
+                                24,
+                                38.0,
+                            ))
                             .when(!title.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -557,6 +755,26 @@ impl Render for PlayerView {
                                             )
                                             .child("Audio only"),
                                     )
+                                    .when(karaoke_active, |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_full()
+                                                .bg(p.accent.opacity(0.28))
+                                                .border_1()
+                                                .border_color(p.accent.opacity(0.6))
+                                                .text_xs()
+                                                .text_color(white())
+                                                .child(
+                                                    icon("mic").size_3().text_color(white()),
+                                                )
+                                                .child(karaoke_lbl),
+                                        )
+                                    })
                                     .when(eq_active, |d| {
                                         d.child(
                                             div()
@@ -3878,6 +4096,55 @@ impl PlayerView {
                             .pb_1()
                             .text_xs()
                             .text_color(hsla(0., 0., 1., 0.55))
+                            .child(crate::i18n::t("mobile.karaoke_mode")),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .pb_2()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(wetube_core::store::KARAOKE_MODES.iter().map(|km| {
+                                let active = st.karaoke_mode == *km;
+                                let km_s = (*km).to_string();
+                                let km_lbl = super::controller::karaoke_mode_label(km);
+                                div()
+                                    .id(SharedString::from(format!("snd-kar-{km}")))
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if active {
+                                        white()
+                                    } else {
+                                        hsla(0., 0., 1., 0.12)
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if active { black() } else { white() })
+                                    .cursor_pointer()
+                                    .child(km_lbl.clone())
+                                    .on_click(cx.listener(move |t, _, _, cx| {
+                                        let m = km_s.clone();
+                                        let lbl = km_lbl.clone();
+                                        store::update_settings(|s| s.karaoke_mode = m);
+                                        t.player.update(cx, |p, cx| {
+                                            p.apply_audio_filters();
+                                            p.show_osd("mic", format!("Karaoke: {lbl}"), cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_2()
+                            .pb_1()
+                            .border_t_1()
+                            .border_color(hsla(0., 0., 1., 0.14))
+                            .text_xs()
+                            .text_color(hsla(0., 0., 1., 0.55))
                             .child("Audio preset"),
                     );
                 for (key, _) in super::controller::AUDIO_PRESETS {
@@ -4801,6 +5068,39 @@ impl PlayerView {
                                             s.audio_preset = "custom".into();
                                             s.eq_reverb = m;
                                         });
+                                        t.player.update(cx, |p, _| p.apply_audio_filters());
+                                        cx.notify();
+                                    }))
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(hsla(0., 0., 1., 0.12))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(hsla(0., 0., 1., 0.6))
+                                    .child(crate::i18n::t("mobile.karaoke_mode")),
+                            )
+                            .child(div().flex().flex_wrap().gap_1().children(
+                                wetube_core::store::KARAOKE_MODES.iter().map(|km| {
+                                    let active = st.karaoke_mode == *km;
+                                    let km_s = (*km).to_string();
+                                    let km_lbl = super::controller::karaoke_mode_label(km);
+                                    chip_btn(
+                                        SharedString::from(format!("eq-kar-{km}")),
+                                        km_lbl.to_string(),
+                                        active,
+                                    )
+                                    .on_click(cx.listener(move |t, _, _, cx| {
+                                        let m = km_s.clone();
+                                        store::update_settings(|s| s.karaoke_mode = m);
                                         t.player.update(cx, |p, _| p.apply_audio_filters());
                                         cx.notify();
                                     }))

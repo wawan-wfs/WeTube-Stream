@@ -3462,6 +3462,53 @@ impl SettingsPage {
                         }),
                     )),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(crate::i18n::t("mobile.karaoke_mode")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text3)
+                                    .child(crate::i18n::t("mobile.karaoke_desc")),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap_1().children(
+                        wetube_core::store::KARAOKE_MODES.iter().map(|km| {
+                            let active = s.karaoke_mode == *km;
+                            let km_s = (*km).to_string();
+                            let km_lbl = crate::player::controller::karaoke_mode_label(km);
+                            pill_chip(
+                                SharedString::from(format!("set-kar-{km}")),
+                                km_lbl.to_string(),
+                                active,
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let m = km_s.clone();
+                                    store::update_settings(|st| st.karaoke_mode = m);
+                                    after_change("eq", window, cx);
+                                },
+                            ))
+                        }),
+                    )),
+            )
             .into_any_element()
     }
 
@@ -3534,6 +3581,7 @@ impl SettingsPage {
                 s.eq_pitch_semitones = def.eq_pitch_semitones;
                 s.eq_surround = def.eq_surround;
                 s.eq_reverb = def.eq_reverb;
+                s.karaoke_mode = def.karaoke_mode;
                 s.pitch_correction = def.pitch_correction;
                 s.audio_mono = def.audio_mono;
                 s.audio_balance = def.audio_balance;

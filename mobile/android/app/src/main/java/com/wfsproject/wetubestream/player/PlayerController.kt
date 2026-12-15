@@ -197,6 +197,8 @@ class PlayerController(context: Context) {
         private set
     var eqReverb: String by mutableStateOf("none")
         private set
+    var karaokeMode: String by mutableStateOf(KaraokeAudioProcessor.MODE_OFF)
+        private set
     var ambientMode: Boolean by mutableStateOf(true)
         private set
     var jumpAheadEnabled: Boolean by mutableStateOf(true)
@@ -470,12 +472,15 @@ class PlayerController(context: Context) {
             trebleDb = audioFxPrefs.getFloat("eq_treble_db", 0f),
             pitchSemitones = audioFxPrefs.getFloat("eq_pitch_semitones", 0f),
             surround = audioFxPrefs.getInt("eq_surround", 0),
-            reverb = audioFxPrefs.getString("eq_reverb", "none") ?: "none"
+            reverb = audioFxPrefs.getString("eq_reverb", "none") ?: "none",
+            karaokeMode = audioFxPrefs.getString("karaoke_mode", KaraokeAudioProcessor.MODE_OFF)
+                ?: KaraokeAudioProcessor.MODE_OFF
         ).normalized()
         setLocalAudioFxState(loaded)
         musicShuffle = musicGalleryPrefs.getBoolean("music_shuffle", false)
         musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
         audioFx.apply(loaded)
+        PlaybackService.karaokeProcessor.setMode(loaded.karaokeMode)
         PlaybackService.queueDelegate = sessionQueueDelegate
         connectToService()
     }
@@ -1386,7 +1391,8 @@ class PlayerController(context: Context) {
         trebleDb = eqTrebleDb,
         pitchSemitones = eqPitchSemitones,
         surround = eqSurround,
-        reverb = eqReverb
+        reverb = eqReverb,
+        karaokeMode = karaokeMode
     ).normalized()
 
     private fun currentPitchFactor(): Float {
@@ -1408,6 +1414,7 @@ class PlayerController(context: Context) {
         eqPitchSemitones = state.pitchSemitones
         eqSurround = state.surround
         eqReverb = state.reverb
+        karaokeMode = state.karaokeMode
     }
 
     private fun persistLocalAudioFx(state: AudioMixerState) {
@@ -1422,6 +1429,7 @@ class PlayerController(context: Context) {
             .putFloat("eq_pitch_semitones", state.pitchSemitones)
             .putInt("eq_surround", state.surround)
             .putString("eq_reverb", state.reverb)
+            .putString("karaoke_mode", state.karaokeMode)
             .apply()
     }
 
@@ -1448,7 +1456,8 @@ class PlayerController(context: Context) {
             trebleDb = settings.eqTrebleDb,
             pitchSemitones = settings.eqPitchSemitones,
             surround = settings.eqSurround,
-            reverb = settings.eqReverb
+            reverb = settings.eqReverb,
+            karaokeMode = settings.karaokeMode
         ).normalized()
         val recentlyEditedLocally =
             (android.os.SystemClock.elapsedRealtime() - lastLocalAudioFxEditMs) < 2000L
@@ -1456,6 +1465,7 @@ class PlayerController(context: Context) {
             setLocalAudioFxState(state)
             persistLocalAudioFx(state)
             audioFx.apply(state)
+            PlaybackService.karaokeProcessor.setMode(state.karaokeMode)
             applyAuxAndPitch()
         }
         ambientMode = settings.ambientMode
@@ -1474,6 +1484,7 @@ class PlayerController(context: Context) {
         lastLocalAudioFxEditMs = android.os.SystemClock.elapsedRealtime()
         setLocalAudioFxState(norm)
         persistLocalAudioFx(norm)
+        PlaybackService.karaokeProcessor.setMode(norm.karaokeMode)
         val sid = exoPlayer?.audioSessionId ?: 0
         audioFx.attachAndApply(sid, norm)
         applyAuxAndPitch()

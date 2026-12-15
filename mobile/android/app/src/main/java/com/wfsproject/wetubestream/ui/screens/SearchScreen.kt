@@ -182,6 +182,7 @@ fun SearchScreen(
         suggestions = emptyList()
         continuation = null
         loadMoreError = null
+        loadingMore = false
         val gen = ++searchGen
         val isUrl = YouTubeUrlHelpers.isLikelyYouTubeUrl(clean)
         if (!isUrl) {
@@ -278,8 +279,9 @@ fun SearchScreen(
                 onSuccess = { next ->
                     if (gen == searchGen) {
                         val existingIds = results.map { it.id }.toHashSet()
-                        results = results + next.videos.filter { it.id !in existingIds }
-                        continuation = next.continuation
+                        val added = next.videos.filter { it.id !in existingIds }.distinctBy { it.id }
+                        results = results + added
+                        continuation = if (added.isEmpty() && next.continuation == tok) null else next.continuation
                     }
                 },
                 onFailure = { e ->
@@ -344,10 +346,10 @@ fun SearchScreen(
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .heightIn(min = 44.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -356,7 +358,8 @@ fun SearchScreen(
                                     text = tr("topbar.search_placeholder"),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 15.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             BasicTextField(
@@ -490,16 +493,21 @@ fun SearchScreen(
                                 onClearChip()
                                 if (submitted.isNotBlank()) submit(submitted)
                             },
-                            label = { Text("$label ✕", fontSize = 12.sp) }
+                            label = { Text("$label ✕", fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
                         )
                     }
                 }
             }
 
+            val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
             if (query.isEmpty() && submitted.isEmpty() && searchHistory.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 104.dp)
+                    contentPadding = PaddingValues(bottom = listBottomPad)
                 ) {
                     item {
                         Row(
@@ -548,7 +556,7 @@ fun SearchScreen(
             } else if (query != submitted && suggestions.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 104.dp)
+                    contentPadding = PaddingValues(bottom = listBottomPad)
                 ) {
                     items(suggestions) { sug ->
                         Row(
@@ -598,7 +606,7 @@ fun SearchScreen(
                 if (matchedHistory.isNotEmpty()) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 104.dp)
+                        contentPadding = PaddingValues(bottom = listBottomPad)
                     ) {
                         items(matchedHistory) { itemQ ->
                             Row(

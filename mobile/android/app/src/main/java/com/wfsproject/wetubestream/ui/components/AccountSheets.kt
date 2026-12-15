@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
@@ -55,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -321,11 +323,15 @@ fun WebWatchHistoryLoginSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .then(if (tabIdx == 0) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp)
@@ -371,11 +377,20 @@ fun WebWatchHistoryLoginSheet(
                     )
                 }
             }
-            Text(
-                tr("mobile.web_history"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("mobile.web_history"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = tr("common.cancel"))
+                }
+            }
             Text(
                 tr("mobile.web_history_desc"),
                 style = MaterialTheme.typography.bodySmall,
@@ -408,6 +423,11 @@ fun WebWatchHistoryLoginSheet(
                         factory = { ctx ->
                             WebView(ctx).apply {
                                 currentWebView = this
+                                isNestedScrollingEnabled = true
+                                setOnTouchListener { v, _ ->
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    false
+                                }
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
                                 cm.setAcceptThirdPartyCookies(this, true)

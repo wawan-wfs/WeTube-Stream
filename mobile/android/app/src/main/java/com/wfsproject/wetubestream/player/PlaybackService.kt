@@ -1,6 +1,7 @@
 package com.wfsproject.wetubestream.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Process
 import androidx.annotation.OptIn
@@ -10,7 +11,10 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.wfsproject.wetubestream.MainActivity
@@ -30,7 +34,21 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(karaokeProcessor))
+                    .build()
+            }
+        }
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -153,5 +171,7 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         var queueDelegate: QueueDelegate? = null
+
+        val karaokeProcessor: KaraokeAudioProcessor = KaraokeAudioProcessor()
     }
 }

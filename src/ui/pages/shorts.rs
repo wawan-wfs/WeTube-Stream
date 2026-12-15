@@ -869,7 +869,7 @@ impl Render for ShortsPage {
                     div()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { p.accent } else { p.text })
+                        .text_color(if active { p.accent_fg } else { p.text })
                         .child(label),
                 )
         };

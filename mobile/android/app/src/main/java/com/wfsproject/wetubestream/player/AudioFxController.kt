@@ -26,7 +26,8 @@ data class AudioMixerState(
     val trebleDb: Float = 0f,
     val pitchSemitones: Float = 0f,
     val surround: Int = 0,
-    val reverb: String = "none"
+    val reverb: String = "none",
+    val karaokeMode: String = KaraokeAudioProcessor.MODE_OFF
 ) {
     fun normalized(): AudioMixerState {
         val normPreset = if (preset in VALID_PRESETS) preset else "flat"
@@ -35,6 +36,7 @@ data class AudioMixerState(
             if (v.isFinite()) v.coerceIn(-12f, 12f) else 0f
         }
         val normRev = if (reverb in VALID_REVERBS) reverb else "none"
+        val normKaraoke = KaraokeAudioProcessor.normalizeMode(karaokeMode)
         return AudioMixerState(
             preset = normPreset,
             boostMb = boostMb.coerceIn(0, 1000),
@@ -45,7 +47,8 @@ data class AudioMixerState(
             trebleDb = if (trebleDb.isFinite()) trebleDb.coerceIn(-12f, 12f) else 0f,
             pitchSemitones = if (pitchSemitones.isFinite()) pitchSemitones.coerceIn(-12f, 12f) else 0f,
             surround = surround.coerceIn(0, 100),
-            reverb = normRev
+            reverb = normRev,
+            karaokeMode = normKaraoke
         )
     }
 
@@ -54,12 +57,17 @@ data class AudioMixerState(
     fun hasActiveDsp(): Boolean {
         val s = normalized()
         if (s.preset != "flat") return true
-        return s.boostMb > 0 || s.stableVolume
+        return s.boostMb > 0 || s.stableVolume || s.karaokeMode != KaraokeAudioProcessor.MODE_OFF
     }
 
     companion object {
         val VALID_PRESETS = setOf("flat", "bass", "voice", "cinema", "night", "custom")
         val VALID_REVERBS = listOf("none", "studio", "room", "hall", "stadium")
+        val VALID_KARAOKE_MODES = setOf(
+            KaraokeAudioProcessor.MODE_OFF,
+            KaraokeAudioProcessor.MODE_SOFT,
+            KaraokeAudioProcessor.MODE_REMOVE
+        )
     }
 }
 

@@ -490,6 +490,7 @@ fun persistAudioMixerPatch(
         put("eq_pitch_semitones", norm.pitchSemitones)
         put("eq_surround", norm.surround)
         put("eq_reverb", norm.reverb)
+        put("karaoke_mode", norm.karaokeMode)
     }
 }
 
@@ -728,6 +729,39 @@ fun AudioFxSheet(
                             onPersistAudio(next)
                         },
                         label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+            Text(tr("mobile.karaoke_mode"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                tr("mobile.karaoke_desc"),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val karaokeOptions = listOf(
+                    "off" to tr("mobile.karaoke_off"),
+                    "soft" to tr("mobile.karaoke_soft"),
+                    "remove" to tr("mobile.karaoke_remove")
+                )
+                karaokeOptions.forEach { (modeKey, modeLabel) ->
+                    FilterChip(
+                        selected = state.karaokeMode == modeKey,
+                        onClick = {
+                            val next = state.copy(karaokeMode = modeKey)
+                            controller.applyAudioFx(next)
+                            onPersistAudio(next)
+                        },
+                        label = { Text(modeLabel) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary

@@ -110,6 +110,7 @@ import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
+import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.WeTubeLogoMark
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
@@ -303,9 +304,10 @@ fun SettingsScreen(
     @Composable
     fun renderCategoryContent(cat: SettingsCategory, modifier: Modifier = Modifier) {
         key(cat) {
+        val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
         LazyColumn(
             modifier = modifier.fillMaxHeight(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = listBottomPad),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (cat) {
@@ -460,7 +462,7 @@ fun SettingsScreen(
                                 }
                                 FilledTonalButton(onClick = { showLangDialog = true }) {
                                     val name = languages.firstOrNull { it.code == settings.uiLanguage }?.name ?: settings.uiLanguage
-                                    Text(name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                                    Text(name, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -793,6 +795,27 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("mobile.karaoke_mode"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(
+                            tr("mobile.karaoke_desc"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "off" to tr("mobile.karaoke_off"),
+                                "soft" to tr("mobile.karaoke_soft"),
+                                "remove" to tr("mobile.karaoke_remove")
+                            ).forEach { (modeKey, modeLabel) ->
+                                YouTubeCategoryChip(
+                                    label = modeLabel,
+                                    selected = settings.karaokeMode == modeKey,
+                                    onClick = { onPatchSettings { put("karaoke_mode", modeKey) } }
+                                )
+                            }
+                        }
                         if (onOpenAudioFx != null) {
                             Spacer(Modifier.height(14.dp))
                             val presetLabel = when (settings.audioPreset) {
@@ -870,12 +893,21 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(0xFFFFFFL, 0xFFE066L, 0x80F0FFL, 0xA6FF96L).forEach { col ->
+                            listOf(
+                                0xFFFFFFL to "White",
+                                0xFFE066L to "Yellow",
+                                0x80F0FFL to "Cyan",
+                                0xA6FF96L to "Green"
+                            ).forEach { (col, colorLabel) ->
                                 val selected = settings.captionColor == col
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
+                                        .semantics {
+                                            contentDescription = colorLabel
+                                            this.selected = selected
+                                        }
                                         .clickable { onPatchSettings { put("caption_color", col) } },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -886,7 +918,7 @@ fun SettingsScreen(
                                             .background(Color((0xFF000000L or col).toInt()))
                                             .border(
                                                 width = if (selected) 2.5.dp else 1.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                                                 shape = CircleShape
                                             )
                                     )
@@ -1381,7 +1413,34 @@ fun SettingsScreen(
                         ToggleSettingRow(tr("mobile.auto_check_updates"), settings.checkUpdates) { v ->
                             onPatchSettings { put("check_updates", v) }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            tr("mobile.auto_download_updates"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            tr("mobile.auto_download_updates_desc"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            YouTubeCategoryChip(
+                                label = tr("mobile.update_mode_manual"),
+                                selected = !appUpdater.autoDownloadUpdates,
+                                onClick = { appUpdater.updateAutoDownloadUpdates(false) }
+                            )
+                            YouTubeCategoryChip(
+                                label = tr("mobile.update_mode_auto"),
+                                selected = appUpdater.autoDownloadUpdates,
+                                onClick = { appUpdater.updateAutoDownloadUpdates(true) }
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1485,6 +1544,7 @@ fun SettingsScreen(
                 )
             }
 
+            val settingsBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
             val trimmedSearch = searchQuery.trim()
             if (trimmedSearch.isNotEmpty() && (useTwoPane || activePhoneCat == null)) {
                 val searchIndex = listOf(
@@ -1515,6 +1575,7 @@ fun SettingsScreen(
                     "mobile.audio_boost" to SettingsCategory.Playback,
                     "mobile.eq_preset" to SettingsCategory.Playback,
                     "mobile.eq_custom" to SettingsCategory.Playback,
+                    "mobile.karaoke_mode" to SettingsCategory.Playback,
                     "mobile.auto_advance" to SettingsCategory.Playback,
                     "mobile.exit_fullscreen_at_end" to SettingsCategory.Playback,
                     "mobile.resume_playback" to SettingsCategory.Playback,
@@ -1550,6 +1611,7 @@ fun SettingsScreen(
                     "set.clear_stream_cache" to SettingsCategory.PrivacyData,
                     "mobile.check_updates" to SettingsCategory.About,
                     "mobile.auto_check_updates" to SettingsCategory.About,
+                    "mobile.auto_download_updates" to SettingsCategory.About,
                     "mobile.diagnostic_report" to SettingsCategory.About
                 )
                 val matches = searchIndex.filter { (key, cat) ->
@@ -1559,7 +1621,7 @@ fun SettingsScreen(
                 }.distinctBy { it.first }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = settingsBottomPad)
                 ) {
                     if (matches.isEmpty()) {
                         item {
@@ -1589,7 +1651,7 @@ fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         modifier = Modifier.weight(0.36f).fillMaxHeight(),
-                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp)
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = settingsBottomPad)
                     ) {
                         val categories = SettingsCategory.entries
                         categories.forEachIndexed { idx, cat ->
@@ -1646,7 +1708,7 @@ fun SettingsScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
+                    contentPadding = PaddingValues(top = 6.dp, bottom = settingsBottomPad)
                 ) {
                     SettingsCategory.entries.forEach { cat ->
                         item(key = cat.name) {

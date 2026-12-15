@@ -30,6 +30,14 @@ pub fn audio_preset_label(key: &str) -> &'static str {
     }
 }
 
+pub fn karaoke_mode_label(key: &str) -> gpui::SharedString {
+    match key {
+        "soft" => crate::i18n::t("mobile.karaoke_soft").into(),
+        "remove" => crate::i18n::t("mobile.karaoke_remove").into(),
+        _ => crate::i18n::t("mobile.karaoke_off").into(),
+    }
+}
+
 pub fn custom_eq_has_effect(s: &store::Settings) -> bool {
     if s.audio_preset != "custom" {
         return false;
@@ -115,6 +123,7 @@ pub fn build_audio_filter(
     balance: f32,
     compressor: bool,
     silence_skip: bool,
+    karaoke_mode: &str,
     custom: Option<&CustomEqConfig<'_>>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -185,6 +194,18 @@ pub fn build_audio_filter(
             }
         }
         _ => {}
+    }
+    if !mono {
+        match karaoke_mode {
+            "soft" => parts.push(
+                "lavfi=[aformat=channel_layouts=stereo,stereotools=mlev=0.28:slev=1.15]".into(),
+            ),
+            "remove" => parts.push(
+                "lavfi=[aformat=channel_layouts=stereo,stereotools=mlev=0.015625:slev=1.30,bass=g=4.5:f=110:w=0.7]"
+                    .into(),
+            ),
+            _ => {}
+        }
     }
     let clamped_boost = boost_mb.clamp(0, 1000);
     if clamped_boost > 0 {
@@ -1517,6 +1538,7 @@ impl Player {
                 s.audio_balance,
                 s.audio_compressor,
                 s.audio_silence_skip,
+                &s.karaoke_mode,
                 Some(&custom),
             ),
         );
@@ -2880,32 +2902,38 @@ mod studio_tests {
     #[test]
     fn audio_filter_builds_expected_lavfi_chains() {
         assert_eq!(
-            build_audio_filter(false, "flat", 0, false, 0.0, false, false, None),
+            build_audio_filter(false, "flat", 0, false, 0.0, false, false, "off", None),
             ""
         );
         assert_eq!(
-            build_audio_filter(true, "flat", 0, false, 0.0, false, false, None),
+            build_audio_filter(true, "flat", 0, false, 0.0, false, false, "off", None),
             "lavfi=[dynaudnorm=f=200:g=15:p=0.92:m=6]"
         );
-        let cinema = build_audio_filter(true, "cinema", 0, false, 0.0, false, false, None);
+        let cinema = build_audio_filter(true, "cinema", 0, false, 0.0, false, false, "off", None);
         assert!(cinema.contains("dynaudnorm="));
         assert!(cinema.contains("equalizer=f=60"));
-        let night = build_audio_filter(false, "night", 0, false, 0.0, false, false, None);
+        let night = build_audio_filter(false, "night", 0, false, 0.0, false, false, "off", None);
         assert!(night.contains("dynaudnorm="));
         assert!(night.contains("equalizer=f=3200"));
-        let boosted = build_audio_filter(false, "flat", 600, false, 0.0, false, false, None);
+        let boosted = build_audio_filter(false, "flat", 600, false, 0.0, false, false, "off", None);
         assert!(boosted.contains("volume=6.0dB"));
         assert!(
-            build_audio_filter(false, "flat", 0, true, 0.5, false, false, None)
+            build_audio_filter(false, "flat", 0, true, 0.5, false, false, "off", None)
                 .contains("pan=mono")
         );
         assert!(
-            build_audio_filter(false, "flat", 0, false, -0.5, false, false, None)
+            build_audio_filter(false, "flat", 0, false, -0.5, false, false, "off", None)
                 .contains("stereotools=balance_out=-0.50")
         );
-        let pod = build_audio_filter(false, "flat", 0, false, 0.0, true, true, None);
+        let pod = build_audio_filter(false, "flat", 0, false, 0.0, true, true, "off", None);
         assert!(pod.contains("acompressor="));
         assert!(pod.contains("silenceremove="));
+        let k_soft = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "soft", None);
+        assert!(k_soft.contains("stereotools=mlev=0.28:slev=1.15"));
+        let k_rem = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "remove", None);
+        assert!(k_rem.contains("stereotools=mlev=0.015625:slev=1.30"));
+        let k_mono = build_audio_filter(false, "flat", 0, true, 0.0, false, false, "remove", None);
+        assert!(!k_mono.contains("mlev="));
     }
 
     #[test]
@@ -2920,7 +2948,7 @@ mod studio_tests {
             surround: 80,
             reverb: "hall",
         };
-        let chain = build_audio_filter(false, "custom", 0, false, 0.0, false, false, Some(&cfg));
+        let chain = build_audio_filter(false, "custom", 0, false, 0.0, false, false, "off", Some(&cfg));
         assert!(chain.contains("aresample=48000,equalizer=f=31:t=q:w=1.41:g=6.0"));
         assert!(chain.contains("equalizer=f=125:t=q:w=1.41:g=-3.5"));
         assert!(chain.contains("equalizer=f=16000:t=q:w=1.41:g=-2.0"));
@@ -2949,6 +2977,7 @@ mod studio_tests {
             0.0,
             false,
             false,
+            "off",
             Some(&up_octave),
         );
         assert!(up.contains("asetrate=96000,aresample=48000,atempo=0.50000"));
@@ -2972,6 +3001,7 @@ mod studio_tests {
             0.0,
             false,
             false,
+            "off",
             Some(&down_octave),
         );
         assert!(down.contains("asetrate=24000,aresample=48000,atempo=2.00000"));

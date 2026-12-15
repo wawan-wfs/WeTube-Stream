@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -80,6 +82,7 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.wfsproject.wetubestream.remote.parsePairUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
@@ -206,9 +209,21 @@ fun QrScannerDialog(
         }
     }
 
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(invalidQrHint) {
+        if (invalidQrHint) {
+            delay(2500)
+            invalidQrHint = false
+        }
+    }
+
     LaunchedEffect(torchOn, boundCamera) {
         runCatching { boundCamera?.cameraControl?.enableTorch(torchOn) }
     }
+
+    val screenCfg = LocalConfiguration.current
+    val previewSize = (screenCfg.screenHeightDp * 0.42f).dp.coerceIn(168.dp, 300.dp)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -218,6 +233,7 @@ fun QrScannerDialog(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
+                .widthIn(max = 420.dp)
                 .fillMaxWidth(0.92f)
                 .padding(12.dp)
         ) {
@@ -244,7 +260,7 @@ fun QrScannerDialog(
                         IconButton(onClick = { torchOn = !torchOn }) {
                             Icon(
                                 if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                                contentDescription = null,
+                                contentDescription = if (torchOn) "Flash on" else "Flash off",
                                 tint = if (torchOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -256,13 +272,24 @@ fun QrScannerDialog(
 
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
+                        .size(previewSize)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (hasCameraPerm) {
+                    if (cameraError != null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Text(
+                                text = cameraError!!,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else if (hasCameraPerm) {
                         val previewView = remember {
                             PreviewView(context).apply {
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -310,6 +337,8 @@ fun QrScannerDialog(
                                         preview,
                                         analysis
                                     )
+                                }.onFailure { err ->
+                                    cameraError = err.message ?: "Camera unavailable"
                                 }
                             }
                             providerFuture.addListener(listener, mainExec)

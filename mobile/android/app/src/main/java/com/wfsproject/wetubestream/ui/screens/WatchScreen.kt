@@ -10,12 +10,20 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -137,6 +145,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -897,6 +906,8 @@ fun WatchScreen(
                     PlayerView(ctx).apply {
                         useController = false
                         keepScreenOn = true
+                        isClickable = false
+                        isFocusable = false
                         subtitleView?.visibility = View.GONE
                         setShutterBackgroundColor(AndroidColor.TRANSPARENT)
                         resizeMode = resizeModeTarget
@@ -904,7 +915,9 @@ fun WatchScreen(
                     }
                 },
                 update = { pv ->
-                    pv.subtitleView?.visibility = View.GONE
+                    if (pv.subtitleView?.visibility != View.GONE) {
+                        pv.subtitleView?.visibility = View.GONE
+                    }
                     if (pv.player !== controller.exoPlayer) {
                         pv.player = controller.exoPlayer
                     }
@@ -929,18 +942,14 @@ fun WatchScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0x88000000)))
                 }
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Surface(color = Color(0xAA000000), shape = CircleShape) {
-                        Icon(
-                            imageVector = Icons.Default.Headphones,
-                            contentDescription = tr("player.audio_only"),
-                            tint = Color.White,
-                            modifier = Modifier.padding(10.dp).size(26.dp)
-                        )
-                    }
-                }
+                AudioSpectrumVisualizerOverlay(
+                    isPlaying = controller.isPlaying,
+                    karaokeMode = controller.karaokeMode,
+                    compact = true,
+                    tr = tr,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (controller.playerReady) {
                 sharedVideoView(false)
             }
@@ -1008,29 +1017,15 @@ fun WatchScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (controller.audioOnly) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0x88000000))
-                        )
-                        if (!controlsVisible) {
-                            Surface(
-                                color = Color(0xCC000000),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(tr("player.audio_only"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
+                }
+                if (controller.audioOnly) {
+                    AudioSpectrumVisualizerOverlay(
+                        isPlaying = controller.isPlaying,
+                        karaokeMode = controller.karaokeMode,
+                        compact = false,
+                        tr = tr,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 // Release 2x boost cleanly when all pointers lift
@@ -1050,12 +1045,17 @@ fun WatchScreen(
                         .pointerInput(isFullscreen, screenLocked) {
                             if (isFullscreen && !screenLocked) {
                                 awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
                                     var zoomAccum = 1f
+                                    var zoomEngaged = false
                                     do {
                                         val ev = awaitPointerEvent()
                                         if (ev.changes.count { it.pressed } >= 2) {
                                             val z = ev.calculateZoom()
                                             zoomAccum *= z
+                                            if (kotlin.math.abs(zoomAccum - 1f) > 0.04f) {
+                                                zoomEngaged = true
+                                            }
                                             if (zoomAccum > 1.08f && !controller.zoomToFill) {
                                                 controller.updateZoomToFill(true)
                                                 zoomNotice = tr("mobile.zoom_fill")
@@ -1063,7 +1063,9 @@ fun WatchScreen(
                                                 controller.updateZoomToFill(false)
                                                 zoomNotice = tr("mobile.zoom_fit")
                                             }
-                                            ev.changes.forEach { it.consume() }
+                                            if (zoomEngaged) {
+                                                ev.changes.forEach { it.consume() }
+                                            }
                                         }
                                     } while (ev.changes.any { it.pressed })
                                 }
@@ -1371,27 +1373,14 @@ fun WatchScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
 
-                val jumpTarget = if (!screenLocked) controller.jumpAheadTargetSecs() else null
-                if (jumpTarget != null && controller.error == null && !controller.loading) {
-                    Surface(
-                        color = Color(0xDD141418),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .then(if (isFullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier)
-                            .padding(end = 14.dp, bottom = if (controlsVisible) 66.dp else 18.dp)
-                            .clickable { controller.seekToMs((jumpTarget * 1000.0).toLong()) }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(tr("mobile.jump_ahead"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Default.FastForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
+                WatchJumpAheadOverlay(
+                    controller = controller,
+                    screenLocked = screenLocked,
+                    isFullscreen = isFullscreen,
+                    controlsVisible = controlsVisible,
+                    tr = tr,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                )
 
                 seekFlashText?.let { txt ->
                     Surface(
@@ -3121,6 +3110,9 @@ fun WatchScreen(
                     if (controller.audioBoostMb > 0) {
                         append(" · +${String.format(Locale.US, "%.1f", controller.audioBoostMb / 100f)} dB")
                     }
+                    if (controller.karaokeMode != "off") {
+                        append(" · ${tr("mobile.karaoke_mode")}")
+                    }
                 }
                 SettingSheetItem(
                     Icons.Default.GraphicEq,
@@ -3934,5 +3926,190 @@ private fun WatchScrubberOverlay(
             onScrubEnd = { frac -> onScrubEnd(frac, totalMs) },
             onScrubCancel = onScrubCancel
         )
+    }
+}
+
+@Composable
+private fun WatchJumpAheadOverlay(
+    controller: PlayerController,
+    screenLocked: Boolean,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    tr: (String) -> String,
+    modifier: Modifier = Modifier
+) {
+    val jumpTarget = if (!screenLocked) controller.jumpAheadTargetSecs() else null
+    if (jumpTarget != null && controller.error == null && !controller.loading) {
+        Surface(
+            color = Color(0xDD141418),
+            shape = RoundedCornerShape(20.dp),
+            modifier = modifier
+                .then(if (isFullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier)
+                .padding(end = 14.dp, bottom = if (controlsVisible) 66.dp else 18.dp)
+                .clickable { controller.seekToMs((jumpTarget * 1000.0).toLong()) }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(tr("mobile.jump_ahead"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.FastForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioSpectrumVisualizerOverlay(
+    isPlaying: Boolean,
+    karaokeMode: String,
+    compact: Boolean,
+    tr: (String) -> String,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val phase = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "audioSpectrumPhase")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * kotlin.math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "spectrumPhase"
+        )
+        animated
+    } else {
+        0.65f
+    }
+    val pulse = if (isPlaying) {
+        (0.5f + 0.5f * kotlin.math.sin(phase * 2.0f)).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier.background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xA6070B14),
+                    Color(0xC80B1324),
+                    Color(0xEB05070D)
+                )
+            )
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = if (compact) 8.dp else 20.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                val outerHaloSize = if (compact) 58.dp else 94.dp
+                val medallionSize = if (compact) 44.dp else 70.dp
+                Box(
+                    modifier = Modifier
+                        .size(outerHaloSize + (if (compact) 4.dp else 8.dp) * pulse)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = if (isPlaying) 0.14f + 0.12f * pulse else 0.10f))
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xC90E1629),
+                    border = BorderStroke(if (compact) 1.25.dp else 1.75.dp, accent.copy(alpha = 0.78f)),
+                    modifier = Modifier.size(medallionSize)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Headphones,
+                            contentDescription = tr("player.audio_only"),
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 23.dp else 36.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
+
+            val barCount = if (compact) 12 else 24
+            Canvas(
+                modifier = Modifier
+                    .width(if (compact) 104.dp else 236.dp)
+                    .height(if (compact) 20.dp else 44.dp)
+            ) {
+                val slotW = size.width / barCount.toFloat()
+                val barW = (slotW * 0.56f).coerceAtLeast(2.dp.toPx())
+                val gap = (slotW - barW) * 0.5f
+                val corner = CornerRadius(barW * 0.5f, barW * 0.5f)
+                val barBrush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFF38BDF8), accent, Color(0xFF818CF8))
+                )
+                for (i in 0 until barCount) {
+                    val centerNorm = 1f - (kotlin.math.abs(i - (barCount - 1) * 0.5f) / (barCount * 0.5f))
+                    val amp = if (isPlaying) {
+                        val w1 = 0.5f + 0.5f * kotlin.math.sin(phase * 2.0f + i * 0.58f)
+                        val w2 = 0.5f + 0.5f * kotlin.math.sin(phase * 3.0f - i * 0.37f)
+                        val wave = (w1 * 0.62f + w2 * 0.38f)
+                        (0.22f + 0.78f * wave * (0.45f + 0.55f * centerNorm)).coerceIn(0.18f, 1f)
+                    } else {
+                        (0.16f + 0.16f * centerNorm).coerceIn(0.14f, 0.36f)
+                    }
+                    val barH = size.height * amp
+                    val left = i * slotW + gap
+                    val top = size.height - barH
+                    drawRoundRect(
+                        brush = barBrush,
+                        topLeft = Offset(left, top),
+                        size = Size(barW, barH),
+                        cornerRadius = corner
+                    )
+                }
+            }
+
+            if (!compact) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = Color(0xB30F172A),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0x40FFFFFF))
+                    ) {
+                        Text(
+                            text = tr("player.audio_only"),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (karaokeMode != "off") {
+                        val karLabel = if (karaokeMode == "remove") {
+                            tr("mobile.karaoke_remove")
+                        } else {
+                            tr("mobile.karaoke_soft")
+                        }
+                        Surface(
+                            color = accent.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = "${tr("mobile.karaoke_mode")}: $karLabel",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

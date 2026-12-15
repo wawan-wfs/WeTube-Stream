@@ -357,6 +357,15 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.eq_reverb_room",
     "mobile.eq_reverb_hall",
     "mobile.eq_reverb_stadium",
+    "mobile.karaoke_mode",
+    "mobile.karaoke_off",
+    "mobile.karaoke_soft",
+    "mobile.karaoke_remove",
+    "mobile.karaoke_desc",
+    "mobile.auto_download_updates",
+    "mobile.auto_download_updates_desc",
+    "mobile.update_mode_manual",
+    "mobile.update_mode_auto",
     "mobile.eq_curves",
     "mobile.eq_curve_pop",
     "mobile.eq_curve_rock",
@@ -426,6 +435,7 @@ pub struct SettingsDto {
     pub eq_pitch_semitones: f32,
     pub eq_surround: i32,
     pub eq_reverb: String,
+    pub karaoke_mode: String,
     pub jump_ahead: bool,
     pub resume_playback: bool,
     pub check_updates: bool,
@@ -502,6 +512,7 @@ fn current_settings_dto() -> SettingsDto {
         eq_pitch_semitones: s.eq_pitch_semitones,
         eq_surround: s.eq_surround,
         eq_reverb: s.eq_reverb.clone(),
+        karaoke_mode: s.karaoke_mode.clone(),
         jump_ahead: s.jump_ahead,
         resume_playback: s.resume_playback,
         check_updates: s.check_updates,
@@ -1975,6 +1986,7 @@ pub struct SettingsPatch {
     pub eq_pitch_semitones: Option<f32>,
     pub eq_surround: Option<i32>,
     pub eq_reverb: Option<String>,
+    pub karaoke_mode: Option<String>,
     pub jump_ahead: Option<bool>,
     pub resume_playback: Option<bool>,
     pub check_updates: Option<bool>,
@@ -2140,6 +2152,11 @@ pub fn update_settings_patch(patch_json: &str) -> String {
             && store::EQ_REVERB_MODES.contains(&rev.as_str())
         {
             s.eq_reverb = rev;
+        }
+        if let Some(km) = patch.karaoke_mode
+            && store::KARAOKE_MODES.contains(&km.as_str())
+        {
+            s.karaoke_mode = km;
         }
         if let Some(v) = patch.jump_ahead {
             s.jump_ahead = v;
@@ -3203,7 +3220,8 @@ mod tests {
                 "eq_treble_db": -15.0,
                 "eq_pitch_semitones": 20.0,
                 "eq_surround": 140,
-                "eq_reverb": "hall"
+                "eq_reverb": "hall",
+                "karaoke_mode": "soft"
             }"#,
         ))
         .unwrap();
@@ -3221,11 +3239,15 @@ mod tests {
         assert_eq!(res["data"]["eq_pitch_semitones"].as_f64().unwrap(), 12.0);
         assert_eq!(res["data"]["eq_surround"], 100);
         assert_eq!(res["data"]["eq_reverb"], "hall");
+        assert_eq!(res["data"]["karaoke_mode"], "soft");
 
-        let bad_rev: Value =
-            serde_json::from_str(&update_settings_patch(r#"{"eq_reverb":"cathedral"}"#)).unwrap();
+        let bad_rev: Value = serde_json::from_str(&update_settings_patch(
+            r#"{"eq_reverb":"cathedral","karaoke_mode":"invalid"}"#,
+        ))
+        .unwrap();
         assert_eq!(bad_rev["ok"], true);
         assert_eq!(bad_rev["data"]["eq_reverb"], "hall");
+        assert_eq!(bad_rev["data"]["karaoke_mode"], "soft");
         store::update_settings(|s| *s = prev.as_ref().clone());
     }
 

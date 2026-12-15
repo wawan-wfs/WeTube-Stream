@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,6 +75,7 @@ import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.ui.LocalBottomOverlayPadding
+import com.wfsproject.wetubestream.ui.LocalTabletUiConfig
 import com.wfsproject.wetubestream.ui.components.YouTubeCategoryChip
 import com.wfsproject.wetubestream.ui.components.YouTubeShortsShelf
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
@@ -161,6 +165,7 @@ fun HomeScreen(
     fun load(tab: Int, forceRefresh: Boolean) {
         if (forceRefresh && refreshing) return
         val gen = ++loadGen
+        loadingMore = false
         loadMoreError = null
         scope.launch {
             try {
@@ -325,14 +330,16 @@ fun HomeScreen(
             }
         }
 
+        val tabletCfg = LocalTabletUiConfig.current
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         when {
             loading && videos.isEmpty() -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val skelCols = TabletUiPrefs.resolveFeedColumns(
                     maxWidthDp = maxWidth.value.toInt(),
                     isTablet = isTabletMode,
-                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                    cfg = tabletCfg
                 )
-                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
+                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
                 if (skelCols == 1) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -365,9 +372,9 @@ fun HomeScreen(
                 val cols = TabletUiPrefs.resolveFeedColumns(
                     maxWidthDp = maxWidth.value.toInt(),
                     isTablet = isTabletMode,
-                    cfg = TabletUiConfig(gridColumns = tabletGridColumns)
+                    cfg = tabletCfg
                 )
-                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp)
+                val listBottomPad = LocalBottomOverlayPadding.current.coerceAtLeast(24.dp) + navBarBottom
                 val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
                 val shortVideos = remember(videos, hideShorts) {
                     if (hideShorts) emptyList() else videos.filter { it.isShort }
