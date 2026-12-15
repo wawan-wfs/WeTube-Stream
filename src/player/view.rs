@@ -452,9 +452,7 @@ impl Render for PlayerView {
                                                 .items_center()
                                                 .justify_center()
                                                 .child(
-                                                    icon("headphones")
-                                                        .size_7()
-                                                        .text_color(white()),
+                                                    icon("headphones").size_7().text_color(white()),
                                                 ),
                                         )
                                     })
@@ -769,9 +767,7 @@ impl Render for PlayerView {
                                                 .border_color(p.accent.opacity(0.6))
                                                 .text_xs()
                                                 .text_color(white())
-                                                .child(
-                                                    icon("mic").size_3().text_color(white()),
-                                                )
+                                                .child(icon("mic").size_3().text_color(white()))
                                                 .child(karaoke_lbl),
                                         )
                                     })
@@ -4098,44 +4094,38 @@ impl PlayerView {
                             .text_color(hsla(0., 0., 1., 0.55))
                             .child(crate::i18n::t("mobile.karaoke_mode")),
                     )
-                    .child(
-                        div()
-                            .px_4()
-                            .pb_2()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(wetube_core::store::KARAOKE_MODES.iter().map(|km| {
-                                let active = st.karaoke_mode == *km;
-                                let km_s = (*km).to_string();
-                                let km_lbl = super::controller::karaoke_mode_label(km);
-                                div()
-                                    .id(SharedString::from(format!("snd-kar-{km}")))
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(if active {
-                                        white()
-                                    } else {
-                                        hsla(0., 0., 1., 0.12)
-                                    })
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if active { black() } else { white() })
-                                    .cursor_pointer()
-                                    .child(km_lbl.clone())
-                                    .on_click(cx.listener(move |t, _, _, cx| {
-                                        let m = km_s.clone();
-                                        let lbl = km_lbl.clone();
-                                        store::update_settings(|s| s.karaoke_mode = m);
-                                        t.player.update(cx, |p, cx| {
-                                            p.apply_audio_filters();
-                                            p.show_osd("mic", format!("Karaoke: {lbl}"), cx);
-                                        });
-                                        cx.notify();
-                                    }))
-                            })),
-                    )
+                    .child(div().px_4().pb_2().flex().flex_wrap().gap_1().children(
+                        wetube_core::store::KARAOKE_MODES.iter().map(|km| {
+                            let active = st.karaoke_mode == *km;
+                            let km_s = (*km).to_string();
+                            let km_lbl = super::controller::karaoke_mode_label(km);
+                            div()
+                                .id(SharedString::from(format!("snd-kar-{km}")))
+                                .px_2p5()
+                                .py_1()
+                                .rounded_md()
+                                .bg(if active {
+                                    white()
+                                } else {
+                                    hsla(0., 0., 1., 0.12)
+                                })
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if active { black() } else { white() })
+                                .cursor_pointer()
+                                .child(km_lbl.clone())
+                                .on_click(cx.listener(move |t, _, _, cx| {
+                                    let m = km_s.clone();
+                                    let lbl = km_lbl.clone();
+                                    store::update_settings(|s| s.karaoke_mode = m);
+                                    t.player.update(cx, |p, cx| {
+                                        p.apply_audio_filters();
+                                        p.show_osd("mic", format!("Karaoke: {lbl}"), cx);
+                                    });
+                                    cx.notify();
+                                }))
+                        }),
+                    ))
                     .child(
                         div()
                             .px_4()

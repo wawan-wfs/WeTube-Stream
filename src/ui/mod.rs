@@ -247,11 +247,7 @@ struct InheritIcon {
 impl RenderOnce for InheritIcon {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let color = window.text_style().color;
-        svg()
-            .path(self.path)
-            .flex_none()
-            .size_5()
-            .text_color(color)
+        svg().path(self.path).flex_none().size_5().text_color(color)
     }
 }
 

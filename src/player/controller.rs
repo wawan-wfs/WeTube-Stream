@@ -2948,7 +2948,17 @@ mod studio_tests {
             surround: 80,
             reverb: "hall",
         };
-        let chain = build_audio_filter(false, "custom", 0, false, 0.0, false, false, "off", Some(&cfg));
+        let chain = build_audio_filter(
+            false,
+            "custom",
+            0,
+            false,
+            0.0,
+            false,
+            false,
+            "off",
+            Some(&cfg),
+        );
         assert!(chain.contains("aresample=48000,equalizer=f=31:t=q:w=1.41:g=6.0"));
         assert!(chain.contains("equalizer=f=125:t=q:w=1.41:g=-3.5"));
         assert!(chain.contains("equalizer=f=16000:t=q:w=1.41:g=-2.0"));
