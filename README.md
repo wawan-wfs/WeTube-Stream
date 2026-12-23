@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/wawan-wfs/WeTube-Stream/releases">
-    <img src="https://img.shields.io/badge/Version-0.10.0--alpha-ff0033?style=for-the-badge" alt="Version 0.10.0-alpha">
+    <img src="https://img.shields.io/badge/Version-0.11.0--alpha-ff0033?style=for-the-badge" alt="Version 0.11.0-alpha">
   </a>
   <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-24292e?style=for-the-badge" alt="Desktop Platforms">
   <img src="https://img.shields.io/badge/Mobile-Android%20(ARM64%20%7C%20ARMv7%20%7C%20x86__64%20%7C%20Universal)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android Platforms">
@@ -43,6 +43,14 @@
   <tr>
     <td><img src="docs/screenshots/desktop-watch-dark.png" alt="WeTube Stream Desktop Watch Player"></td>
     <td><img src="docs/screenshots/desktop-settings-dark.png" alt="WeTube Stream Desktop Settings"></td>
+  </tr>
+  <tr>
+    <th>Settings (Light Mode)</th>
+    <th>About — Project by WFS</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/desktop-settings-light.png" alt="WeTube Stream Desktop Settings Light Mode"></td>
+    <td><img src="docs/screenshots/desktop-about-dark.png" alt="WeTube Stream Desktop About page"></td>
   </tr>
 </table>
 
@@ -151,7 +159,7 @@ Android builds ship per-architecture split APKs (smallest download size) plus a 
 | `WeTubeStream-<ver>-android-x86_64.apk` | 64-bit x86 (`x86_64`) | Android emulators (MuMu, Android Studio AVD, WSA) and x86 Chromebooks/tablets. |
 
 > [!TIP]
-> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.10.0-alpha (arm64-v8a)`).
+> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.11.0-alpha (arm64-v8a)`).
 
 ---
 
