@@ -570,7 +570,8 @@ class PlayerController(context: Context) {
                 progressRevision++
             }
         }
-        if (prevBundle != null && prevBundle.video.id != videoId) {
+        // Silence whatever was playing (another video, or local music, which has no bundle)
+        if (prevBundle?.video?.id != videoId) {
             exoPlayer?.stop()
             exoPlayer?.clearMediaItems()
             isPlaying = false
@@ -678,6 +679,7 @@ class PlayerController(context: Context) {
                         if (gen != loadGeneration || lastRequestedVideoId != videoId) return@fold
                         loading = false
                         isBuffering = false
+                        if (activeBundle?.video?.id != videoId) activeBundle = null
                         error = e.message ?: "Playback error"
                     }
                 )
@@ -845,7 +847,7 @@ class PlayerController(context: Context) {
             lastOfflineItem?.let { playOffline(it, clearOfflineQueue = offlineQueueIds.isEmpty()) }
             return
         }
-        val vid = activeBundle?.video?.id ?: lastRequestedVideoId ?: return
+        val vid = lastRequestedVideoId ?: activeBundle?.video?.id ?: return
         scope.launch {
             WeTubeRepository.invalidateStream(vid)
             playVideo(vid, currentQuality, audioOnly)
@@ -1647,7 +1649,12 @@ class PlayerController(context: Context) {
         exoPlayer?.let { applyPlayerOptions(it) }
     }
 
+    /** The id of a video that was asked for but hasn't replaced the current one yet. */
+    private fun pendingVideoId(): String? =
+        lastRequestedVideoId?.takeIf { loading && it != activeBundle?.video?.id }
+
     fun switchQuality(quality: Int) {
+        pendingVideoId()?.let { playVideo(it, quality); return }
         val b = activeBundle ?: return
         if (isOfflineMode) {
             exoPlayer?.let { applyPlayerOptions(it) }
@@ -1673,6 +1680,7 @@ class PlayerController(context: Context) {
     }
 
     fun toggleAudioOnly() {
+        pendingVideoId()?.let { playVideo(it, currentQuality, !audioOnly); return }
         val b = activeBundle ?: return
         if (isOfflineMode && lastOfflineItem?.audioOnly == true && audioOnly) return
         audioOnly = !audioOnly

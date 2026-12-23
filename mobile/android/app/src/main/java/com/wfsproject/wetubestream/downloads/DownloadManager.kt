@@ -172,14 +172,15 @@ class DownloadManager(context: Context) {
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    val waiting = snapshotItems().filter {
-                        (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) &&
-                            it.errorMessage?.contains("Wi-Fi", ignoreCase = true) == true
-                    }
-                    if (waiting.isNotEmpty()) {
-                        scope.launch(Dispatchers.Main.immediate) {
-                            waiting.forEach { resumeDownload(it.id) }
-                        }
+                    resumeWaitingForWifi()
+                }
+
+                // "Wi-Fi only" also covers downloads already running when Wi-Fi drops
+                override fun onLost(network: Network) {
+                    if (!wifiOnlyDownloads) return
+                    scope.launch(Dispatchers.Main.immediate) {
+                        delay(1500L) // let a hand-over to another Wi-Fi network finish
+                        if (wifiOnlyDownloads && !isOnWifi()) holdActiveUntilWifi()
                     }
                 }
             }
@@ -320,6 +321,36 @@ class DownloadManager(context: Context) {
     fun updateWifiOnly(enabled: Boolean) {
         wifiOnlyDownloads = enabled
         prefs.edit().putBoolean("wifi_only", enabled).apply()
+        if (!enabled) {
+            resumeWaitingForWifi()
+        } else if (!isOnWifi()) {
+            holdActiveUntilWifi()
+        }
+    }
+
+    private fun resumeWaitingForWifi() {
+        val waiting = snapshotItems().filter {
+            (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) &&
+                it.errorMessage == WAITING_FOR_WIFI
+        }
+        if (waiting.isNotEmpty()) {
+            scope.launch(Dispatchers.Main.immediate) {
+                waiting.forEach { resumeDownload(it.id) }
+            }
+        }
+    }
+
+    private fun holdActiveUntilWifi() {
+        snapshotItems()
+            .filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+            .forEach { active ->
+                pauseDownload(active.id)
+                updateItem(active.id) {
+                    val held = it.copy(errorMessage = WAITING_FOR_WIFI)
+                    postDownloadNotification(held)
+                    held
+                }
+            }
     }
 
     fun updateSmartDownloads(enabled: Boolean) {
@@ -586,7 +617,11 @@ class DownloadManager(context: Context) {
     fun startDownload(video: VideoItem, quality: Int, audioOnly: Boolean, audioFormat: String = "m4a") {
         if (video.id.isBlank()) return
         val existingActive = findActiveVariant(video.id, audioOnly, quality, audioFormat)
-        if (existingActive != null) return
+        if (existingActive != null) {
+            // asking again for a paused download continues it
+            if (existingActive.status == DownloadStatus.PAUSED) resumeDownload(existingActive.id)
+            return
+        }
 
         val normAudioFmt = if (audioFormat.equals("mp3", ignoreCase = true)) "mp3" else "m4a"
         val safeVid = video.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32).ifBlank { "video" }
@@ -614,7 +649,7 @@ class DownloadManager(context: Context) {
                 status = DownloadStatus.PAUSED,
                 progress = 0f,
                 localDir = safeDir.absolutePath,
-                errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                errorMessage = WAITING_FOR_WIFI
             )
             insertOrReplace(waitingItem)
             postDownloadNotification(waitingItem)
@@ -668,7 +703,7 @@ class DownloadManager(context: Context) {
             updateItem(id) {
                 val blocked = it.copy(
                     status = DownloadStatus.PAUSED,
-                    errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                    errorMessage = WAITING_FOR_WIFI
                 )
                 postDownloadNotification(blocked)
                 blocked
@@ -706,7 +741,7 @@ class DownloadManager(context: Context) {
             updateItem(id) {
                 val blocked = it.copy(
                     status = DownloadStatus.PAUSED,
-                    errorMessage = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                    errorMessage = WAITING_FOR_WIFI
                 )
                 postDownloadNotification(blocked)
                 blocked
@@ -915,7 +950,9 @@ class DownloadManager(context: Context) {
                 }
             } catch (ce: CancellationException) {
                 if (pausedIds.remove(id)) {
-                    updateItem(id) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+                    updateItem(id) {
+                        it.copy(status = DownloadStatus.PAUSED, errorMessage = it.errorMessage?.takeIf { m -> m == WAITING_FOR_WIFI })
+                    }
                 }
                 throw ce
             } catch (e: Throwable) {
@@ -924,7 +961,9 @@ class DownloadManager(context: Context) {
                     return@launch
                 }
                 if (pausedIds.remove(id)) {
-                    updateItem(id) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+                    updateItem(id) {
+                        it.copy(status = DownloadStatus.PAUSED, errorMessage = it.errorMessage?.takeIf { m -> m == WAITING_FOR_WIFI })
+                    }
                 } else {
                     updateItem(id) {
                         val failedItem = it.copy(
@@ -1738,6 +1777,7 @@ class DownloadManager(context: Context) {
     }
 
     companion object {
+        const val WAITING_FOR_WIFI = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
         private const val CHANNEL_ID = "wetube_downloads"
         private val ALLOWED_HTTPS_DOMAINS = listOf(
             "googlevideo.com",

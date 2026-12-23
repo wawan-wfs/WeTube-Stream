@@ -480,20 +480,34 @@ impl HomePage {
                         return Ok((freshen(items), None));
                     }
                     // no subscriptions: popular from several categories, interleaved
-                    let lists: Vec<Vec<Item>> = std::thread::scope(|s| {
+                    let results: Vec<anyhow::Result<Vec<Item>>> = std::thread::scope(|s| {
                         let hs: Vec<_> = EXPLORE
                             .iter()
                             .take(4)
-                            .map(|(_, id)| {
-                                s.spawn(move || {
-                                    innertube::explore(id).map(|p| p.items).unwrap_or_default()
-                                })
-                            })
+                            .map(|(_, id)| s.spawn(move || innertube::explore(id).map(|p| p.items)))
                             .collect();
                         hs.into_iter()
-                            .map(|h| h.join().unwrap_or_default())
+                            .map(|h| {
+                                h.join()
+                                    .unwrap_or_else(|_| Err(anyhow::anyhow!("feed thread failed")))
+                            })
                             .collect()
                     });
+                    // one category failing is fine; all of them failing is an error
+                    // (offline, usually), not an empty feed
+                    let mut lists: Vec<Vec<Item>> = Vec::new();
+                    let mut failure = None;
+                    for r in results {
+                        match r {
+                            Ok(items) => lists.push(items),
+                            Err(e) => failure = Some(e),
+                        }
+                    }
+                    if lists.iter().all(Vec::is_empty)
+                        && let Some(e) = failure
+                    {
+                        return Err(e);
+                    }
                     let mut out = Vec::new();
                     let mut iters: Vec<_> = lists
                         .into_iter()
@@ -736,7 +750,10 @@ impl Render for HomePage {
                 };
                 let mut rows = feed_rows(&items, cw, &s, columns, width, rem, cx);
                 if rows.is_empty() && self.continuation.is_none() {
-                    message(empty_state("tv", "Nothing here yet", "", cx).into_any_element())
+                    message(
+                        empty_state("tv", crate::i18n::t("common.nothing_here"), "", cx)
+                            .into_any_element(),
+                    )
                 } else {
                     if self.loading_more {
                         rows.push(FeedRow::Loading { gap: rem * 6.0 });

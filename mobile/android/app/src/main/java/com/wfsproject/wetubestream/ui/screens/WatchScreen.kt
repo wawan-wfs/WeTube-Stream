@@ -715,10 +715,10 @@ fun WatchScreen(
                     }
                 }
             }
-        } else if (displayedComments.isEmpty() && timedCommentsOnly) {
+        } else if (displayedComments.isEmpty() && (timedCommentsOnly && commentsCont.isNullOrBlank() || commentsLoadedOnce && comments.isEmpty() || bundle?.commentsToken.isNullOrBlank())) {
             Box(listModifier, contentAlignment = Alignment.Center) {
                 Text(
-                    tr("mobile.timed_comments"),
+                    tr("mobile.no_comments"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
                 )
@@ -1604,7 +1604,7 @@ fun WatchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Skipped $skippedCat", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            Text("${tr("mobile.skipped_segment")}: $skippedCat", color = Color.White, style = MaterialTheme.typography.labelMedium)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 tr("mobile.unskip"),

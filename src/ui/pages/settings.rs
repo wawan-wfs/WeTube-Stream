@@ -2317,7 +2317,18 @@ impl SettingsPage {
                 div(),
                 cx,
             ))
-            .child(row("Credits", "by WFS Project", div(), cx))
+            .child(row(
+                "Credits",
+                "by WFS Project",
+                // the artwork is drawn for a white background, in both themes
+                div()
+                    .flex_none()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(white())
+                    .child(img("brand/project-by-wfs.png").w(px(180.)).h(px(52.))),
+                cx,
+            ))
             .child(row(
                 "Video engine",
                 if mpv {

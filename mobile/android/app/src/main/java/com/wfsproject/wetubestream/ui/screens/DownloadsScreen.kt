@@ -190,7 +190,7 @@ fun DownloadsScreen(
                 IconButton(
                     onClick = {
                         downloadManager.rescanPublicMedia()
-                        onNotify("Rescanned saved media")
+                        onNotify(tr("mobile.rescanned_media"))
                     }
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = tr("subs.refresh"))
@@ -212,9 +212,9 @@ fun DownloadsScreen(
                 ) {
                     Text(
                         text = if (hasPartialVisualAccess) {
-                            "Partial media access granted. Allow all media to rediscover saved videos & music."
+                            tr("mobile.media_access_partial")
                         } else {
-                            "Grant media access to discover downloads already saved on this device."
+                            tr("mobile.media_access_needed")
                         },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -529,7 +529,7 @@ private fun DownloadRowCard(
             when (item.status) {
                 DownloadStatus.QUEUED -> {
                     Text(
-                        text = "Queued • ${DownloadManager.formatBytes(item.downloadedBytes)}",
+                        text = "${tr("mobile.queued_status")} • ${DownloadManager.formatBytes(item.downloadedBytes)}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium

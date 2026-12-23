@@ -305,7 +305,9 @@ impl Default for Settings {
             feed_source: "full".into(),
             feed_include_shorts: false,
             feed_include_live: true,
+            // Linux without XDG user dirs has no "Downloads" entry; use ~/Downloads
             download_dir: dirs::download_dir()
+                .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
                 .map(|d| d.join("WeTube Stream").to_string_lossy().into_owned())
                 .unwrap_or_default(),
             download_dir_chosen: false,

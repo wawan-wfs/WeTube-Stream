@@ -26,6 +26,8 @@ pub struct ShortsPage {
     continuation: Option<String>,
     /// `true` while the reel sequence feeds the list (its continuation is a reel token)
     reel_feed: bool,
+    /// Why the feed came back empty, when it was a failed request.
+    error: Option<String>,
     /// title / channel / comments token per Short (the feed only carries ids)
     meta: HashMap<String, WatchInfo>,
     show_comments: bool,
@@ -74,6 +76,7 @@ impl ShortsPage {
             wheel_used: false,
             continuation: None,
             reel_feed: false,
+            error: None,
             meta: HashMap::new(),
             show_comments: false,
             comments: None,
@@ -110,7 +113,7 @@ impl ShortsPage {
                 if let Some((items, cont)) = feed
                     && !items.is_empty()
                 {
-                    return (items, cont, true);
+                    return (items, cont, true, None);
                 }
                 // fallback: subscription shorts, then a shorts search
                 let (feed, _) = crate::feed::cached_feed(None);
@@ -122,17 +125,21 @@ impl ShortsPage {
                     ..Default::default()
                 };
                 let mut cont = None;
-                if let Ok(p) = innertube::search("#shorts", &f) {
-                    cont = p.continuation;
-                    out.extend(p.items.into_iter().filter_map(|i| match i {
-                        Item::Video(mut v) => {
-                            v.is_short = true;
-                            Some(v)
-                        }
-                        _ => None,
-                    }));
+                let mut error = None;
+                match innertube::search("#shorts", &f) {
+                    Ok(p) => {
+                        cont = p.continuation;
+                        out.extend(p.items.into_iter().filter_map(|i| match i {
+                            Item::Video(mut v) => {
+                                v.is_short = true;
+                                Some(v)
+                            }
+                            _ => None,
+                        }));
+                    }
+                    Err(e) => error = Some(e.to_string()),
                 }
-                (out, cont, false)
+                (out, cont, false, error)
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -154,6 +161,7 @@ impl ShortsPage {
                 }
                 this.continuation = res.1;
                 this.reel_feed = res.2;
+                this.error = res.3;
                 if start2.is_none() && !this.list.is_empty() {
                     this.play_current(cx);
                 }
@@ -818,7 +826,10 @@ impl Render for ShortsPage {
                 .child(if self.loading {
                     spinner(cx).into_any_element()
                 } else {
-                    empty_state("zap", "No Shorts found", "", cx).into_any_element()
+                    match &self.error {
+                        Some(e) => error_state(e, cx).into_any_element(),
+                        None => empty_state("zap", "No Shorts found", "", cx).into_any_element(),
+                    }
                 })
                 .into_any_element();
         }

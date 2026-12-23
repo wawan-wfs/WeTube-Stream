@@ -38,6 +38,12 @@ impl AssetSource for Assets {
         if path == "brand/logo.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/logo.svg"))));
         }
+        // the WFS Project lockup on the About page (it has a white background)
+        if path == "brand/project-by-wfs.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/project-by-wfs.png"
+            ))));
+        }
         if let Some(hex) = path
             .strip_prefix("brand/logo-")
             .and_then(|p| p.strip_suffix(".svg"))

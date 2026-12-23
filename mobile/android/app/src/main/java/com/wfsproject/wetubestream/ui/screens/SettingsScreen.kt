@@ -96,6 +96,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import com.wfsproject.wetubestream.R
 import com.wfsproject.wetubestream.core.AndroidUpdateStatus
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.AppUpdater
@@ -1377,6 +1381,16 @@ fun SettingsScreen(
                                 Text("WeTube Stream Android v${settings.version} (${appUpdater.devicePrimaryAbi}) • by WFS Project", style = MaterialTheme.typography.bodyMedium)
                                 Text("Shared Rust Core (`wetube-core`) + Jetpack Compose + Media3 ExoPlayer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        // the lockup is drawn for a white background, in both themes
+                        Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
+                            Image(
+                                painter = painterResource(R.drawable.project_by_wfs),
+                                contentDescription = "Project by WFS",
+                                modifier = Modifier.width(220.dp).padding(4.dp),
+                                contentScale = ContentScale.FillWidth
+                            )
                         }
                         Spacer(Modifier.height(10.dp))
                         val updStatus = appUpdater.status

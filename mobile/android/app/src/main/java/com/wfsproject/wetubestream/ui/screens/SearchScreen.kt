@@ -112,9 +112,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+/** What the Search screen shows. Held by the caller so it outlives the screen itself. */
+class SearchUiState {
+    var query by mutableStateOf("")
+    var submitted by mutableStateOf("")
+    var channels by mutableStateOf<List<ChannelItem>>(emptyList())
+    var playlists by mutableStateOf<List<PlaylistItem>>(emptyList())
+    var results by mutableStateOf<List<VideoItem>>(emptyList())
+    var continuation by mutableStateOf<String?>(null)
+    var error by mutableStateOf<String?>(null)
+    var filterSort by mutableIntStateOf(0)
+    var filterDate by mutableIntStateOf(0)
+    var filterDuration by mutableIntStateOf(0)
+    var filterKind by mutableIntStateOf(0)
+    var filterFeaturesMask by mutableIntStateOf(0)
+}
+
 @kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
+    state: SearchUiState = remember { SearchUiState() },
     downloadManager: DownloadManager,
     tr: (String) -> String,
     onBack: () -> Unit,
@@ -138,26 +155,26 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    var query by remember { mutableStateOf("") }
-    var submitted by remember { mutableStateOf("") }
+    var query by state::query
+    var submitted by state::submitted
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchHistory by remember { mutableStateOf<List<String>>(emptyList()) }
-    var channels by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
-    var playlists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
-    var results by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var continuation by remember { mutableStateOf<String?>(null) }
+    var channels by state::channels
+    var playlists by state::playlists
+    var results by state::results
+    var continuation by state::continuation
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by state::error
     var searchGen by remember { mutableIntStateOf(0) }
 
     var showFilterSheet by remember { mutableStateOf(false) }
-    var filterSort by remember { mutableIntStateOf(0) }
-    var filterDate by remember { mutableIntStateOf(0) }
-    var filterDuration by remember { mutableIntStateOf(0) }
-    var filterKind by remember { mutableIntStateOf(0) }
-    var filterFeaturesMask by remember { mutableIntStateOf(0) }
+    var filterSort by state::filterSort
+    var filterDate by state::filterDate
+    var filterDuration by state::filterDuration
+    var filterKind by state::filterKind
+    var filterFeaturesMask by state::filterFeaturesMask
 
     fun submit(q: String) {
         val clean = q.trim()
@@ -306,7 +323,12 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        if (submitted.isBlank()) {
+            runCatching { focusRequester.requestFocus() }
+        } else if (results.isEmpty() && channels.isEmpty() && playlists.isEmpty() && error == null) {
+            // left while the first page was still loading
+            submit(submitted)
+        }
         WeTubeRepository.getSearchHistory("").onSuccess { searchHistory = it }
     }
 

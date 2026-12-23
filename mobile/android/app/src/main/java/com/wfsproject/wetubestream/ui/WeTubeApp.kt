@@ -183,6 +183,7 @@ import com.wfsproject.wetubestream.ui.screens.LibraryScreen
 import com.wfsproject.wetubestream.ui.screens.MusicGalleryScreen
 import com.wfsproject.wetubestream.ui.screens.PlaylistScreen
 import com.wfsproject.wetubestream.ui.screens.SearchScreen
+import com.wfsproject.wetubestream.ui.screens.SearchUiState
 import com.wfsproject.wetubestream.ui.screens.SettingsScreen
 import com.wfsproject.wetubestream.ui.screens.ShortsScreen
 import com.wfsproject.wetubestream.ui.screens.SubscriptionsScreen
@@ -240,6 +241,7 @@ fun WeTubeApp(
     var navIndex by rememberSaveable { mutableIntStateOf(0) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchResultsVisible by remember { mutableStateOf(false) }
+    var searchState by remember { mutableStateOf(SearchUiState()) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var musicGalleryOpen by rememberSaveable { mutableStateOf(false) }
     var activeChannelId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -454,7 +456,9 @@ fun WeTubeApp(
     }
 
     val openVideo: (VideoItem) -> Unit = { v ->
-        if (playerController.activeBundle?.video?.id == v.id && !playerController.isOfflineMode && playerController.error == null) {
+        if (playerController.activeBundle?.video?.id == v.id && playerController.lastRequestedVideoId.let { it == null || it == v.id } &&
+            !playerController.isOfflineMode && playerController.error == null
+        ) {
             if (!playerController.isPlaying) {
                 playerController.togglePlayPause()
             }
@@ -565,7 +569,10 @@ fun WeTubeApp(
         (if (hasMiniOverlay) 72.dp else 0.dp) +
         (if (!hideMiniOverlay && remoteController.isConnected) 62.dp else 0.dp)
     LaunchedEffect(searchOpen) {
-        if (!searchOpen) searchResultsVisible = false
+        if (!searchOpen) {
+            searchResultsVisible = false
+            searchState = SearchUiState()
+        }
     }
     LaunchedEffect(settingsOpen) {
         if (!settingsOpen) showSettingsAudioFxSheet = false
@@ -645,6 +652,7 @@ fun WeTubeApp(
     } else if (searchOpen) {
         tabStateHolder.SaveableStateProvider("sub_search") {
             SearchScreen(
+                state = searchState,
                 downloadManager = downloadManager,
                 tr = tr,
                 onBack = {
@@ -1229,6 +1237,11 @@ fun WeTubeApp(
                 // consuming child pointer changes on high-refresh-rate touchscreens (e.g. 240Hz S22 Ultra).
                 .pointerInput(Unit) {}
         ) {
+            // Registered above the screens underneath, so their own Back handlers
+            // (e.g. an open in-page search) don't run while the player covers them
+            BackHandler {
+                if (isFullscreen) onSetFullscreen(false) else onWatchOpenChange(false)
+            }
             WatchScreen(
                 controller = playerController,
                 downloadManager = downloadManager,
@@ -1438,14 +1451,14 @@ fun WeTubeApp(
                         }
                         if (progress != null) {
                             if (progress < 0f) {
-                                Text("Downloading APK…", style = MaterialTheme.typography.bodySmall)
+                                Text("${tr("mobile.downloading_apk")}…", style = MaterialTheme.typography.bodySmall)
                                 LinearProgressIndicator(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             } else {
                                 val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                                Text("Downloading APK ($pct%)…", style = MaterialTheme.typography.bodySmall)
+                                Text("${tr("mobile.downloading_apk")} ($pct%)…", style = MaterialTheme.typography.bodySmall)
                                 LinearProgressIndicator(
                                     progress = { progress.coerceIn(0f, 1f) },
                                     color = MaterialTheme.colorScheme.primary,
@@ -1472,7 +1485,7 @@ fun WeTubeApp(
                     ) {
                         Text(
                             when {
-                                updState is AndroidUpdateStatus.ReadyToInstall -> "Install"
+                                updState is AndroidUpdateStatus.ReadyToInstall -> tr("mobile.install")
                                 updateErr != null -> tr("common.retry")
                                 else -> tr("mobile.update_now")
                             }
@@ -1483,14 +1496,14 @@ fun WeTubeApp(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (updateErr != null) {
                             TextButton(onClick = { appUpdater.openReleasesPage() }) {
-                                Text("Releases")
+                                Text(tr("mobile.releases_page"))
                             }
                         } else {
                             TextButton(
                                 enabled = progress == null,
                                 onClick = { appUpdater.skipVersion(release.tag) }
                             ) {
-                                Text("Skip")
+                                Text(tr("mobile.skip_version"))
                             }
                         }
                         TextButton(

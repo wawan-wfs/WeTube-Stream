@@ -324,7 +324,11 @@ fun ShortsScreen(
                 ) { page ->
                     val shortItem = shorts[page]
                     val isCurrent = page == pagerState.currentPage
-                    val activeBundle = if (isCurrent) controller.activeBundle else null
+                    // Until this Short has loaded the player still holds the previous one:
+                    // don't show (or rate) that one's details on this page
+                    val activeBundle = if (isCurrent) {
+                        controller.activeBundle?.takeIf { it.video.id == shortItem.id }
+                    } else null
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -425,7 +429,7 @@ fun ShortsScreen(
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             doubleTapLikeVisible = true
                                             ratingByVideo[shortItem.id] = 1
-                                            if (isCurrent && (activeBundle?.userRating ?: 0) != 1) {
+                                            if (activeBundle != null && activeBundle.userRating != 1) {
                                                 controller.updateUserRating(1)
                                             } else {
                                                 scope.launch { WeTubeRepository.setVideoRating(shortItem.id, 1) }
@@ -471,7 +475,7 @@ fun ShortsScreen(
                                     onClick = {
                                         val next = if (curRating == 1) 0 else 1
                                         ratingByVideo[shortItem.id] = next
-                                        if (isCurrent) {
+                                        if (activeBundle != null) {
                                             controller.updateUserRating(next)
                                         } else {
                                             scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
@@ -486,7 +490,7 @@ fun ShortsScreen(
                                     onClick = {
                                         val next = if (curRating == -1) 0 else -1
                                         ratingByVideo[shortItem.id] = next
-                                        if (isCurrent) {
+                                        if (activeBundle != null) {
                                             controller.updateUserRating(next)
                                         } else {
                                             scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }

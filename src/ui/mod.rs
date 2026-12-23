@@ -647,12 +647,29 @@ pub fn empty_state(icon_name: &str, title: &str, subtitle: &str, cx: &App) -> Di
         )
 }
 
+/// A failed page load: says what went wrong and offers to load the page again.
 pub fn error_state(err: &str, cx: &App) -> Div {
     empty_state(
         "circle-alert",
-        "Something went wrong",
+        crate::i18n::t("common.error_title"),
         &friendly_error(err),
         cx,
+    )
+    .child(
+        pill(
+            "page-retry",
+            Some("refresh-cw"),
+            crate::i18n::t("common.retry"),
+            cx,
+        )
+        .on_click(|_, window, cx| {
+            let app = cx
+                .try_global::<app::AppHandle>()
+                .and_then(|h| h.0.upgrade());
+            if let Some(app) = app {
+                app.update(cx, |a, cx| a.refresh(window, cx));
+            }
+        }),
     )
 }
 
@@ -672,6 +689,10 @@ pub fn friendly_error(err: &str) -> String {
         }
         Some(s) if s >= 500 => return format!("YouTube had a problem (HTTP {s}). Try again."),
         _ => {}
+    }
+    // a request that never got an answer is reported as just its method and address
+    if lower.starts_with("post https://") || lower.starts_with("get https://") {
+        return "Couldn't reach YouTube. Check your connection.".into();
     }
     if [
         "dns",
