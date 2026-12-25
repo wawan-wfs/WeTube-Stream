@@ -24,10 +24,16 @@ data class AudioMixerState(
     val preampDb: Float = 0f,
     val bassDb: Float = 0f,
     val trebleDb: Float = 0f,
+    val lowMidDb: Float = 0f,
+    val midDb: Float = 0f,
+    val presenceDb: Float = 0f,
+    val warmthDb: Float = 0f,
+    val clarityDb: Float = 0f,
     val pitchSemitones: Float = 0f,
     val surround: Int = 0,
     val reverb: String = "none",
-    val karaokeMode: String = KaraokeAudioProcessor.MODE_OFF
+    val karaokeMode: String = KaraokeAudioProcessor.MODE_OFF,
+    val karaokeStrength: Float = 1f
 ) {
     fun normalized(): AudioMixerState {
         val normPreset = if (preset in VALID_PRESETS) preset else "flat"
@@ -45,14 +51,30 @@ data class AudioMixerState(
             preampDb = if (preampDb.isFinite()) preampDb.coerceIn(-12f, 12f) else 0f,
             bassDb = if (bassDb.isFinite()) bassDb.coerceIn(-12f, 12f) else 0f,
             trebleDb = if (trebleDb.isFinite()) trebleDb.coerceIn(-12f, 12f) else 0f,
+            lowMidDb = AudioEqMath.clampTone(lowMidDb),
+            midDb = AudioEqMath.clampTone(midDb),
+            presenceDb = AudioEqMath.clampTone(presenceDb),
+            warmthDb = AudioEqMath.clampTone(warmthDb),
+            clarityDb = AudioEqMath.clampTone(clarityDb),
             pitchSemitones = if (pitchSemitones.isFinite()) pitchSemitones.coerceIn(-12f, 12f) else 0f,
             surround = surround.coerceIn(0, 100),
             reverb = normRev,
-            karaokeMode = normKaraoke
+            karaokeMode = normKaraoke,
+            karaokeStrength = if (karaokeStrength.isFinite()) karaokeStrength.coerceIn(0f, 1f) else 1f
         )
     }
 
     fun isCustomActive(): Boolean = preset == "custom"
+
+    /** True when any tone knob (bass..clarity) is off 0 dB. */
+    fun hasToneAdjustments(): Boolean = abs(bassDb) >= 0.05f || abs(trebleDb) >= 0.05f ||
+        abs(lowMidDb) >= 0.05f || abs(midDb) >= 0.05f || abs(presenceDb) >= 0.05f ||
+        abs(warmthDb) >= 0.05f || abs(clarityDb) >= 0.05f
+
+    /** Same state with every tone knob back at 0 dB. */
+    fun withoutTone(): AudioMixerState = copy(
+        bassDb = 0f, trebleDb = 0f, lowMidDb = 0f, midDb = 0f, presenceDb = 0f, warmthDb = 0f, clarityDb = 0f
+    )
 
     fun hasActiveDsp(): Boolean {
         val s = normalized()
@@ -84,17 +106,114 @@ object AudioEqMath {
     private val BASS_SHELF_WEIGHTS = floatArrayOf(1.0f, 0.72f, 0.35f, 0.1f, 0f, 0f, 0f, 0f, 0f, 0f)
     private val TREBLE_SHELF_WEIGHTS = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0.15f, 0.45f, 0.8f, 1.0f)
 
+    // Tone knobs spread over the 10 bands (31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k).
+    val LOW_MID_WEIGHTS = floatArrayOf(0f, 0f, 0.1f, 0.8f, 1.0f, 0.25f, 0f, 0f, 0f, 0f) // 250-500 Hz
+    val MID_WEIGHTS = floatArrayOf(0f, 0f, 0f, 0f, 0.3f, 1.0f, 0.3f, 0f, 0f, 0f) // ~1 kHz
+    val PRESENCE_WEIGHTS = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0.2f, 1.0f, 1.0f, 0.2f, 0f) // 2-4 kHz
+    val WARMTH_WEIGHTS = floatArrayOf(0f, 0.15f, 0.8f, 1.0f, 0.3f, 0f, 0f, 0f, 0f, 0f) // 125-250 Hz
+    val CLARITY_WEIGHTS = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0.2f, 0.7f, 1.0f, 0.4f) // 4-8 kHz
+
+    fun clampTone(v: Float): Float = if (v.isFinite()) v.coerceIn(-12f, 12f) else 0f
+
+    /** Per-band dB added by the tone knobs of [s] (bass, treble, low-mid, mid, presence, warmth, clarity). */
+    fun toneGainsDb(s: AudioMixerState): FloatArray = FloatArray(BAND_COUNT) { i ->
+        s.bassDb * BASS_SHELF_WEIGHTS[i] + s.trebleDb * TREBLE_SHELF_WEIGHTS[i] +
+            s.lowMidDb * LOW_MID_WEIGHTS[i] + s.midDb * MID_WEIGHTS[i] +
+            s.presenceDb * PRESENCE_WEIGHTS[i] + s.warmthDb * WARMTH_WEIGHTS[i] +
+            s.clarityDb * CLARITY_WEIGHTS[i]
+    }
+
+    fun curveLabelKey(curveId: String): String =
+        if (curveId == "flat") "mobile.eq_flat" else "mobile.eq_curve_$curveId"
+
+    // 10-band curves (31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz); applied as the "custom" preset so
+    // they persist/sync as plain band values. List order = chip order, grouped by CURVE_GROUPS.
     val CURVE_PRESETS: List<Pair<String, List<Float>>> = listOf(
         "flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+        // Genres
         "pop" to listOf(-1.5f, 1.5f, 4.0f, 4.5f, 2.5f, 0.0f, -1.5f, -1.5f, 1.0f, 2.5f),
         "rock" to listOf(4.5f, 3.5f, 2.0f, 0.5f, -1.5f, -1.0f, 1.5f, 3.5f, 4.5f, 4.0f),
-        "jazz" to listOf(3.0f, 2.0f, 1.0f, 2.0f, -1.5f, -1.5f, 0.0f, 1.5f, 3.0f, 3.5f),
+        "metal" to listOf(5.0f, 4.0f, 1.0f, -2.0f, -3.0f, -1.0f, 2.5f, 4.5f, 5.0f, 4.0f),
+        "jazz" to listOf(2.5f, 2.0f, 1.0f, 2.0f, -1.5f, -1.5f, 0.0f, 1.5f, 2.5f, 3.0f),
+        "blues" to listOf(2.5f, 2.0f, 1.5f, 1.5f, 0.5f, 0.0f, 1.0f, 1.5f, 0.5f, -0.5f),
+        "classical" to listOf(3.5f, 2.5f, 1.5f, 1.0f, -0.5f, -0.5f, 0.0f, 1.5f, 2.5f, 3.0f),
+        "piano" to listOf(-1.0f, 0.0f, 1.0f, 1.5f, 1.5f, 1.0f, 1.5f, 2.5f, 2.5f, 1.5f),
+        "country" to listOf(2.0f, 1.5f, 1.0f, 1.0f, 1.5f, 1.5f, 2.5f, 3.5f, 3.0f, 2.0f),
+        "reggae" to listOf(5.0f, 4.5f, 2.5f, -1.5f, -1.5f, 0.5f, 1.5f, 1.5f, 1.0f, 0.5f),
+        "latin" to listOf(3.5f, 3.0f, 1.5f, 0.5f, -0.5f, 0.0f, 1.5f, 2.5f, 3.0f, 2.5f),
+        "rnb" to listOf(5.0f, 4.5f, 3.0f, 1.0f, -0.5f, -0.5f, 0.5f, 1.0f, 1.5f, 1.5f),
+        "hiphop" to listOf(5.5f, 5.0f, 3.0f, 2.5f, 0.5f, -0.5f, 0.5f, 0.5f, 2.0f, 2.5f),
         "edm" to listOf(6.0f, 5.0f, 3.0f, 0.5f, -1.5f, 0.5f, 2.5f, 3.5f, 4.5f, 5.0f),
-        "acoustic" to listOf(3.0f, 2.5f, 1.5f, 0.5f, 2.0f, 2.0f, 3.0f, 3.5f, 3.0f, 2.0f),
+        "dance" to listOf(5.5f, 6.0f, 4.0f, 0.5f, 0.0f, -0.5f, 1.0f, 2.5f, 3.0f, 2.5f),
+        "club" to listOf(6.5f, 6.0f, 3.5f, 1.0f, 0.0f, -0.5f, 1.0f, 2.5f, 3.5f, 3.5f),
+        "kpop" to listOf(3.0f, 3.0f, 2.0f, 0.5f, 0.0f, 0.5f, 2.0f, 3.0f, 3.5f, 3.0f),
+        "dangdut" to listOf(4.5f, 5.0f, 3.5f, 1.5f, 0.5f, 1.5f, 2.5f, 2.5f, 2.0f, 1.5f),
+        "indie" to listOf(1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.0f, 1.0f, 2.0f, 2.5f, 2.0f),
+        "lofi" to listOf(3.0f, 2.5f, 1.5f, 1.0f, 0.0f, -1.0f, -2.0f, -3.5f, -5.0f, -7.0f),
+        "acoustic" to listOf(3.0f, 2.5f, 1.5f, 0.5f, 1.0f, 1.5f, 2.5f, 3.0f, 2.5f, 1.5f),
+        "live" to listOf(-1.5f, 0.0f, 1.5f, 2.5f, 2.5f, 2.5f, 2.5f, 2.0f, 1.5f, 1.0f),
+        "lounge" to listOf(2.0f, 1.5f, 0.5f, -0.5f, -1.0f, 0.0f, 1.5f, 1.5f, 0.5f, 0.0f),
+        // Voice
         "vocal" to listOf(-2.5f, -1.5f, 0.5f, 2.5f, 4.5f, 4.5f, 3.0f, 1.5f, 0.5f, -1.0f),
+        "vocal_booster" to listOf(-3.0f, -2.0f, -0.5f, 1.0f, 3.0f, 5.0f, 4.5f, 3.0f, 1.0f, 0.0f),
+        "podcast" to listOf(-8.0f, -6.0f, -3.0f, 0.0f, 1.5f, 2.5f, 3.5f, 2.5f, 0.0f, -3.0f),
+        "audiobook" to listOf(-6.0f, -4.0f, -1.0f, 1.0f, 2.5f, 3.0f, 2.0f, 1.0f, -1.0f, -3.0f),
+        // Tone shaping
         "deep_bass" to listOf(7.5f, 6.0f, 4.0f, 1.5f, 0.0f, -0.5f, 0.0f, 1.0f, 1.5f, 1.5f),
-        "bright" to listOf(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 6.0f, 6.5f)
+        "bass_reducer" to listOf(-7.0f, -6.0f, -4.0f, -2.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f),
+        "treble" to listOf(-1.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.5f, 2.0f, 4.0f, 5.5f, 6.0f),
+        "bright" to listOf(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 6.0f, 6.5f),
+        "warm" to listOf(3.0f, 3.0f, 2.5f, 2.0f, 1.0f, 0.0f, -1.0f, -2.0f, -2.5f, -3.0f),
+        "soft" to listOf(1.5f, 1.0f, 0.5f, 0.5f, 0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -2.5f),
+        "v_shape" to listOf(5.0f, 4.0f, 2.0f, -1.0f, -3.0f, -3.0f, -1.0f, 2.0f, 4.0f, 5.0f),
+        "loudness" to listOf(5.0f, 4.0f, 2.0f, 0.0f, -0.5f, -0.5f, 0.0f, 1.5f, 3.5f, 4.5f),
+        "loudness_plus" to listOf(6.0f, 5.0f, 3.0f, 0.5f, -0.5f, -0.5f, 0.5f, 2.5f, 4.5f, 5.5f),
+        // Scenes & devices
+        "movie" to listOf(4.5f, 4.0f, 2.0f, 0.5f, -0.5f, 1.5f, 2.0f, 2.5f, 3.5f, 3.0f),
+        "gaming" to listOf(-2.0f, -1.0f, 0.0f, 0.0f, 0.5f, 1.5f, 3.0f, 4.5f, 3.0f, 1.0f),
+        "headphones" to listOf(2.5f, 1.5f, 0.5f, 0.0f, 0.0f, -0.5f, 0.5f, 1.5f, 2.0f, 1.5f),
+        "small_speakers" to listOf(-6.0f, -4.0f, 2.0f, 4.5f, 3.5f, 1.5f, 0.5f, 0.5f, 1.0f, 1.0f)
     )
+
+    /** Chip groups in [CURVE_PRESETS] order: (group label key, curve ids). */
+    val CURVE_GROUPS: List<Pair<String, List<String>>> = listOf(
+        "mobile.eq_group_genres" to listOf(
+            "pop", "rock", "metal", "jazz", "blues", "classical", "piano", "country", "reggae", "latin", "rnb",
+            "hiphop", "edm", "dance", "club", "kpop", "dangdut", "indie", "lofi", "acoustic", "live", "lounge"
+        ),
+        "mobile.eq_group_voice" to listOf("vocal", "vocal_booster", "podcast", "audiobook"),
+        "mobile.eq_group_tone" to listOf(
+            "deep_bass", "bass_reducer", "treble", "bright", "warm", "soft", "v_shape", "loudness", "loudness_plus"
+        ),
+        "mobile.eq_group_scenes" to listOf("movie", "gaming", "headphones", "small_speakers")
+    )
+
+    /** Id of the curve preset whose bands equal [bands] (within 0.15 dB), or null. */
+    fun curveIdFor(bands: List<Float>): String? = CURVE_PRESETS.firstOrNull { (_, v) ->
+        bands.size == v.size && bands.zip(v).all { (a, b) -> abs(a - b) < 0.15f }
+    }?.first
+
+    /** Negative input gain (dB) that keeps boosted curves from clipping; the limiter catches the rest. */
+    fun headroomDb(gainsDb: FloatArray): Float {
+        val peak = gainsDb.maxOrNull() ?: 0f
+        return if (peak <= 0.05f) 0f else -(peak * 0.5f).coerceAtMost(6f)
+    }
+
+    /** Mean curve gain (dB) over the log-frequency span [loHz, hiHz]; used to map 10 bands onto device bands. */
+    fun averageCurveDb(gainsDb: FloatArray, loHz: Float, hiHz: Float): Float {
+        val lo = loHz.coerceIn(20f, 20000f)
+        val hi = hiHz.coerceIn(lo, 20000f)
+        if (hi <= lo * 1.001f) return sampleCurveAtHz(gainsDb, lo)
+        val steps = 6
+        val logLo = ln(lo.toDouble())
+        val logHi = ln(hi.toDouble())
+        var sum = 0f
+        for (i in 0 until steps) {
+            val f = kotlin.math.exp(logLo + (logHi - logLo) * (i + 0.5) / steps).toFloat()
+            sum += sampleCurveAtHz(gainsDb, f)
+        }
+        return sum / steps
+    }
 
     fun effectiveBandGainsDb(state: AudioMixerState): FloatArray {
         val s = state.normalized()
@@ -103,11 +222,9 @@ object AudioEqMath {
             "voice" -> floatArrayOf(-3.5f, -2.5f, -1.0f, -1.5f, 1.5f, 3.5f, 4.5f, 4.0f, 2.0f, -1.0f)
             "cinema" -> floatArrayOf(3.5f, 3.0f, 1.5f, 0.0f, -0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 2.5f)
             "night" -> floatArrayOf(-4.0f, -3.5f, -1.5f, 0.0f, 1.5f, 2.5f, 3.5f, 2.5f, -1.0f, -2.5f)
-            "custom" -> FloatArray(BAND_COUNT) { idx ->
-                val raw = s.bands[idx] +
-                    s.bassDb * BASS_SHELF_WEIGHTS[idx] +
-                    s.trebleDb * TREBLE_SHELF_WEIGHTS[idx]
-                raw.coerceIn(-12f, 12f)
+            "custom" -> {
+                val tone = toneGainsDb(s)
+                FloatArray(BAND_COUNT) { idx -> (s.bands[idx] + tone[idx]).coerceIn(-12f, 12f) }
             }
             else -> FloatArray(BAND_COUNT) { 0f }
         }
@@ -164,6 +281,13 @@ class AudioFxController {
     private var presetReverb: PresetReverb? = null
 
     private var lastState: AudioMixerState = AudioMixerState()
+
+    // Last values pushed to the effects, so slider drags don't rebuild identical configs.
+    private var dpGains: FloatArray? = null
+    private var dpInputGainDb: Float = 0f
+    private var dpEnabledApplied: Boolean = false
+    private var eqLevels: ShortArray? = null
+    private var eqEnabledApplied: Boolean = false
 
     fun attach(audioSessionId: Int) {
         if (audioSessionId <= 0 || audioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) return
@@ -228,45 +352,59 @@ class AudioFxController {
                 failedDpSessionId = session
             }
         }
+        val headroom = AudioEqMath.headroomDb(effectiveGains)
+        val inputGainDb = (if (norm.isCustomActive()) norm.preampDb else 0f) + headroom
         runCatching {
             dynamicsProcessing?.let { dp ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     if (wantCustomDp) {
-                        val eq = DynamicsProcessing.Eq(true, true, AudioEqMath.BAND_COUNT)
-                        for (b in 0 until AudioEqMath.BAND_COUNT) {
-                            eq.setBand(
-                                b,
-                                DynamicsProcessing.EqBand(
+                        val changed = dpGains?.contentEquals(effectiveGains) != true ||
+                            abs(dpInputGainDb - inputGainDb) > 0.01f
+                        if (changed) {
+                            val eq = DynamicsProcessing.Eq(true, true, AudioEqMath.BAND_COUNT)
+                            for (b in 0 until AudioEqMath.BAND_COUNT) {
+                                eq.setBand(
+                                    b,
+                                    DynamicsProcessing.EqBand(
+                                        true,
+                                        AudioEqMath.BAND_CUTOFFS_HZ[b],
+                                        effectiveGains[b]
+                                    )
+                                )
+                            }
+                            dp.setPreEqAllChannelsTo(eq)
+                            dp.setInputGainAllChannelsTo(inputGainDb)
+                            dp.setLimiterAllChannelsTo(
+                                DynamicsProcessing.Limiter(
                                     true,
-                                    AudioEqMath.BAND_CUTOFFS_HZ[b],
-                                    effectiveGains[b]
+                                    true,
+                                    0,
+                                    1.5f,
+                                    60f,
+                                    8f,
+                                    -1.0f,
+                                    0f
                                 )
                             )
+                            dpGains = effectiveGains.copyOf()
+                            dpInputGainDb = inputGainDb
                         }
-                        dp.setPreEqAllChannelsTo(eq)
-                        dp.setInputGainAllChannelsTo(if (norm.isCustomActive()) norm.preampDb else 0f)
-                        dp.setLimiterAllChannelsTo(
-                            DynamicsProcessing.Limiter(
-                                true,
-                                true,
-                                0,
-                                1.5f,
-                                60f,
-                                8f,
-                                -1.0f,
-                                0f
-                            )
-                        )
-                        dp.enabled = true
+                        if (!dpEnabledApplied) {
+                            dp.enabled = true
+                            dpEnabledApplied = true
+                        }
                         dpActive = true
-                    } else {
+                    } else if (dpEnabledApplied) {
                         dp.enabled = false
+                        dpEnabledApplied = false
                     }
                 }
             }
         }.onFailure {
             runCatching { dynamicsProcessing?.release() }
             dynamicsProcessing = null
+            dpGains = null
+            dpEnabledApplied = false
             failedDpSessionId = session
             dpActive = false
         }
@@ -275,6 +413,8 @@ class AudioFxController {
         if (dpActive && equalizer != null) {
             runCatching { equalizer?.release() }
             equalizer = null
+            eqLevels = null
+            eqEnabledApplied = false
         }
 
         // Equalizer fallback: only allocated on pre-API 28 or if DynamicsProcessing failed on this session.
@@ -289,19 +429,34 @@ class AudioFxController {
         runCatching {
             equalizer?.let { eq ->
                 if (!needFallbackEq) {
-                    eq.enabled = false
+                    if (eqEnabledApplied) {
+                        eq.enabled = false
+                        eqEnabledApplied = false
+                    }
                 } else {
                     val bands = eq.numberOfBands.toInt()
                     if (bands > 0) {
                         val range = eq.bandLevelRange
                         val minLvl = range[0].toInt()
                         val maxLvl = range[1].toInt()
-                        eq.enabled = true
-                        for (b in 0 until bands) {
-                            val centerHz = eq.getCenterFreq(b.toShort()) / 1000f
-                            val gainDb = AudioEqMath.sampleCurveAtHz(effectiveGains, centerHz)
-                            val targetMb = (gainDb * 100f).roundToInt().coerceIn(minLvl, maxLvl).toShort()
-                            eq.setBandLevel(b.toShort(), targetMb)
+                        // Device bands differ in count/width: average the 10-band curve across each
+                        // device band's span, minus the same headroom the DSP path uses.
+                        val levels = ShortArray(bands) { b ->
+                            val span = eq.getBandFreqRange(b.toShort())
+                            val gainDb = AudioEqMath.averageCurveDb(
+                                effectiveGains,
+                                span[0] / 1000f,
+                                span[1] / 1000f
+                            ) + headroom
+                            (gainDb * 100f).roundToInt().coerceIn(minLvl, maxLvl).toShort()
+                        }
+                        if (!eqEnabledApplied) {
+                            eq.enabled = true
+                            eqEnabledApplied = true
+                        }
+                        if (eqLevels?.contentEquals(levels) != true) {
+                            for (b in 0 until bands) eq.setBandLevel(b.toShort(), levels[b])
+                            eqLevels = levels
                         }
                     }
                 }
@@ -437,6 +592,10 @@ class AudioFxController {
         equalizer = null
         bassBoost = null
         virtualizer = null
+        dpGains = null
+        dpEnabledApplied = false
+        eqLevels = null
+        eqEnabledApplied = false
         currentSessionId = 0
         failedLoudnessSessionId = 0
         failedDpSessionId = 0

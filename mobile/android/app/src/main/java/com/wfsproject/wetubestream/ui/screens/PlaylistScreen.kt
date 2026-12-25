@@ -160,12 +160,13 @@ fun PlaylistScreen(
 
     fun load() {
         val gen = ++loadGen
+        val retry = error != null
         scope.launch {
             loading = true
             error = null
             loadMoreError = null
             loadingMore = false
-            WeTubeRepository.getOnlinePlaylist(playlistId).fold(
+            WeTubeRepository.getOnlinePlaylist(playlistId, forceRefresh = retry).fold(
                 onSuccess = {
                     if (gen == loadGen) {
                         payload = it

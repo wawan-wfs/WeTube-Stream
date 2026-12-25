@@ -171,7 +171,7 @@ fun HomeScreen(
             try {
                 if (forceRefresh) refreshing = true else if (cachedVideosByTab[tab].isNullOrEmpty()) loading = true
                 error = null
-                WeTubeRepository.getHomeFeed(tab).fold(
+                WeTubeRepository.getHomeFeed(tab, forceRefresh = forceRefresh).fold(
                     onSuccess = {
                         if (gen == loadGen) {
                             onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
@@ -363,7 +363,7 @@ fun HomeScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error!!, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = { load(selectedTab, forceRefresh = false) }) {
+                    Button(onClick = { load(selectedTab, forceRefresh = true) }) {
                         Text(tr("common.retry"))
                     }
                 }
@@ -679,7 +679,7 @@ private fun ContinueWatchingShelf(
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                     ) {
                         AsyncImage(
-                            model = v.thumbnail,
+                            model = com.wfsproject.wetubestream.core.DataSaver.thumbnail(v.thumbnail),
                             contentDescription = v.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

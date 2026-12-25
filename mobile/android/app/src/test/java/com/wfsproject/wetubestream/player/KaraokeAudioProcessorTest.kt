@@ -4,98 +4,135 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 class KaraokeAudioProcessorTest {
 
-    private fun runSineRms(
-        freqHz: Double,
-        sampleRate: Int,
-        mode: String,
-        leftAmp: Double,
-        rightAmp: Double
-    ): Pair<Double, Double> {
-        val alpha = KaraokeAudioProcessor.computeLowPassAlpha(sampleRate)
-        val state = KaraokeAudioProcessor.StereoFrameState()
-        val totalSamples = sampleRate / 2
-        val warmup = totalSamples / 4
-        var inSq = 0.0
-        var outSq = 0.0
-        var count = 0
+    private val sr = 48_000
 
-        for (i in 0 until totalSamples) {
-            val s = sin(2.0 * PI * freqHz * i / sampleRate)
-            val l = (s * leftAmp).toFloat()
-            val r = (s * rightAmp).toFloat()
-            KaraokeAudioProcessor.processFrameInPlace(l, r, mode, alpha, state)
-            if (i >= warmup) {
-                inSq += 0.5 * (l * l + r * r)
-                outSq += 0.5 * (state.outL * state.outL + state.outR * state.outR)
-                count++
+    private class Tone(val hz: Int, val left: Double, val right: Double)
+
+    /** Runs 2 s of the tone mix through the DSP; returns (inputL, outputL) of the last second. */
+    private fun run(
+        tones: List<Tone>,
+        mode: String,
+        strength: Float = 1f
+    ): Pair<DoubleArray, DoubleArray> {
+        val dsp = KaraokeDsp(sr)
+        dsp.setParams(mode, strength)
+        val total = sr * 2
+        val inL = DoubleArray(sr)
+        val outL = DoubleArray(sr)
+        for (i in 0 until total) {
+            var l = 0.0
+            var r = 0.0
+            for (t in tones) {
+                val s = sin(2.0 * PI * t.hz * i / sr)
+                l += s * t.left
+                r += s * t.right
+            }
+            dsp.process(l.toFloat(), r.toFloat())
+            if (i >= sr) {
+                inL[i - sr] = l
+                outL[i - sr] = dsp.outL.toDouble()
             }
         }
-        return sqrt(inSq / count) to sqrt(outSq / count)
+        return inL to outL
+    }
+
+    /** Amplitude of an integer-Hz component over a window holding whole cycles. */
+    private fun amp(x: DoubleArray, hz: Int): Double {
+        var re = 0.0
+        var im = 0.0
+        for (n in x.indices) {
+            val w = 2.0 * PI * hz * n / sr
+            re += x[n] * cos(w)
+            im -= x[n] * sin(w)
+        }
+        return 2.0 * sqrt(re * re + im * im) / x.size
+    }
+
+    private fun deltaDb(inp: DoubleArray, out: DoubleArray, hz: Int): Double =
+        20.0 * log10(amp(out, hz) / amp(inp, hz))
+
+    private val stereoMix = listOf(
+        Tone(1000, 0.20, 0.20), // centered vocal
+        Tone(2500, 0.15, -0.15), // hard side-panned instrument inside the vocal band
+        Tone(60, 0.20, 0.20), // centered bass / kick
+        Tone(8000, 0.10, 0.10) // centered cymbals / air
+    )
+
+    @Test
+    fun removeModeCutsCenterVocalBandButKeepsMusic() {
+        val (inp, out) = run(stereoMix, KaraokeAudioProcessor.MODE_REMOVE)
+        val vocal = deltaDb(inp, out, 1000)
+        assertTrue("vocal tone must drop >= 12 dB, got $vocal", vocal <= -12.0)
+        assertEquals("side instrument", 0.0, deltaDb(inp, out, 2500), 0.5)
+        assertEquals("60 Hz bass", 0.0, deltaDb(inp, out, 60), 1.0)
+        assertEquals("8 kHz", 0.0, deltaDb(inp, out, 8000), 1.5)
     }
 
     @Test
-    fun offModeIsExactPassthrough() {
+    fun softModeIsGentlerThanRemoveAndStrengthScales() {
+        fun vocalDb(mode: String, strength: Float): Double {
+            val (inp, out) = run(stereoMix, mode, strength)
+            return deltaDb(inp, out, 1000)
+        }
+        val soft = vocalDb(KaraokeAudioProcessor.MODE_SOFT, 1f)
+        val half = vocalDb(KaraokeAudioProcessor.MODE_REMOVE, 0.5f)
+        val full = vocalDb(KaraokeAudioProcessor.MODE_REMOVE, 1f)
+        assertTrue("soft should reduce >= 6 dB, got $soft", soft <= -6.0)
+        assertTrue("soft ($soft) must be gentler than remove ($full)", soft > full)
+        assertTrue("half strength ($half) between soft and full ($full)", half > full && half < -3.0)
+    }
+
+    @Test
+    fun monoSourceKeepsMusicInsteadOfSilencing() {
+        val mono = listOf(Tone(1000, 0.2, 0.2), Tone(60, 0.2, 0.2), Tone(8000, 0.1, 0.1))
+        val (inp, out) = run(mono, KaraokeAudioProcessor.MODE_REMOVE)
+        val vocalBand = deltaDb(inp, out, 1000)
+        assertTrue("mono fallback must stay audible (> -12 dB), got $vocalBand", vocalBand > -12.0)
+        assertTrue("mono fallback should still duck (< -3 dB), got $vocalBand", vocalBand < -3.0)
+        assertEquals(0.0, deltaDb(inp, out, 60), 1.0)
+        assertEquals(0.0, deltaDb(inp, out, 8000), 1.5)
+    }
+
+    @Test
+    fun offAndZeroStrengthAreExactPassthrough() {
         val samples = listOf(-0.85f to 0.42f, 0.123f to -0.99f, 0.0f to 0.5f)
-        val state = KaraokeAudioProcessor.StereoFrameState(lp1 = 0.3f, lp2 = 0.2f)
-        for ((l, r) in samples) {
-            KaraokeAudioProcessor.processFrameInPlace(
-                l = l,
-                r = r,
-                mode = KaraokeAudioProcessor.MODE_OFF,
-                alpha = 0.02f,
-                state = state
-            )
-            assertEquals(l, state.outL, 0.0f)
-            assertEquals(r, state.outR, 0.0f)
-            assertEquals(0.3f, state.lp1, 0.0f)
-            assertEquals(0.2f, state.lp2, 0.0f)
+        for ((mode, strength) in listOf(
+            KaraokeAudioProcessor.MODE_OFF to 1f,
+            KaraokeAudioProcessor.MODE_REMOVE to 0f
+        )) {
+            val dsp = KaraokeDsp(sr)
+            dsp.setParams(mode, strength)
+            for ((l, r) in samples) {
+                dsp.process(l, r)
+                assertEquals(l, dsp.outL, 0f)
+                assertEquals(r, dsp.outR, 0f)
+            }
         }
     }
 
     @Test
-    fun centerVocalsAt1kHzAreAttenuatedInSoftAndRemoveModes() {
-        val (inSoft, outSoft) = runSineRms(1000.0, 48_000, KaraokeAudioProcessor.MODE_SOFT, 0.7, 0.7)
-        val softDb = 20.0 * log10(outSoft / inSoft)
-        assertTrue("Expected soft mode 1kHz attenuation (< -9 dB), got $softDb dB", softDb < -9.0)
-
-        val (inRem, outRem) = runSineRms(1000.0, 48_000, KaraokeAudioProcessor.MODE_REMOVE, 0.7, 0.7)
-        val remDb = 20.0 * log10(outRem / inRem)
-        assertTrue("Expected remove mode 1kHz attenuation (< -30 dB), got $remDb dB", remDb < -30.0)
-    }
-
-    @Test
-    fun stereoSideInstrumentsArePreserved() {
-        val (inRms, outRms) = runSineRms(1000.0, 48_000, KaraokeAudioProcessor.MODE_REMOVE, 0.5, -0.5)
-        assertTrue("Expected stereo side signal preserved/boosted, in=$inRms out=$outRms", outRms >= inRms)
-    }
-
-    @Test
-    fun centerBassAt60HzIsPreserved() {
-        val (inSoft, outSoft) = runSineRms(60.0, 48_000, KaraokeAudioProcessor.MODE_SOFT, 0.7, 0.7)
-        assertTrue("Expected 60Hz bass preserved in soft mode: in=$inSoft out=$outSoft", outSoft > inSoft * 0.80)
-
-        val (inRem, outRem) = runSineRms(60.0, 48_000, KaraokeAudioProcessor.MODE_REMOVE, 0.7, 0.7)
-        assertTrue("Expected 60Hz bass preserved in remove mode: in=$inRem out=$outRem", outRem > inRem * 0.88)
-    }
-
-    @Test
-    fun extremeInputsClampWithinUnitRange() {
-        val state = KaraokeAudioProcessor.StereoFrameState()
-        KaraokeAudioProcessor.processFrameInPlace(
-            l = 1.0f,
-            r = -1.0f,
-            mode = KaraokeAudioProcessor.MODE_REMOVE,
-            alpha = 0.02f,
-            state = state
-        )
-        assertTrue(state.outL in -1.0f..1.0f)
-        assertTrue(state.outR in -1.0f..1.0f)
+    fun outputNeverExceedsFullScale() {
+        val dsp = KaraokeDsp(sr)
+        dsp.setParams(KaraokeAudioProcessor.MODE_REMOVE, 1f)
+        var seed = 12345L
+        var peak = 0f
+        repeat(sr) { i ->
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            val noise = ((seed ushr 33).toDouble() / (1L shl 31).toDouble() * 2.0 - 1.0).toFloat()
+            val l = if (i % 2 == 0) 1f else noise
+            val r = if (i % 3 == 0) -1f else noise
+            dsp.process(l, r)
+            peak = maxOf(peak, abs(dsp.outL), abs(dsp.outR))
+        }
+        assertTrue("peak=$peak", peak <= 1f)
     }
 
     @Test

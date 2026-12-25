@@ -94,6 +94,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.wfsproject.wetubestream.ui.fx.FxHaptic
+import com.wfsproject.wetubestream.ui.fx.FxLikeBurst
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -138,6 +140,7 @@ fun ShortsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val fxHaptic = com.wfsproject.wetubestream.ui.fx.rememberFxHaptic()
     var shorts by remember { mutableStateOf(cachedShorts ?: emptyList()) }
     var continuation by remember { mutableStateOf(cachedCont) }
     var loading by remember { mutableStateOf(cachedShorts.isNullOrEmpty()) }
@@ -158,7 +161,7 @@ fun ShortsScreen(
     var lastRequestedShortId by remember { mutableStateOf<String?>(null) }
     var startPage by remember { mutableIntStateOf(initialPage) }
 
-    fun loadInitial(resetPage: Boolean = false) {
+    fun loadInitial(resetPage: Boolean = false, force: Boolean = false) {
         val gen = ++shortsGen
         if (resetPage) {
             startPage = 0
@@ -168,7 +171,7 @@ fun ShortsScreen(
             loading = true
             loadingMoreShorts = false
             error = null
-            WeTubeRepository.getShortsFeed("").fold(
+            WeTubeRepository.getShortsFeed("", forceRefresh = force || resetPage).fold(
                 onSuccess = { feed ->
                     if (gen == shortsGen) {
                         shorts = feed.videos.distinctBy { it.id }
@@ -251,7 +254,7 @@ fun ShortsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = { loadInitial() }) {
+                Button(onClick = { loadInitial(force = true) }) {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text(tr("subs.refresh"))
@@ -263,6 +266,7 @@ fun ShortsScreen(
                     pageCount = { shorts.size }
                 )
                 var doubleTapLikeVisible by remember { mutableStateOf(false) }
+                var likeBurstTick by remember { mutableIntStateOf(0) }
 
                 LaunchedEffect(doubleTapLikeVisible) {
                     if (doubleTapLikeVisible) {
@@ -428,6 +432,7 @@ fun ShortsScreen(
                                         onDoubleTap = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             doubleTapLikeVisible = true
+                                            likeBurstTick++
                                             ratingByVideo[shortItem.id] = 1
                                             if (activeBundle != null && activeBundle.userRating != 1) {
                                                 controller.updateUserRating(1)
@@ -474,6 +479,7 @@ fun ShortsScreen(
                                     onLightBackground = railOnLightBg,
                                     onClick = {
                                         val next = if (curRating == 1) 0 else 1
+                                        if (next == 1) { likeBurstTick++; fxHaptic(FxHaptic.Confirm) }
                                         ratingByVideo[shortItem.id] = next
                                         if (activeBundle != null) {
                                             controller.updateUserRating(next)
@@ -795,6 +801,7 @@ fun ShortsScreen(
                             }
                         }
 
+                        if (isCurrent) FxLikeBurst(likeBurstTick, Modifier.align(Alignment.Center), 200.dp)
                         AnimatedVisibility(
                             visible = isCurrent && doubleTapLikeVisible,
                             enter = scaleIn() + fadeIn(),

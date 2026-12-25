@@ -98,6 +98,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.LocalPlaylistSummary
 import com.wfsproject.wetubestream.core.VideoItem
+import com.wfsproject.wetubestream.ui.fx.fxEntrance
+import com.wfsproject.wetubestream.ui.fx.fxPressScale
+import com.wfsproject.wetubestream.ui.fx.fxShimmer
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
 import java.util.Locale
 import kotlin.math.abs
@@ -586,6 +589,7 @@ fun YouTubeVideoSkeletonCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .fxShimmer()
             .padding(bottom = 18.dp)
     ) {
         Box(
@@ -653,6 +657,8 @@ fun YouTubeVideoCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .fxEntrance(video.id)
+            .fxPressScale(0.985f)
             .clickable(onClick = onClick)
             .padding(bottom = 16.dp)
     ) {
@@ -664,7 +670,7 @@ fun YouTubeVideoCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
-                model = video.thumbnail,
+                model = com.wfsproject.wetubestream.core.DataSaver.thumbnail(video.thumbnail),
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -874,7 +880,7 @@ fun YouTubeHorizontalVideoCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
-                model = video.thumbnail,
+                model = com.wfsproject.wetubestream.core.DataSaver.thumbnail(video.thumbnail),
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

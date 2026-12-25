@@ -15,13 +15,17 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import com.wfsproject.wetubestream.MainActivity
+import com.wfsproject.wetubestream.widget.PlayerWidgetBridge
 
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
-    private var mediaSession: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var mediaSession: MediaLibrarySession? = null
+    private var libraryCallback: AutoLibraryCallback? = null
+    private var widgetBridge: PlayerWidgetBridge? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -30,9 +34,8 @@ class PlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
-            .build()
+        val downKbps = PlayerNetworkTuning.downstreamKbps(this)
+        val loadControl = PlayerNetworkTuning.loadControl(PlayerNetworkTuning.classify(downKbps))
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -43,13 +46,14 @@ class PlaybackService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(karaokeProcessor))
+                    .setAudioProcessors(arrayOf(karaokeProcessor, PlaybackExtras.fadeProcessor))
                     .build()
             }
         }
 
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(PlayerNetworkTuning.bandwidthMeter(this, downKbps))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -123,19 +127,19 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
+        val callback = AutoLibraryCallback(this)
+        libraryCallback = callback
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, callback)
             .setSessionActivity(launchIntent)
             .build()
+
+        widgetBridge = PlayerWidgetBridge(this, player).also { it.start() }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        val pkg = controllerInfo.packageName
-        val trusted = controllerInfo.uid == Process.myUid() ||
-            pkg == packageName ||
-            pkg == "com.android.systemui" ||
-            pkg == "com.android.bluetooth" ||
-            pkg == "com.google.android.projection.gearhead" ||
-            pkg == "android"
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        val trusted = AutoLibraryCallback.isTrusted(
+            controllerInfo.packageName, controllerInfo.uid, Process.myUid(), packageName
+        )
         return if (trusted) mediaSession else null
     }
 
@@ -147,6 +151,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        widgetBridge?.stop()
+        widgetBridge = null
+        libraryCallback?.release()
+        libraryCallback = null
         queueDelegate = null
         sharedPlayer = null
         mediaSession?.run {

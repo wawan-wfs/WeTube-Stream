@@ -387,6 +387,13 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.eq_curve_vocal",
     "mobile.eq_curve_deep_bass",
     "mobile.eq_curve_bright",
+    "mobile.eq_curve_treble",
+    "mobile.eq_curve_classical",
+    "mobile.eq_curve_hiphop",
+    "mobile.eq_curve_dance",
+    "mobile.eq_curve_podcast",
+    "mobile.eq_curve_loudness",
+    "mobile.karaoke_strength",
     "mobile.eq_reset",
     "mobile.eq_bands_hint",
 ];

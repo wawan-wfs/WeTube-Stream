@@ -804,6 +804,8 @@ fun LibraryScreen(
             }
         }
 
+        item { RewindCard(tr) }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),

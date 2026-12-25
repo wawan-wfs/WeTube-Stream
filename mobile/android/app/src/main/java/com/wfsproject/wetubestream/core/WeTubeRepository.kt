@@ -1,12 +1,18 @@
 package com.wfsproject.wetubestream.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 
 object WeTubeRepository {
     val json = Json {
@@ -37,23 +43,123 @@ object WeTubeRepository {
         env.data
     }
 
+    private const val MIN = 60_000L
+    private const val HOUR = 60 * MIN
+    private val HOME_SPEC = CacheSpec(ttlMs = 20 * MIN, maxStaleMs = 24 * HOUR)
+    private val SHORTS_SPEC = CacheSpec(ttlMs = 10 * MIN, maxStaleMs = 2 * HOUR)
+    private val PAGE_SPEC = CacheSpec(ttlMs = 30 * MIN, maxStaleMs = 24 * HOUR)
+    // short TTL: offline, native returns history-only suggestions as a "successful" payload
+    private val SUGGEST_SPEC = CacheSpec(ttlMs = 2 * HOUR, maxStaleMs = 24 * HOUR)
+
+    /** Settings that change what a feed contains; touching any of them drops cached feeds. */
+    private val FEED_SETTING_KEYS = setOf(
+        "region", "content_language", "ui_language", "hide_shorts", "hide_live", "hide_upcoming",
+        "hide_watched_in_feed", "hide_explore", "blocked_keywords", "blocked_channels",
+        "dearrow_titles", "dearrow_thumbnails", "ipv4_only", "proxy"
+    )
+
+    private var feedCache: ApiDiskCache? = null
+    private var suggestCache: ApiDiskCache? = null
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inflight = HashMap<String, Deferred<String?>>()
+
+    /**
+     * Stale-while-revalidate over the native JSON envelope. A servable entry returns instantly;
+     * a past-TTL entry is also refreshed in the background so the next open is fresh. Concurrent
+     * identical requests share one native call, which finishes even if the caller leaves.
+     */
+    private suspend fun cachedRaw(
+        cache: ApiDiskCache?,
+        key: String,
+        spec: CacheSpec,
+        force: Boolean,
+        fetch: () -> String?
+    ): String? {
+        if (cache != null && !force) {
+            val hit = cache.get(key)
+            // Offline: any saved copy beats an error, however old, and there is nothing to revalidate.
+            if (hit != null && !Connectivity.isOnline) return hit.raw
+            if (hit != null && CachePolicy.isServable(hit.ageMs, spec.maxStaleMs)) {
+                if (!CachePolicy.isFresh(hit.ageMs, spec.ttlMs)) {
+                    appScope.launch { fetchShared(cache, key, fetch) }
+                }
+                return hit.raw
+            }
+        }
+        if (!Connectivity.isOnline) return OFFLINE_ENVELOPE
+        return fetchShared(cache, key, fetch)
+    }
+
+    // Fail fast instead of waiting out network timeouts with no connection.
+    private const val OFFLINE_ENVELOPE = "{\"ok\":false,\"error\":\"${Connectivity.OFFLINE_ERROR}\"}"
+
+    private inline fun nativeOrOffline(call: () -> String?): String? =
+        if (Connectivity.isOnline) call() else OFFLINE_ENVELOPE
+
+    private suspend fun fetchShared(cache: ApiDiskCache?, key: String, fetch: () -> String?): String? {
+        val job = synchronized(inflight) {
+            inflight.getOrPut(key) {
+                appScope.async {
+                    try {
+                        fetch()?.also { raw ->
+                            if (CachePolicy.isOkEnvelope(raw)) cache?.put(key, raw)
+                        }
+                    } finally {
+                        synchronized(inflight) { inflight.remove(key) }
+                    }
+                }
+            }
+        }
+        return job.await()
+    }
+
+    fun cacheSizeBytes(): Long = (feedCache?.sizeBytes() ?: 0L) + (suggestCache?.sizeBytes() ?: 0L)
+
+    fun clearApiCache(): Int = (feedCache?.clear() ?: 0) + (suggestCache?.clear() ?: 0)
+
+    private fun invalidateSuggestions() {
+        suggestCache?.clear()
+    }
+
     suspend fun initCore(dataDir: String): Result<InitPayload> = withContext(Dispatchers.IO) {
+        val root = File(dataDir, "net_cache")
+        feedCache = ApiDiskCache.open(root, "feed", 24L * 1024 * 1024)
+        suggestCache = ApiDiskCache.open(root, "suggest", 1L * 1024 * 1024)
+        // resolve hosts in parallel so the first feed and thumbnails skip a DNS round-trip
+        listOf("www.youtube.com", "youtubei.googleapis.com", "i.ytimg.com", "yt3.ggpht.com").forEach { host ->
+            appScope.launch { runCatching { java.net.InetAddress.getAllByName(host) } }
+        }
         unwrap(NativeBridge.initCore(dataDir))
     }
 
-    suspend fun getHomeFeed(tabIdx: Int, continuation: String = ""): Result<FeedPayload> =
-        withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getHomeFeed(tabIdx, continuation))
+    suspend fun getHomeFeed(
+        tabIdx: Int,
+        continuation: String = "",
+        forceRefresh: Boolean = false
+    ): Result<FeedPayload> = withContext(Dispatchers.IO) {
+        if (continuation.isNotEmpty()) {
+            unwrap(nativeOrOffline { NativeBridge.getHomeFeed(tabIdx, continuation) })
+        } else {
+            unwrap(
+                cachedRaw(feedCache, CachePolicy.feedKey("home", tabIdx), HOME_SPEC, forceRefresh) {
+                    NativeBridge.getHomeFeed(tabIdx, "")
+                }
+            )
         }
+    }
 
     suspend fun searchVideos(query: String, continuation: String = ""): Result<FeedPayload> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.searchVideos(query, continuation))
+            unwrap(nativeOrOffline { NativeBridge.searchVideos(query, continuation) })
         }
 
     suspend fun getSuggestions(query: String): Result<List<String>> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getSuggestions(query))
+            unwrap(
+                cachedRaw(suggestCache, CachePolicy.feedKey("sug", query.trim().lowercase()), SUGGEST_SPEC, false) {
+                    NativeBridge.getSuggestions(query)
+                }
+            )
         }
 
     suspend fun getWatchBundle(
@@ -61,7 +167,13 @@ object WeTubeRepository {
         quality: Int = -1,
         audioOnly: Boolean = false
     ): Result<WatchBundle> = withContext(Dispatchers.IO) {
-        unwrap(NativeBridge.getWatchBundle(videoId, quality, audioOnly))
+        val q = if (DataSaver.enabled && !audioOnly) {
+            val userDefault = if (quality < 0) getSettings().getOrNull()?.defaultQuality ?: 0 else 0
+            DataSaverPolicy.capQuality(quality, userDefault)
+        } else {
+            quality
+        }
+        unwrap(nativeOrOffline { NativeBridge.getWatchBundle(videoId, q, audioOnly) })
     }
 
     suspend fun getWatchBundleForDownload(
@@ -72,10 +184,8 @@ object WeTubeRepository {
         unwrap(NativeBridge.getWatchBundleNoHistory(videoId, quality, audioOnly))
     }
 
-    suspend fun getChannel(channelId: String): Result<ChannelPayload> =
-        withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getChannel(channelId))
-        }
+    suspend fun getChannel(channelId: String, forceRefresh: Boolean = false): Result<ChannelPayload> =
+        getChannelTab(channelId, "", forceRefresh)
 
     suspend fun getSubscriptions(): Result<List<SubscriptionItem>> =
         withContext(Dispatchers.IO) {
@@ -84,7 +194,8 @@ object WeTubeRepository {
 
     suspend fun getSubscriptionsFeed(refresh: Boolean = false): Result<List<VideoItem>> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getSubscriptionsFeed(refresh))
+            // refresh=false is served by the core's local store, so only a forced refresh needs the network
+            unwrap(if (refresh) nativeOrOffline { NativeBridge.getSubscriptionsFeed(true) } else NativeBridge.getSubscriptionsFeed(false))
         }
 
     suspend fun toggleSubscribe(
@@ -92,7 +203,10 @@ object WeTubeRepository {
         name: String,
         avatar: String?
     ): Result<ToggleSubPayload> = withContext(Dispatchers.IO) {
-        unwrap(NativeBridge.toggleSubscribe(channelId, name, avatar ?: ""))
+        unwrap<ToggleSubPayload>(NativeBridge.toggleSubscribe(channelId, name, avatar ?: "")).onSuccess {
+            // channel pages embed is_subscribed
+            feedCache?.remove(CachePolicy.feedKey("chan", channelId.trim(), ""))
+        }
     }
 
     suspend fun getHistory(query: String = "", limit: Int = 100): Result<List<HistoryEntry>> =
@@ -153,7 +267,9 @@ object WeTubeRepository {
     suspend fun updateSettingsPatch(block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): Result<AppSettings> =
         withContext(Dispatchers.IO) {
             val obj: JsonObject = buildJsonObject(block)
-            unwrap(NativeBridge.updateSettingsPatch(obj.toString()))
+            unwrap<AppSettings>(NativeBridge.updateSettingsPatch(obj.toString())).onSuccess {
+                if (obj.keys.any { k -> k in FEED_SETTING_KEYS }) clearApiCache()
+            }
         }
 
     suspend fun getTranslations(lang: String): Result<TranslationsPayload> =
@@ -171,9 +287,17 @@ object WeTubeRepository {
             unwrap(NativeBridge.getComments(token))
         }
 
-    suspend fun getShortsFeed(continuation: String = ""): Result<FeedPayload> =
+    suspend fun getShortsFeed(continuation: String = "", forceRefresh: Boolean = false): Result<FeedPayload> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getShortsFeed(continuation))
+            if (continuation.isNotEmpty()) {
+                unwrap(NativeBridge.getShortsFeed(continuation))
+            } else {
+                unwrap(
+                    cachedRaw(feedCache, CachePolicy.feedKey("shorts"), SHORTS_SPEC, forceRefresh) {
+                        NativeBridge.getShortsFeed("")
+                    }
+                )
+            }
         }
 
     suspend fun searchVideosFiltered(
@@ -196,7 +320,10 @@ object WeTubeRepository {
         featuresMask: Int = 0,
         continuation: String = ""
     ): Result<FeedPayload> = withContext(Dispatchers.IO) {
-        unwrap(NativeBridge.searchVideosFilteredV2(query, sort, date, duration, kind, featuresMask, continuation))
+        val raw = NativeBridge.searchVideosFilteredV2(query, sort, date, duration, kind, featuresMask, continuation)
+        // native search adds the query to history, which suggestions embed
+        if (continuation.isEmpty()) invalidateSuggestions()
+        unwrap(raw)
     }
 
     suspend fun getSearchHistory(prefix: String = ""): Result<List<String>> =
@@ -206,27 +333,43 @@ object WeTubeRepository {
 
     suspend fun removeSearchHistory(query: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.removeSearchHistory(query))
+            unwrap<Boolean>(NativeBridge.removeSearchHistory(query)).also { invalidateSuggestions() }
         }
 
     suspend fun clearSearchHistory(): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.clearSearchHistory())
+            unwrap<Boolean>(NativeBridge.clearSearchHistory()).also { invalidateSuggestions() }
         }
 
-    suspend fun getChannelTab(channelId: String, tabParams: String = ""): Result<ChannelPayload> =
-        withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getChannelTab(channelId, tabParams))
-        }
+    suspend fun getChannelTab(
+        channelId: String,
+        tabParams: String = "",
+        forceRefresh: Boolean = false
+    ): Result<ChannelPayload> = withContext(Dispatchers.IO) {
+        val cid = channelId.trim()
+        // only the default tab is persisted: other tabs are cheap, rarely re-opened, and many
+        unwrap(
+            cachedRaw(
+                if (tabParams.isEmpty()) feedCache else null,
+                CachePolicy.feedKey("chan", cid, tabParams),
+                PAGE_SPEC,
+                forceRefresh
+            ) { NativeBridge.getChannelTab(channelId, tabParams) }
+        )
+    }
 
     suspend fun searchChannel(channelId: String, query: String): Result<FeedPayload> =
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.searchChannel(channelId, query))
         }
 
-    suspend fun getOnlinePlaylist(playlistId: String): Result<OnlinePlaylistPayload> =
+    suspend fun getOnlinePlaylist(playlistId: String, forceRefresh: Boolean = false): Result<OnlinePlaylistPayload> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.getOnlinePlaylist(playlistId))
+            unwrap(
+                cachedRaw(feedCache, CachePolicy.feedKey("pl", playlistId.trim()), PAGE_SPEC, forceRefresh) {
+                    NativeBridge.getOnlinePlaylist(playlistId)
+                }
+            )
         }
 
     suspend fun getOnlinePlaylistMore(continuation: String): Result<OnlinePlaylistMoreDto> =
@@ -261,7 +404,10 @@ object WeTubeRepository {
 
     suspend fun toggleSavePlaylist(playlist: PlaylistItem): Result<SavedPayload> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.toggleSavePlaylist(json.encodeToString(playlist)))
+            unwrap<SavedPayload>(NativeBridge.toggleSavePlaylist(json.encodeToString(playlist))).onSuccess {
+                // playlist pages embed is_saved
+                feedCache?.remove(CachePolicy.feedKey("pl", playlist.id.trim()))
+            }
         }
 
     suspend fun setVideoRating(videoId: String, rating: Int): Result<RatingPayload> =
@@ -286,12 +432,12 @@ object WeTubeRepository {
 
     suspend fun blockChannel(channelId: String, name: String): Result<AppSettings> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.blockChannel(channelId, name))
+            unwrap<AppSettings>(NativeBridge.blockChannel(channelId, name)).onSuccess { clearApiCache() }
         }
 
     suspend fun unblockChannel(channelId: String): Result<AppSettings> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.unblockChannel(channelId))
+            unwrap<AppSettings>(NativeBridge.unblockChannel(channelId)).onSuccess { clearApiCache() }
         }
 
     suspend fun exportBackupJson(): Result<String> =
@@ -381,7 +527,7 @@ object WeTubeRepository {
 
     suspend fun authPollLogin(dc: DeviceCodeDto): Result<AuthPollDto> =
         withContext(Dispatchers.IO) {
-            unwrap(
+            unwrap<AuthPollDto>(
                 NativeBridge.authPollLogin(
                     dc.deviceCode,
                     dc.userCode,
@@ -389,12 +535,12 @@ object WeTubeRepository {
                     dc.interval,
                     dc.expiresIn
                 )
-            )
+            ).onSuccess { if (it.account != null) clearApiCache() }
         }
 
     suspend fun authSignOut(): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.authSignOut())
+            unwrap<Boolean>(NativeBridge.authSignOut()).onSuccess { clearApiCache() }
         }
 
     suspend fun authSyncNow(): Result<AuthSyncResultDto> =
@@ -414,17 +560,17 @@ object WeTubeRepository {
 
     suspend fun webConnectCookies(cookieHeader: String): Result<WebConnectResultDto> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.webConnectCookies(cookieHeader))
+            unwrap<WebConnectResultDto>(NativeBridge.webConnectCookies(cookieHeader)).onSuccess { clearApiCache() }
         }
 
     suspend fun webImportCookiesTxt(text: String): Result<WebConnectResultDto> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.webImportCookiesTxt(text))
+            unwrap<WebConnectResultDto>(NativeBridge.webImportCookiesTxt(text)).onSuccess { clearApiCache() }
         }
 
     suspend fun webDisconnect(): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.webDisconnect())
+            unwrap<Boolean>(NativeBridge.webDisconnect()).onSuccess { clearApiCache() }
         }
 
     suspend fun webReportWatch(
@@ -440,7 +586,9 @@ object WeTubeRepository {
 
     suspend fun clearFeedCache(): Result<RemovedCountDto> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.clearFeedCache())
+            val res = unwrap<RemovedCountDto>(NativeBridge.clearFeedCache())
+            val api = clearApiCache()
+            res.map { it.copy(removed = it.removed + api) }
         }
 
     suspend fun clearStreamCache(): Result<Boolean> =
@@ -450,7 +598,8 @@ object WeTubeRepository {
 
     suspend fun prefetchVideo(videoId: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.prefetchVideo(videoId))
+            if (DataSaver.enabled || !Connectivity.isOnline) Result.success(false)
+            else unwrap(NativeBridge.prefetchVideo(videoId))
         }
 
     suspend fun sponsorViewed(uuid: String): Result<Boolean> =

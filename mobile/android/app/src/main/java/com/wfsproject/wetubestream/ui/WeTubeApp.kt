@@ -9,6 +9,13 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import com.wfsproject.wetubestream.ui.fx.FxHaptic
+import com.wfsproject.wetubestream.ui.fx.LocalUiFx
+import com.wfsproject.wetubestream.ui.fx.UiFxConfig
+import com.wfsproject.wetubestream.ui.fx.UiFxPrefs
+import com.wfsproject.wetubestream.ui.fx.rememberFxHaptic
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -95,7 +102,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import com.wfsproject.wetubestream.core.Connectivity
+import com.wfsproject.wetubestream.ui.components.OfflineBanner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -177,6 +187,8 @@ import com.wfsproject.wetubestream.ui.components.WebWatchHistoryLoginSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeBrandLogo
 import com.wfsproject.wetubestream.ui.components.shareVideoLink
 import com.wfsproject.wetubestream.ui.screens.ChannelScreen
+import com.wfsproject.wetubestream.ui.screens.UpdateDownloadPanel
+import com.wfsproject.wetubestream.ui.screens.UpdateRequiredScreen
 import com.wfsproject.wetubestream.ui.screens.DownloadsScreen
 import com.wfsproject.wetubestream.ui.screens.HomeScreen
 import com.wfsproject.wetubestream.ui.screens.LibraryScreen
@@ -189,7 +201,10 @@ import com.wfsproject.wetubestream.ui.screens.ShortsScreen
 import com.wfsproject.wetubestream.ui.screens.SubscriptionsScreen
 import com.wfsproject.wetubestream.ui.screens.WatchScreen
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 
@@ -228,7 +243,8 @@ fun WeTubeApp(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val tr: (String) -> String = { key -> i18nMap[key] ?: key }
+    androidx.compose.runtime.SideEffect { com.wfsproject.wetubestream.ui.fx.ExtraStrings.appLang = settings.uiLanguage }
+    val tr: (String) -> String = { key -> i18nMap[key] ?: com.wfsproject.wetubestream.ui.fx.ExtraStrings.get(key, settings.uiLanguage) ?: key }
     val notifyUser: (String) -> Unit = { msg ->
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
@@ -263,9 +279,15 @@ fun WeTubeApp(
     }
 
     LaunchedEffect(settings.checkUpdates, settings.version) {
+        appUpdater.startupCheck(settings.checkUpdates)
         if (settings.checkUpdates) {
             appUpdater.autoCheckIfEnabled(settings.version)
         }
+    }
+
+    val gateRelease = appUpdater.gateRelease
+    LaunchedEffect(gateRelease != null) {
+        if (gateRelease != null) playerController.pause()
     }
 
     LaunchedEffect(
@@ -345,6 +367,18 @@ fun WeTubeApp(
             }
         }
         onConsumeRouteEvent()
+    }
+
+    // Cold start with no network: land on saved downloads instead of an empty feed (once per task).
+    var offlineStartChecked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (offlineStartChecked) return@LaunchedEffect
+        offlineStartChecked = true
+        if (Connectivity.recheck() || initialRouteEvent != null || navIndex != 0) return@LaunchedEffect
+        val hasDownloads = withTimeoutOrNull(2000) {
+            snapshotFlow { downloadManager.items.any { it.status == DownloadStatus.COMPLETED } }.first { it }
+        } == true
+        if (hasDownloads && navIndex == 0 && !Connectivity.isOnline) navIndex = 3
     }
 
     LaunchedEffect(settings.hideShorts) {
@@ -589,11 +623,17 @@ fun WeTubeApp(
     val tabStateHolder = rememberSaveableStateHolder()
     var homeScrollTopSeq by remember { mutableIntStateOf(0) }
 
+    val fxPrefs = remember(context) { UiFxPrefs.prefs(context) }
+    var fxConfig by remember { mutableStateOf(UiFxPrefs.load(fxPrefs)) }
+    val fxEffective = remember(fxConfig, reduceMotion) { fxConfig.copy(systemReducedMotion = reduceMotion) }
+
     CompositionLocalProvider(
         LocalBottomOverlayPadding provides bottomOverlayPad,
-        LocalTabletUiConfig provides tabletConfig
+        LocalTabletUiConfig provides tabletConfig,
+        LocalUiFx provides fxEffective
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
+    com.wfsproject.wetubestream.ui.screens.WatchStatsRecorder(playerController, settings.incognito)
     if (musicGalleryOpen) {
         MusicGalleryScreen(
             controller = playerController,
@@ -689,6 +729,11 @@ fun WeTubeApp(
             onDynamicColorChange = onDynamicColorChange,
             tabletConfig = tabletConfig,
             onTabletConfigChange = onTabletConfigChange,
+            fxConfig = fxEffective,
+            onFxConfigChange = { n ->
+                fxConfig = n.copy(systemReducedMotion = false)
+                UiFxPrefs.save(fxPrefs, fxConfig)
+            },
             tr = tr,
             onBack = { settingsOpen = false },
             onPatchSettings = onPatchSettings,
@@ -1220,6 +1265,16 @@ fun WeTubeApp(
         else -> 0.dp
     }
     val snackBottom = baseBarClearance + overlayClearance
+    val online by Connectivity.online.collectAsState()
+    OfflineBanner(
+        online = online,
+        onRetry = refreshAuthAndFeed,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = snackBottom + 4.dp)
+    )
     SnackbarHost(
         hostState = snackbarHostState,
         modifier = Modifier
@@ -1398,7 +1453,7 @@ fun WeTubeApp(
         )
     }
 
-    if (appUpdater.showUpdateDialog) {
+    if (appUpdater.showUpdateDialog && appUpdater.gateRelease == null) {
         val updState = appUpdater.status
         val release = when (updState) {
             is AndroidUpdateStatus.Available -> updState.release
@@ -1450,21 +1505,7 @@ fun WeTubeApp(
                             }
                         }
                         if (progress != null) {
-                            if (progress < 0f) {
-                                Text("${tr("mobile.downloading_apk")}…", style = MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            } else {
-                                val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                                Text("${tr("mobile.downloading_apk")} ($pct%)…", style = MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(
-                                    progress = { progress.coerceIn(0f, 1f) },
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                            UpdateDownloadPanel(appUpdater, tr)
                         }
                     }
                 },
@@ -1516,6 +1557,15 @@ fun WeTubeApp(
                 }
             )
         }
+    }
+
+    if (gateRelease != null) {
+        UpdateRequiredScreen(
+            release = gateRelease,
+            updater = appUpdater,
+            installedVersion = settings.version,
+            tr = tr
+        )
     }
 }
 
@@ -1572,7 +1622,7 @@ private fun parseInlineMarkdown(text: String, boldColor: Color, codeBg: Color): 
 }
 
 @Composable
-private fun ReleaseNotesContent(markdown: String) {
+internal fun ReleaseNotesContent(markdown: String) {
     val cleaned = remember(markdown) { stripNonChangelogSections(markdown) }
     val boldColor = MaterialTheme.colorScheme.onSurface
     val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2370,6 +2420,16 @@ private fun YouTubeNavItem(
     badgeCount: Int = 0
 ) {
     val pillShape = RoundedCornerShape(14.dp)
+    val fx = LocalUiFx.current
+    val haptic = rememberFxHaptic()
+    var bounceTarget by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(selected) { bounceTarget = if (selected && fx.motion && fx.navBounce) 1.18f else 1f }
+    val iconBounce by animateFloatAsState(
+        targetValue = bounceTarget,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessMedium),
+        finishedListener = { if (bounceTarget != 1f) bounceTarget = 1f },
+        label = "navIconBounce"
+    )
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -2378,7 +2438,10 @@ private fun YouTubeNavItem(
                 role = Role.Tab
                 this.selected = selected
             }
-            .clickable(onClick = onClick),
+            .clickable(onClick = {
+                if (!selected) haptic(FxHaptic.Tick)
+                onClick()
+            }),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -2430,7 +2493,9 @@ private fun YouTubeNavItem(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { scaleX = iconBounce; scaleY = iconBounce }
                     )
                 }
             }

@@ -76,6 +76,39 @@ class AudioEqMathTest {
     }
 
     @Test
+    fun curvePresets_areWellFormedUniqueAndIdentifiable() {
+        val ids = AudioEqMath.CURVE_PRESETS.map { it.first }
+        assertEquals(ids.size, ids.toSet().size)
+        assertTrue(ids.size >= 14)
+        for ((id, bands) in AudioEqMath.CURVE_PRESETS) {
+            assertEquals(id, AudioEqMath.BAND_COUNT, bands.size)
+            assertTrue(id, bands.all { it in -12f..12f })
+            assertEquals(id, AudioEqMath.curveIdFor(bands))
+        }
+        assertEquals(null, AudioEqMath.curveIdFor(List(AudioEqMath.BAND_COUNT) { 11f }))
+    }
+
+    @Test
+    fun headroomDb_onlyForBoostedCurvesAndCapped() {
+        assertEquals(0f, AudioEqMath.headroomDb(FloatArray(10)), 0.001f)
+        assertEquals(0f, AudioEqMath.headroomDb(FloatArray(10) { -3f }), 0.001f)
+        assertEquals(-3f, AudioEqMath.headroomDb(floatArrayOf(6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)), 0.001f)
+        assertEquals(-6f, AudioEqMath.headroomDb(FloatArray(10) { 12f }), 0.001f)
+    }
+
+    @Test
+    fun averageCurveDb_mapsWideDeviceBandsOntoTenBands() {
+        val gains = floatArrayOf(6f, 6f, 0f, 0f, 0f, 0f, 0f, 0f, -6f, -6f)
+        assertEquals(6f, AudioEqMath.averageCurveDb(gains, 20f, 50f), 0.05f)
+        assertEquals(0f, AudioEqMath.averageCurveDb(gains, 300f, 3000f), 0.05f)
+        assertEquals(-6f, AudioEqMath.averageCurveDb(gains, 10000f, 20000f), 0.05f)
+        // A wide span straddling the 62 Hz -> 125 Hz slope lies strictly between the two.
+        val wide = AudioEqMath.averageCurveDb(gains, 62f, 125f)
+        assertTrue("wide=$wide", wide > 0f && wide < 6f)
+        assertEquals(6f, AudioEqMath.averageCurveDb(gains, 40f, 40f), 0.001f)
+    }
+
+    @Test
     fun semitonesToPitchFactor_mapsOctavesAndClamps() {
         assertEquals(1.0f, AudioEqMath.semitonesToPitchFactor(0f), 0.001f)
         assertEquals(2.0f, AudioEqMath.semitonesToPitchFactor(12f), 0.001f)

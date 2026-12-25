@@ -1,0 +1,14 @@
+<resources>
+    <string name="widget_player_desc">Play, pause and skip with the current title and thumbnail</string>
+    <string name="widget_nothing_playing">Nothing playing</string>
+    <string name="widget_previous">Previous</string>
+    <string name="widget_play_pause">Play or pause</string>
+    <string name="widget_next">Next</string>
+    <string name="tile_resume_label">Resume last</string>
+    <string name="tile_resume_playing">Playing</string>
+    <string name="tile_resume_idle">Tap to resume</string>
+    <string name="shortcut_search">Search</string>
+    <string name="shortcut_shorts">Shorts</string>
+    <string name="shortcut_downloads">Downloads</string>
+    <string name="shortcut_resume">Resume last played</string>
+</resources>

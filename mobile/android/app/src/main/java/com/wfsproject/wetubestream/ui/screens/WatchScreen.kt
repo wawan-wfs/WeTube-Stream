@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import com.wfsproject.wetubestream.ui.fx.trx
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -207,7 +208,9 @@ import com.wfsproject.wetubestream.ui.components.persistAudioMixerPatch
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.ChaptersBottomSheet
 import com.wfsproject.wetubestream.ui.components.LiveChatSheet
+import com.wfsproject.wetubestream.ui.components.PlaybackExtrasSheet
 import com.wfsproject.wetubestream.ui.components.PlaybackSpeedSheet
+import com.wfsproject.wetubestream.ui.components.trOr
 import com.wfsproject.wetubestream.ui.components.QueueBottomSheet
 import com.wfsproject.wetubestream.ui.components.SleepTimerSheet
 import com.wfsproject.wetubestream.ui.components.StatsForNerdsOverlay
@@ -215,6 +218,7 @@ import com.wfsproject.wetubestream.ui.components.TranscriptContent
 import com.wfsproject.wetubestream.ui.components.TranscriptSheet
 import com.wfsproject.wetubestream.ui.components.YouTubeHorizontalVideoCard
 import com.wfsproject.wetubestream.ui.components.YouTubeVideoCard
+import com.wfsproject.wetubestream.ui.fx.accentGlow
 import com.wfsproject.wetubestream.ui.components.formatCompactCount
 import com.wfsproject.wetubestream.ui.components.shareVideoLink
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -282,6 +286,7 @@ fun WatchScreen(
     val cfg = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val bundle = controller.activeBundle
+    val thumbAccent = com.wfsproject.wetubestream.ui.fx.rememberThumbnailAccent(bundle?.video?.thumbnail)
     val foldState = rememberFoldState()
     val isTabletWatch = !isFullscreen && !isInPip && TabletUiPrefs.resolveIsTabletWatch(
         screenWidthDp = cfg.screenWidthDp,
@@ -305,6 +310,9 @@ fun WatchScreen(
     var dblTapAccumSecs by remember { mutableLongStateOf(0L) }
     var dblTapLastMs by remember { mutableLongStateOf(0L) }
     var hudLabel by remember { mutableStateOf<String?>(null) }
+    var seekPreview by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    PlayerGesturePrefs.ensureLoaded(context)
+    val gesturesOn = PlayerGesturePrefs.enabled
     var zoomNotice by remember { mutableStateOf<String?>(null) }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -315,6 +323,7 @@ fun WatchScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
+    var showExtrasSheet by remember { mutableStateOf(false) }
     var showAudioFxSheet by remember { mutableStateOf(false) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
     var showLiveChatSheet by remember { mutableStateOf(false) }
@@ -894,8 +903,10 @@ fun WatchScreen(
         if (isInPip) controller.endBoost2x()
     }
 
-    val sharedVideoView = remember {
-        movableContentOf<Boolean> { useZoomFill ->
+    // Not movableContentOf: moving the PlayerView node between the PiP and normal branches crashed with
+    // "Cannot insert LayoutNode ... already has a parent" when leaving PiP.
+    val sharedVideoView: @Composable (Boolean) -> Unit = { useZoomFill ->
+        run {
             val resizeModeTarget = if (useZoomFill) {
                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             } else {
@@ -1071,7 +1082,21 @@ fun WatchScreen(
                                 }
                             }
                         }
-                        .pointerInput(isFullscreen, screenLocked) {
+                        .then(
+                            if (gesturesOn) {
+                                Modifier.seekDragGesture(
+                                    key = bundle?.video?.id,
+                                    canSeek = {
+                                        !screenLocked && !controller.isBoost2x && bundle?.isLive != true && controller.durationMs > 0L
+                                    },
+                                    position = { controller.positionMs },
+                                    duration = { controller.durationMs },
+                                    onPreview = { target, delta -> seekPreview = target?.let { it to delta } },
+                                    onCommit = { controller.seekToMs(it) }
+                                )
+                            } else Modifier
+                        )
+                        .pointerInput(isFullscreen, screenLocked, gesturesOn) {
                             if (screenLocked) return@pointerInput
                             var accumY = 0f
                             var startX = 0f
@@ -1088,6 +1113,7 @@ fun WatchScreen(
                                     volAccum = 0f
                                     dragMode = if (isFullscreen) {
                                         when {
+                                            !gesturesOn -> 3
                                             startX < size.width * 0.3f -> 1
                                             startX > size.width * 0.7f -> 2
                                             else -> 3
@@ -1116,13 +1142,13 @@ fun WatchScreen(
                                                 ) / 255f
                                             }.getOrDefault(0.5f).coerceIn(0.05f, 1.0f)
                                         }
-                                        val next = (cur + deltaFrac * 1.4f).coerceIn(0.05f, 1.0f)
+                                        val next = GestureMath.brightness(cur, deltaFrac)
                                         lp.screenBrightness = next
                                         activity.window.attributes = lp
                                         hudLabel = "${tr("mobile.brightness")} ${(next * 100).roundToInt()}%"
                                     } else if (dragMode == 2 && audioManager != null) {
                                         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                        volAccum += deltaFrac * maxVol * 1.5f
+                                        volAccum += GestureMath.volumeSteps(deltaFrac, maxVol)
                                         if (kotlin.math.abs(volAccum) >= 1f) {
                                             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                                             val step = volAccum.toInt()
@@ -1274,6 +1300,15 @@ fun WatchScreen(
                             Text(hud, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+
+                seekPreview?.let { (target, delta) ->
+                    SeekPreviewHud(
+                        targetMs = target,
+                        deltaMs = delta,
+                        hint = trx("mobile.gesture_seek_hint"),
+                        modifier = Modifier.align(Alignment.Center)
+                    )
                 }
 
                 zoomNotice?.let { zn ->
@@ -1920,6 +1955,7 @@ fun WatchScreen(
                                             }
                                         } else Modifier
                                     )
+                                    .accentGlow(thumbAccent, 0.28f)
                                     .padding(vertical = 10.dp)
                             ) {
                                 Text(
@@ -2028,6 +2064,8 @@ fun WatchScreen(
                                         ?: tr("watch.like")
                                     val liked = bundle.userRating == 1
                                     val disliked = bundle.userRating == -1
+                                    val fxHaptic = com.wfsproject.wetubestream.ui.fx.rememberFxHaptic()
+                                    var likeBurstTick by remember { mutableIntStateOf(0) }
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(20.dp)
@@ -2040,15 +2078,24 @@ fun WatchScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .clickable { controller.updateUserRating(if (liked) 0 else 1) }
+                                                    .clickable {
+                                                        if (!liked) {
+                                                            likeBurstTick++
+                                                            fxHaptic(com.wfsproject.wetubestream.ui.fx.FxHaptic.Confirm)
+                                                        }
+                                                        controller.updateUserRating(if (liked) 0 else 1)
+                                                    }
                                                     .padding(horizontal = 4.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Default.ThumbUp,
-                                                    contentDescription = tr("watch.like"),
-                                                    tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-                                                    modifier = Modifier.size(17.dp)
-                                                )
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    com.wfsproject.wetubestream.ui.fx.FxLikeBurst(likeBurstTick, size = 44.dp)
+                                                    Icon(
+                                                        Icons.Default.ThumbUp,
+                                                        contentDescription = tr("watch.like"),
+                                                        tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(likes, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground)
                                             }
@@ -2523,6 +2570,7 @@ fun WatchScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .accentGlow(thumbAccent, 0.28f)
                             .then(if (!settings.hideDescription) Modifier.clickable { showDescriptionSheet = true } else Modifier)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
@@ -3095,6 +3143,17 @@ fun WatchScreen(
                     showSettingsSheet = false
                     showSleepSheet = true
                 }
+                SettingSheetItem(
+                    Icons.Default.Tune,
+                    trOr(tr, "mobile.playback_extras", "Playback extras"),
+                    listOfNotNull(
+                        if (com.wfsproject.wetubestream.player.PlaybackExtras.skipSilence) trOr(tr, "mobile.skip_silence", "Skip silence") else null,
+                        if (com.wfsproject.wetubestream.player.PlaybackExtras.fadeEnabled) trOr(tr, "mobile.fade_tracks", "Fade between tracks") else null
+                    ).joinToString(" · ").ifEmpty { tr("common.off") }
+                ) {
+                    showSettingsSheet = false
+                    showExtrasSheet = true
+                }
                 val fxSummary = buildString {
                     append(
                         when (controller.audioPreset) {
@@ -3335,6 +3394,9 @@ fun WatchScreen(
 
     if (showSleepSheet) {
         SleepTimerSheet(controller = controller, tr = tr, onDismiss = { showSleepSheet = false })
+    }
+    if (showExtrasSheet) {
+        PlaybackExtrasSheet(controller = controller, tr = tr, onDismiss = { showExtrasSheet = false })
     }
 
     if (showAudioFxSheet) {

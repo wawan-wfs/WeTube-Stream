@@ -1,5 +1,6 @@
 package com.wfsproject.wetubestream.ui.screens
 
+import com.wfsproject.wetubestream.ui.fx.trx
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -110,7 +111,10 @@ import com.wfsproject.wetubestream.core.LocaleOptionDto
 import com.wfsproject.wetubestream.core.LocaleOptionsPayload
 import com.wfsproject.wetubestream.core.SponsorStatsDto
 import com.wfsproject.wetubestream.core.TabletUiConfig
+import com.wfsproject.wetubestream.ui.fx.UiFxConfig
+import androidx.compose.material.icons.filled.AutoAwesome
 import com.wfsproject.wetubestream.core.TabletUiPrefs
+import com.wfsproject.wetubestream.core.AppImageLoader
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
@@ -135,6 +139,7 @@ private enum class SettingsCategory(
 ) {
     General("sec.general", Icons.Default.Tune, 0),
     TabletMode("mobile.tablet_mode", Icons.Default.TabletAndroid, 0),
+    Effects("mobile.fx_title", Icons.Default.AutoAwesome, 0),
     Playback("sec.player", Icons.Default.PlayCircle, 1),
     Captions("mobile.caption_styling", Icons.Default.ClosedCaption, 1),
     Downloads("sec.downloads", Icons.Default.Download, 1),
@@ -155,6 +160,8 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit = {},
     tabletConfig: TabletUiConfig = TabletUiConfig(),
     onTabletConfigChange: (TabletUiConfig) -> Unit = {},
+    fxConfig: UiFxConfig = UiFxConfig(),
+    onFxConfigChange: (UiFxConfig) -> Unit = {},
     tr: (String) -> String,
     onBack: (() -> Unit)? = null,
     onPatchSettings: (JsonObjectBuilder.() -> Unit) -> Unit,
@@ -223,7 +230,7 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                WeTubeRepository.exportBackupJson().fold(
+                com.wfsproject.wetubestream.core.BackupManager.exportAll(context).fold(
                     onSuccess = { jsonText ->
                         val wrote = withContext(Dispatchers.IO) {
                             runCatching {
@@ -256,9 +263,11 @@ fun SettingsScreen(
                 if (text.isNullOrBlank()) {
                     statusMessage = "Could not read selected file"
                 } else {
-                    WeTubeRepository.importBackupText(text).fold(
-                        onSuccess = { rep ->
-                            statusMessage = "Imported: ${rep.subscriptions} subs, ${rep.history} history, ${rep.playlists} playlists"
+                    com.wfsproject.wetubestream.core.BackupManager.importAll(context, text).fold(
+                        onSuccess = { outcome ->
+                            val rep = outcome.report
+                            statusMessage = "Imported: ${rep.subscriptions} subs, ${rep.history} history, ${rep.playlists} playlists" +
+                                if (outcome.prefsFilesApplied > 0) ". Restart the app to apply appearance settings." else ""
                             WeTubeRepository.getDbStats().onSuccess { dbStats = it }
                             WeTubeRepository.getSettings().onSuccess { onSettingsUpdated(it) }
                         },
@@ -287,6 +296,7 @@ fun SettingsScreen(
             }
             "$layoutLbl • $navLbl"
         }
+        SettingsCategory.Effects -> if (fxConfig.enabled) "ON" else tr("common.off")
         SettingsCategory.Playback -> {
             val q = if (settings.defaultQuality == 0) tr("player.quality_auto") else "${settings.defaultQuality}p"
             "$q • ${settings.defaultSpeed}x"
@@ -708,6 +718,15 @@ fun SettingsScreen(
 
                 SettingsCategory.Playback -> {
                     item {
+                        PlayerGesturePrefs.ensureLoaded(context)
+                        ToggleSettingRow(
+                            title = trx("mobile.player_gestures"),
+                            subtitle = trx("mobile.player_gestures_sub"),
+                            checked = PlayerGesturePrefs.enabled,
+                            onToggle = { PlayerGesturePrefs.set(context, it) }
+                        )
+                    }
+                    item {
                         Text(tr("player.quality"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,9 +749,19 @@ fun SettingsScreen(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
+                        ToggleSettingRow(
+                            com.wfsproject.wetubestream.ui.components.trOr(tr, "mobile.data_saver", "Data saver"),
+                            com.wfsproject.wetubestream.core.DataSaver.enabled,
+                            subtitle = com.wfsproject.wetubestream.ui.components.trOr(
+                                tr,
+                                "mobile.data_saver_desc",
+                                "Caps video at 360p, skips prefetching and loads smaller thumbnails."
+                            )
+                        ) { v -> com.wfsproject.wetubestream.core.DataSaver.turn(v) }
                         ToggleSettingRow(tr("mobile.bg_play"), settings.backgroundPlay) { v ->
                             onPatchSettings { put("background_play", v) }
                         }
+                        BatteryOptimizationRow()
                         ToggleSettingRow(tr("mobile.resume_playback"), settings.resumePlayback) { v ->
                             onPatchSettings { put("resume_playback", v) }
                         }
@@ -742,6 +771,15 @@ fun SettingsScreen(
                         ToggleSettingRow(tr("mobile.remember_channel_speed"), settings.rememberSpeedPerChannel) { v ->
                             onPatchSettings { put("remember_speed_per_channel", v) }
                         }
+                        com.wfsproject.wetubestream.player.PlaybackExtras.ensureInit(context)
+                        ToggleSettingRow(
+                            com.wfsproject.wetubestream.ui.components.trOr(tr, "mobile.skip_silence", "Skip silence"),
+                            com.wfsproject.wetubestream.player.PlaybackExtras.skipSilence
+                        ) { v -> com.wfsproject.wetubestream.player.PlaybackExtras.updateSkipSilence(v) }
+                        ToggleSettingRow(
+                            com.wfsproject.wetubestream.ui.components.trOr(tr, "mobile.fade_tracks", "Fade between tracks"),
+                            com.wfsproject.wetubestream.player.PlaybackExtras.fadeEnabled
+                        ) { v -> com.wfsproject.wetubestream.player.PlaybackExtras.updateFadeEnabled(v) }
                         ToggleSettingRow(tr("mobile.jump_ahead"), settings.jumpAhead) { v ->
                             onPatchSettings { put("jump_ahead", v) }
                         }
@@ -1294,6 +1332,15 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        var cacheBytes by remember { mutableStateOf(0L) }
+                        LaunchedEffect(Unit) {
+                            cacheBytes = withContext(Dispatchers.IO) { AppImageLoader.cacheBytes(context) }
+                        }
+                        Text(
+                            "Cache: ${android.text.format.Formatter.formatShortFileSize(context, cacheBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1337,6 +1384,8 @@ fun SettingsScreen(
                                 onClick = {
                                     scope.launch {
                                         WeTubeRepository.clearFeedCache().onSuccess { res ->
+                                            withContext(Dispatchers.IO) { AppImageLoader.clearThumbnails(context) }
+                                            cacheBytes = withContext(Dispatchers.IO) { AppImageLoader.cacheBytes(context) }
                                             statusMessage = "${tr("set.clear_feed_cache")}: ${res.removed}"
                                             onClearCaches()
                                         }
@@ -1367,6 +1416,46 @@ fun SettingsScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                         }
+                    }
+                }
+
+                SettingsCategory.Effects -> {
+                    item {
+                        ToggleSettingRow(
+                            title = trx("mobile.fx_master"),
+                            subtitle = trx("mobile.fx_master_sub"),
+                            checked = fxConfig.enabled,
+                            onToggle = { onFxConfigChange(fxConfig.copy(enabled = it)) }
+                        )
+                    }
+                    if (fxConfig.systemReducedMotion) {
+                        item {
+                            Text(
+                                trx("mobile.fx_system_motion"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    val subs = listOf(
+                        Triple("mobile.fx_haptics", fxConfig.haptics, { c: UiFxConfig, v: Boolean -> c.copy(haptics = v) }),
+                        Triple("mobile.fx_press", fxConfig.pressScale, { c: UiFxConfig, v: Boolean -> c.copy(pressScale = v) }),
+                        Triple("mobile.fx_entrance", fxConfig.entrance, { c: UiFxConfig, v: Boolean -> c.copy(entrance = v) }),
+                        Triple("mobile.fx_shimmer", fxConfig.shimmer, { c: UiFxConfig, v: Boolean -> c.copy(shimmer = v) }),
+                        Triple("mobile.fx_like_burst", fxConfig.likeBurst, { c: UiFxConfig, v: Boolean -> c.copy(likeBurst = v) }),
+                        Triple("mobile.fx_nav_bounce", fxConfig.navBounce, { c: UiFxConfig, v: Boolean -> c.copy(navBounce = v) }),
+                        Triple("mobile.fx_playing_bars", fxConfig.playingBars, { c: UiFxConfig, v: Boolean -> c.copy(playingBars = v) }),
+                        Triple("mobile.fx_dynamic_accent", fxConfig.dynamicAccent, { c: UiFxConfig, v: Boolean -> c.copy(dynamicAccent = v) })
+                    )
+                    items(subs.size) { i ->
+                        val (key, value, apply) = subs[i]
+                        ToggleSettingRow(
+                            title = tr(key),
+                            subtitle = tr(key + "_sub"),
+                            checked = value,
+                            enabled = fxConfig.enabled,
+                            onToggle = { onFxConfigChange(apply(fxConfig, it)) }
+                        )
                     }
                 }
 
@@ -1422,6 +1511,10 @@ fun SettingsScreen(
                                 color = if (isOutdated) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
+                        }
+                        if (updStatus is AndroidUpdateStatus.Downloading) {
+                            Spacer(Modifier.height(10.dp))
+                            UpdateDownloadPanel(appUpdater, tr)
                         }
                         Spacer(Modifier.height(6.dp))
                         ToggleSettingRow(tr("mobile.auto_check_updates"), settings.checkUpdates) { v ->

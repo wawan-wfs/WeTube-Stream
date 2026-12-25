@@ -2,6 +2,7 @@ package com.wfsproject.wetubestream.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -46,7 +47,15 @@ data class AndroidReleaseInfo(
     val notes: String,
     val pageUrl: String,
     val prerelease: Boolean,
-    val asset: AndroidReleaseAsset?
+    val asset: AndroidReleaseAsset?,
+    val publishedAtMs: Long? = null
+)
+
+data class UpdateProgress(
+    val doneBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBps: Long = 0L,
+    val verifying: Boolean = false
 )
 
 sealed interface AndroidUpdateStatus {
@@ -54,13 +63,26 @@ sealed interface AndroidUpdateStatus {
     data object Checking : AndroidUpdateStatus
     data class UpToDate(val latestTag: String?) : AndroidUpdateStatus
     data class Available(val release: AndroidReleaseInfo) : AndroidUpdateStatus
-    data class Downloading(val release: AndroidReleaseInfo, val progress: Float) : AndroidUpdateStatus
+    data class Downloading(
+        val release: AndroidReleaseInfo,
+        val progress: Float,
+        val detail: UpdateProgress = UpdateProgress()
+    ) : AndroidUpdateStatus
     data class ReadyToInstall(val release: AndroidReleaseInfo, val apkFile: File) : AndroidUpdateStatus
     data class Error(val message: String, val release: AndroidReleaseInfo? = null) : AndroidUpdateStatus
 }
 
-class AppUpdater(private val appContext: Context) {
+class AppUpdater(
+    private val appContext: Context,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private class DownloadCancelled : Exception("Cancelled")
+
     companion object {
+        private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        private const val KEY_LAST_ATTEMPT = "last_check_attempt_ms"
+        private const val KEY_GATE_PREFIX = "gate_"
+        private const val KEY_DEBUG_FORCE_GATE = "debug_force_gate"
         const val REPO = "wawan-wfs/WeTube-Stream"
         const val REPO_URL = "https://github.com/$REPO"
         const val RELEASES_URL = "$REPO_URL/releases"
@@ -179,6 +201,149 @@ class AppUpdater(private val appContext: Context) {
         prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATES, enabled).apply()
     }
 
+    private val installedVersion: String by lazy {
+        runCatching {
+            @Suppress("DEPRECATION")
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+
+    private val isDebuggable: Boolean
+        get() = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    /** Non-null while the app is blocked until the user updates. Survives restarts via [prefs]. */
+    var gateRelease by mutableStateOf<AndroidReleaseInfo?>(null)
+        private set
+    var gateChecking by mutableStateOf(false)
+        private set
+    var gateError by mutableStateOf<String?>(null)
+        private set
+    private var silentRunning = false
+    private var startupDone = false
+
+    init {
+        evaluateGate()
+    }
+
+    private fun recordCheck(release: AndroidReleaseInfo?) {
+        val e = prefs.edit()
+        prefs.all.keys.filter { it.startsWith(KEY_GATE_PREFIX) }.forEach { e.remove(it) }
+        if (release != null) {
+            val a = release.asset
+            e.putString("${KEY_GATE_PREFIX}tag", release.tag)
+                .putString("${KEY_GATE_PREFIX}name", release.name)
+                .putString("${KEY_GATE_PREFIX}notes", release.notes.take(6000))
+                .putString("${KEY_GATE_PREFIX}page", release.pageUrl)
+                .putBoolean("${KEY_GATE_PREFIX}pre", release.prerelease)
+                .putLong("${KEY_GATE_PREFIX}published", release.publishedAtMs ?: 0L)
+                .putLong("${KEY_GATE_PREFIX}checked", clock())
+            if (a != null) {
+                e.putString("${KEY_GATE_PREFIX}a_name", a.name)
+                    .putString("${KEY_GATE_PREFIX}a_url", a.url)
+                    .putLong("${KEY_GATE_PREFIX}a_size", a.size)
+                    .putString("${KEY_GATE_PREFIX}a_sha", a.sha256)
+                    .putString("${KEY_GATE_PREFIX}a_abi", a.abiLabel)
+            }
+        }
+        e.apply()
+    }
+
+    private fun cachedRelease(): AndroidReleaseInfo? {
+        val tag = prefs.getString("${KEY_GATE_PREFIX}tag", null)?.takeIf { it.isNotBlank() } ?: return null
+        val asset = prefs.getString("${KEY_GATE_PREFIX}a_url", null)?.let { url ->
+            AndroidReleaseAsset(
+                name = prefs.getString("${KEY_GATE_PREFIX}a_name", null).orEmpty(),
+                url = url,
+                size = prefs.getLong("${KEY_GATE_PREFIX}a_size", 0L),
+                sha256 = prefs.getString("${KEY_GATE_PREFIX}a_sha", null),
+                abiLabel = prefs.getString("${KEY_GATE_PREFIX}a_abi", null) ?: "universal"
+            )
+        }
+        return AndroidReleaseInfo(
+            tag = tag,
+            name = prefs.getString("${KEY_GATE_PREFIX}name", null) ?: tag,
+            notes = prefs.getString("${KEY_GATE_PREFIX}notes", null).orEmpty(),
+            pageUrl = prefs.getString("${KEY_GATE_PREFIX}page", null) ?: RELEASES_URL,
+            prerelease = prefs.getBoolean("${KEY_GATE_PREFIX}pre", false),
+            asset = asset,
+            publishedAtMs = prefs.getLong("${KEY_GATE_PREFIX}published", 0L).takeIf { it > 0L }
+        )
+    }
+
+    fun evaluateGate() {
+        val now = clock()
+        val cached = cachedRelease()
+        gateRelease = when {
+            // Debug builds only: `adb shell run-as <pkg> ...` sets this to preview the gate screen.
+            isDebuggable && prefs.getBoolean(KEY_DEBUG_FORCE_GATE, false) ->
+                cached ?: AndroidReleaseInfo(
+                    tag = "v99.0.0",
+                    name = "Debug forced gate",
+                    notes = "Debug override (debug_force_gate=true).",
+                    pageUrl = RELEASES_URL,
+                    prerelease = false,
+                    asset = null,
+                    publishedAtMs = now - 45L * 86_400_000L
+                )
+            UpdateGate.isGated(cached, installedVersion, now) -> cached
+            else -> null
+        }
+    }
+
+    /** Called once per process from the UI, and again on every foreground. Throttled to once per 6 h. */
+    fun startupCheck(checkUpdatesEnabled: Boolean) {
+        if (startupDone) return
+        startupDone = true
+        evaluateGate()
+        if (checkUpdatesEnabled) autoCheckIfEnabled(installedVersion) else silentCheck(force = false)
+    }
+
+    fun onForeground() {
+        if (!startupDone) return
+        evaluateGate()
+        silentCheck(force = false)
+    }
+
+    /** Re-checks without dialogs. Used by the gate screen's Retry (force) and the 6-hour refresh. */
+    fun silentCheck(force: Boolean) {
+        if (silentRunning || status is AndroidUpdateStatus.Checking || status is AndroidUpdateStatus.Downloading) return
+        val now = clock()
+        if (!force && now - prefs.getLong(KEY_LAST_ATTEMPT, 0L) < CHECK_INTERVAL_MS) return
+        silentRunning = true
+        gateChecking = true
+        gateError = null
+        prefs.edit().putLong(KEY_LAST_ATTEMPT, now).apply()
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { fetchLatestRelease(installedVersion) }
+            res.fold(
+                onSuccess = { (latestTag, release) ->
+                    recordCheck(release)
+                    val st = status
+                    if (release != null) {
+                        if (st is AndroidUpdateStatus.Idle || st is AndroidUpdateStatus.UpToDate ||
+                            st is AndroidUpdateStatus.Error || st is AndroidUpdateStatus.Available
+                        ) {
+                            status = AndroidUpdateStatus.Available(release)
+                        }
+                    } else if (st is AndroidUpdateStatus.Idle || st is AndroidUpdateStatus.Available) {
+                        status = AndroidUpdateStatus.UpToDate(latestTag)
+                    }
+                },
+                onFailure = { e -> gateError = e.message ?: "Update check failed" }
+            )
+            evaluateGate()
+            gateChecking = false
+            silentRunning = false
+        }
+    }
+
+    fun cancelDownload() {
+        cancelFlag = true
+    }
+
+    @Volatile
+    private var cancelFlag = false
+
     val devicePrimaryAbi: String
         get() = Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() } ?: "universal"
 
@@ -198,6 +363,8 @@ class AppUpdater(private val appContext: Context) {
             val res = withContext(Dispatchers.IO) { fetchLatestRelease(currentVersion) }
             res.fold(
                 onSuccess = { (latestTag, release) ->
+                    recordCheck(release)
+                    evaluateGate()
                     if (release != null) {
                         val skipped = prefs.getString(KEY_SKIPPED_TAG, null)
                         if (!manual && autoDownloadUpdates && skipped != release.tag && release.asset != null) {
@@ -243,13 +410,19 @@ class AppUpdater(private val appContext: Context) {
             showUpdateDialog = false
             return
         }
-        status = AndroidUpdateStatus.Downloading(release, -1f)
+        cancelFlag = false
+        status = AndroidUpdateStatus.Downloading(release, -1f, UpdateProgress(totalBytes = asset.size))
         scope.launch {
             val dl = withContext(Dispatchers.IO) {
-                downloadVerifiedApk(asset) { p ->
+                downloadVerifiedApk(asset) { detail ->
                     scope.launch {
                         if (status is AndroidUpdateStatus.Downloading) {
-                            status = AndroidUpdateStatus.Downloading(release, p)
+                            val frac = if (detail.totalBytes > 0L) {
+                                (detail.doneBytes.toFloat() / detail.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                -1f
+                            }
+                            status = AndroidUpdateStatus.Downloading(release, frac, detail)
                         }
                     }
                 }
@@ -275,10 +448,14 @@ class AppUpdater(private val appContext: Context) {
                     }
                 },
                 onFailure = { e ->
-                    status = AndroidUpdateStatus.Error(
-                        message = e.message ?: "Download failed",
-                        release = release
-                    )
+                    status = if (e is DownloadCancelled) {
+                        AndroidUpdateStatus.Available(release)
+                    } else {
+                        AndroidUpdateStatus.Error(
+                            message = e.message ?: "Download failed",
+                            release = release
+                        )
+                    }
                 }
             )
         }
@@ -357,20 +534,26 @@ class AppUpdater(private val appContext: Context) {
         val prerelease = bestObj["prerelease"]?.jsonPrimitive?.booleanOrNull == true
         val assets = bestObj["assets"] as? JsonArray ?: JsonArray(emptyList())
         val picked = pickBestApkAsset(assets, Build.SUPPORTED_ABIS.toList())
+        val publishedMs = UpdateGate.parseIsoMs(
+            bestObj["published_at"]?.jsonPrimitive?.contentOrNull
+                ?: bestObj["created_at"]?.jsonPrimitive?.contentOrNull
+        )
         bestTag to AndroidReleaseInfo(
             tag = bestTag,
             name = name,
             notes = notes,
             pageUrl = page,
             prerelease = prerelease,
-            asset = picked
+            asset = picked,
+            publishedAtMs = publishedMs
         )
     }
 
     private data class AtomReleaseEntry(
         val tag: String,
         val title: String,
-        val notes: String
+        val notes: String,
+        val updatedMs: Long?
     )
 
     private fun httpGetText(url: String, userAgent: String): String {
@@ -402,6 +585,7 @@ class AppUpdater(private val appContext: Context) {
         val linkTagRegex = Regex("""<link[^>]+href="https://github\.com/${Regex.escape(REPO)}/releases/tag/([^"]+)"""")
         val titleRegex = Regex("""<title>([\s\S]*?)</title>""")
         val contentRegex = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+        val updatedRegex = Regex("""<updated>([^<]+)</updated>""")
 
         val entries = entryRegex.findAll(atomXml).mapNotNull { match ->
             val block = match.groupValues[1]
@@ -414,7 +598,12 @@ class AppUpdater(private val appContext: Context) {
             val title = unescapeBasicHtml(rawTitle).trim()
             val rawContent = contentRegex.find(block)?.groupValues?.get(1).orEmpty()
             val notes = unescapeBasicHtml(stripHtmlTags(unescapeBasicHtml(rawContent)))
-            AtomReleaseEntry(tag = tag, title = title, notes = notes)
+            AtomReleaseEntry(
+                tag = tag,
+                title = title,
+                notes = notes,
+                updatedMs = UpdateGate.parseIsoMs(updatedRegex.find(block)?.groupValues?.get(1))
+            )
         }
             .distinctBy { it.tag }
             .sortedWith { a, b -> compareVersions(b.tag, a.tag) }
@@ -464,7 +653,8 @@ class AppUpdater(private val appContext: Context) {
                 notes = entry.notes,
                 pageUrl = "$REPO_URL/releases/tag/$encodedTag",
                 prerelease = entry.tag.contains('-'),
-                asset = picked
+                asset = picked,
+                publishedAtMs = entry.updatedMs
             )
         }
         return null to null
@@ -512,7 +702,7 @@ class AppUpdater(private val appContext: Context) {
 
     private fun downloadVerifiedApk(
         asset: AndroidReleaseAsset,
-        onProgress: (Float) -> Unit
+        onProgress: (UpdateProgress) -> Unit
     ): Result<File> = runCatching {
         val wantSha = asset.sha256
             ?.takeIf { it.length == 64 }
@@ -533,29 +723,41 @@ class AppUpdater(private val appContext: Context) {
             }
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: asset.size
             var done = 0L
-            var lastPct = -1
+            var lastEmitNs = 0L
+            var windowStartNs = System.nanoTime()
+            var windowBytes = 0L
+            var speed = 0L
             conn.inputStream.use { inp ->
                 outFile.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
+                        if (cancelFlag) {
+                            out.close()
+                            outFile.delete()
+                            throw DownloadCancelled()
+                        }
                         val n = inp.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
                         done += n
-                        if (total > 0L) {
-                            val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(done.toFloat() / total.toFloat())
-                            }
-                        } else if (lastPct != -2) {
-                            lastPct = -2
-                            onProgress(-1f)
+                        windowBytes += n
+                        val now = System.nanoTime()
+                        val windowNs = now - windowStartNs
+                        if (windowNs >= 1_000_000_000L) {
+                            val inst = windowBytes * 1_000_000_000L / windowNs
+                            speed = if (speed == 0L) inst else (speed * 6L + inst * 4L) / 10L
+                            windowStartNs = now
+                            windowBytes = 0L
+                        }
+                        if (now - lastEmitNs >= 150_000_000L) {
+                            lastEmitNs = now
+                            onProgress(UpdateProgress(done, total, speed))
                         }
                     }
                 }
             }
+            onProgress(UpdateProgress(done, total.coerceAtLeast(done), speed, verifying = true))
         } finally {
             conn.disconnect()
         }

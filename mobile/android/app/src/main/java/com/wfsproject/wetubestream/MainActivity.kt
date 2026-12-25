@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
     private var pendingDeepLinkVideoId: String? = null
     private var routeEventState by mutableStateOf<String?>(null)
     private var playerSourceRect: android.graphics.Rect? = null
+    private var pendingSessionRestore = false
+    private var keepPlayingInBackground = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -94,6 +96,10 @@ class MainActivity : ComponentActivity() {
                 "prev" -> playerController.playPrevious()
                 "next" -> playerController.playNext()
                 "audio" -> playerController.toggleAudioOnly()
+                "background" -> {
+                    playInBackgroundFromPip()
+                    return
+                }
             }
             updatePipParams()
         }
@@ -115,12 +121,15 @@ class MainActivity : ComponentActivity() {
         playerController = app.playerController
         downloadManager = app.downloadManager
         remoteController = app.remoteController
-        if (savedInstanceState != null) {
-            if (savedInstanceState.getBoolean("watch_open", false) && playerController.activeBundle != null) {
+        if (savedInstanceState != null && savedInstanceState.getBoolean("watch_open", false)) {
+            if (playerController.activeBundle != null) {
                 watchOpenState = true
                 if (savedInstanceState.getBoolean("fullscreen", false)) {
                     setFullscreen(true)
                 }
+            } else if (playerController.lastRequestedVideoId == null) {
+                // Process was killed while backgrounded: reload the last video paused once the core is ready.
+                pendingSessionRestore = true
             }
         }
         ContextCompat.registerReceiver(
@@ -209,10 +218,15 @@ class MainActivity : ComponentActivity() {
                             categories = init.categories
                             ready = true
                             coreReadyState = true
-                            pendingDeepLinkVideoId?.let { vid ->
+                            val deepLinkVid = pendingDeepLinkVideoId
+                            if (deepLinkVid != null) {
                                 pendingDeepLinkVideoId = null
-                                playerController.playVideo(vid)
+                                pendingSessionRestore = false
+                                playerController.playVideo(deepLinkVid)
                                 watchOpenState = true
+                            } else if (pendingSessionRestore) {
+                                pendingSessionRestore = false
+                                if (playerController.restoreSessionSnapshot()) watchOpenState = true
                             }
                         },
                         onFailure = { e ->
@@ -362,7 +376,10 @@ class MainActivity : ComponentActivity() {
                         watchOpenState,
                         playerController.isPlaying,
                         playerController.isPortraitVideo,
-                        playerController.audioOnly
+                        playerController.audioOnly,
+                        playerController.queueIndex,
+                        playerController.queue.size,
+                        playerController.activeBundle?.video?.id
                     ) {
                         updatePipParams()
                     }
@@ -411,12 +428,33 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPipState = isInPictureInPictureMode
         if (!isInPictureInPictureMode) {
-            if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED && !backgroundPlayEnabled) {
+            val dismissed = lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED
+            if (dismissed && keepPlayingInBackground) {
+                // "Play in background" action: leave audio running, drop the video track.
+                if (!playerController.audioOnly) playerController.toggleAudioOnly()
+            } else if (dismissed && !backgroundPlayEnabled) {
                 playerController.pause()
+            } else if (dismissed) {
+                // PiP closed with X while background play is on: keep the sound, stop pulling video data.
+                if (playerController.isPlaying && !playerController.audioOnly) playerController.toggleAudioOnly()
             } else if (fullscreenState) {
                 setFullscreen(true)
             }
         }
+    }
+
+    private fun playInBackgroundFromPip() {
+        keepPlayingInBackground = true
+        if (!playerController.isPlaying) playerController.togglePlayPause()
+        if (!playerController.audioOnly) playerController.toggleAudioOnly()
+        // Dismisses the PiP window without finishing; the PlaybackService keeps the audio and its notification alive.
+        moveTaskToBack(true)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        keepPlayingInBackground = false
+        (application as WeTubeApplication).appUpdater.onForeground()
     }
 
     private fun isTypingInTextField(): Boolean {
@@ -491,7 +529,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!backgroundPlayEnabled && !isInPictureInPictureMode && !isChangingConfigurations) {
+        playerController.saveSessionSnapshot()
+        if (!backgroundPlayEnabled && !keepPlayingInBackground && !isInPictureInPictureMode && !isChangingConfigurations) {
             playerController.pause()
             playerController.flushWatchStopOnBackground()
         }
@@ -519,38 +558,35 @@ class MainActivity : ComponentActivity() {
             builder.setSourceRectHint(rect)
         }
         val playing = playerController.isPlaying
-        val maxActions = maxNumPictureInPictureActions.coerceAtLeast(3)
-        val coreActions = listOf(
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_prev),
-                "Previous",
-                "Previous",
-                pipBroadcastIntent("prev", 2002)
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, if (playing) R.drawable.ic_pip_pause else R.drawable.ic_pip_play),
-                if (playing) "Pause" else "Play",
-                if (playing) "Pause" else "Play",
-                pipBroadcastIntent("toggle", 2003)
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_next),
-                "Next",
-                "Next",
-                pipBroadcastIntent("next", 2004)
-            )
+        val maxActions = maxNumPictureInPictureActions.coerceAtLeast(1)
+        val delegate = com.wfsproject.wetubestream.player.PlaybackService.queueDelegate
+        val hasPrev = delegate?.hasPrevious() == true && playerController.queueIndex > 0
+        val hasNext = delegate?.hasNext() == true
+        fun action(icon: Int, title: String, cmd: String, req: Int) = RemoteAction(
+            Icon.createWithResource(this, icon), title, title, pipBroadcastIntent(cmd, req)
         )
-        val actions = if (maxActions >= 4) {
-            listOf(
-                RemoteAction(
-                    Icon.createWithResource(this, R.drawable.ic_pip_audio),
-                    "Audio only",
-                    "Audio only",
-                    pipBroadcastIntent("audio", 2001)
+        // Display order is prev, play/pause, next, background; when the system allows fewer slots drop prev, then next, then background.
+        val wanted = buildList {
+            if (hasPrev) add("prev")
+            add("toggle")
+            if (hasNext) add("next")
+            add("background")
+        }.toMutableList()
+        for (drop in listOf("prev", "next", "background")) {
+            if (wanted.size > maxActions) wanted.remove(drop)
+        }
+        val actions = wanted.map { cmd ->
+            when (cmd) {
+                "prev" -> action(R.drawable.ic_pip_prev, "Previous", "prev", 2002)
+                "next" -> action(R.drawable.ic_pip_next, "Next", "next", 2004)
+                "background" -> action(R.drawable.ic_pip_audio, "Play in background", "background", 2001)
+                else -> action(
+                    if (playing) R.drawable.ic_pip_pause else R.drawable.ic_pip_play,
+                    if (playing) "Pause" else "Play",
+                    "toggle",
+                    2003
                 )
-            ) + coreActions
-        } else {
-            coreActions.take(maxActions.coerceAtLeast(1))
+            }
         }
         builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -580,6 +616,18 @@ class MainActivity : ComponentActivity() {
             if (uri.host == "pair") {
                 remoteController.pairFromUri(uri.toString()) { ok, msg ->
                     routeEventState = if (ok) "cast_connected" else "cast_error:${msg ?: "Pairing failed"}"
+                }
+                return
+            }
+            if (uri.host == "resume") {
+                val savedId = com.wfsproject.wetubestream.player.ResumeLast.savedVideoId(this)
+                if (playerController.activeBundle != null || playerController.lastRequestedVideoId != null) {
+                    if (!playerController.isPlaying) playerController.togglePlayPause()
+                    watchOpenState = true
+                } else if (coreReadyState) {
+                    if (playerController.restoreSessionSnapshot(autoPlay = true)) watchOpenState = true
+                } else if (savedId != null) {
+                    pendingDeepLinkVideoId = savedId
                 }
                 return
             }

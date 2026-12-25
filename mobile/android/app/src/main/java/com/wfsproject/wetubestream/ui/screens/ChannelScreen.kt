@@ -132,6 +132,7 @@ fun ChannelScreen(
 
     fun load() {
         val gen = ++loadGen
+        val retry = error != null
         scope.launch {
             loading = true
             error = null
@@ -139,7 +140,7 @@ fun ChannelScreen(
             loadMoreError = null
             loadingMore = false
             inSearchResults = false
-            WeTubeRepository.getChannelTab(channelId, "").fold(
+            WeTubeRepository.getChannelTab(channelId, "", forceRefresh = retry).fold(
                 onSuccess = { cp ->
                     if (gen == loadGen) {
                         payload = cp

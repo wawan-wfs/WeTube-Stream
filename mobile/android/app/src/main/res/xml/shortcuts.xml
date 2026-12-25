@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_resume"
+        android:shortcutId="resume"
+        android:shortcutShortLabel="@string/shortcut_resume">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="wetube-stream://resume"
+            android:targetClass="com.wfsproject.wetubestream.MainActivity"
+            android:targetPackage="com.wfsproject.wetubestream" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutId="search"
+        android:shortcutShortLabel="@string/shortcut_search">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="wetube-stream://open?tab=search"
+            android:targetClass="com.wfsproject.wetubestream.MainActivity"
+            android:targetPackage="com.wfsproject.wetubestream" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_shorts"
+        android:shortcutId="shorts"
+        android:shortcutShortLabel="@string/shortcut_shorts">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="wetube-stream://open?tab=shorts"
+            android:targetClass="com.wfsproject.wetubestream.MainActivity"
+            android:targetPackage="com.wfsproject.wetubestream" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_downloads"
+        android:shortcutId="downloads"
+        android:shortcutShortLabel="@string/shortcut_downloads">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="wetube-stream://open?tab=downloads"
+            android:targetClass="com.wfsproject.wetubestream.MainActivity"
+            android:targetPackage="com.wfsproject.wetubestream" />
+    </shortcut>
+</shortcuts>

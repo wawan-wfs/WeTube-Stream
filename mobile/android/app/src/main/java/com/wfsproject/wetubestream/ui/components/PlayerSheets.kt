@@ -2,6 +2,7 @@
 
 package com.wfsproject.wetubestream.ui.components
 
+import com.wfsproject.wetubestream.ui.fx.trx
 import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
@@ -38,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -125,6 +127,7 @@ import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.player.AudioEqMath
 import com.wfsproject.wetubestream.player.AudioMixerState
+import com.wfsproject.wetubestream.player.UserEqPresets
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.player.PlayerStats
 import com.wfsproject.wetubestream.ui.theme.YouTubeColors
@@ -494,6 +497,8 @@ fun persistAudioMixerPatch(
     }
 }
 
+private fun eqCurveLabelKey(curveId: String): String = AudioEqMath.curveLabelKey(curveId)
+
 private fun formatSignedDb(value: Float, unit: String = ""): String {
     if (abs(value) < 0.05f) return "0$unit"
     val rounded = (value * 10f).roundToInt() / 10f
@@ -566,6 +571,11 @@ fun AudioFxSheet(
                                 preampDb = 0f,
                                 bassDb = 0f,
                                 trebleDb = 0f,
+                                lowMidDb = 0f,
+                                midDb = 0f,
+                                presenceDb = 0f,
+                                warmthDb = 0f,
+                                clarityDb = 0f,
                                 pitchSemitones = 0f,
                                 surround = 0,
                                 reverb = "none"
@@ -580,7 +590,7 @@ fun AudioFxSheet(
             }
             HorizontalDivider()
             if (state.isCustomActive()) {
-                val effectiveCurve = remember(state.bands, state.bassDb, state.trebleDb, state.preset) {
+                val effectiveCurve = remember(state.bands, state.preset, state.bassDb, state.trebleDb, state.lowMidDb, state.midDb, state.presenceDb, state.warmthDb, state.clarityDb) {
                     AudioEqMath.effectiveBandGainsDb(state)
                 }
                 // Pinned compact live frequency response curve preview
@@ -737,6 +747,133 @@ fun AudioFxSheet(
                 }
             }
 
+            // Genre curves: always visible, applied as the "custom" preset so the faders can fine-tune them.
+            Text(tr("mobile.eq_curves"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            val activeCurveId = if (state.isCustomActive()) AudioEqMath.curveIdFor(state.bands) else null
+            val curveById = remember { AudioEqMath.CURVE_PRESETS.toMap() }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AudioEqMath.CURVE_GROUPS.forEach { (groupKey, ids) ->
+                    item(key = groupKey) {
+                        Text(
+                            tr(groupKey),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, end = 2.dp)
+                        )
+                    }
+                    items(ids, key = { "curve_$it" }) { curveId ->
+                        val curveVals = curveById[curveId] ?: return@items
+                        FilterChip(
+                            selected = activeCurveId == curveId && !state.hasToneAdjustments(),
+                            onClick = {
+                                val next = state.withoutTone().copy(preset = "custom", bands = curveVals)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            label = { Text(tr(eqCurveLabelKey(curveId)), fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            // User-saved presets: tap to load, X to delete, "Save current" stores bands + tone knobs.
+            var userPresets by remember { mutableStateOf(controller.userEqPresets()) }
+            var showSaveDialog by remember { mutableStateOf(false) }
+            var saveName by remember { mutableStateOf("") }
+            var saveError by remember { mutableStateOf<String?>(null) }
+            Text(trx("mobile.eq_my_presets"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                item(key = "save_current") {
+                    AssistChip(
+                        onClick = {
+                            saveName = ""
+                            saveError = null
+                            showSaveDialog = true
+                        },
+                        label = { Text(trx("mobile.eq_save_preset"), fontSize = 12.sp) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+                items(userPresets, key = { "user_${it.name.lowercase()}" }) { preset ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            val next = UserEqPresets.toState(preset, state)
+                            controller.applyAudioFx(next)
+                            onPersistAudio(next)
+                        },
+                        label = { Text(preset.name, fontSize = 12.sp) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = trx("mobile.eq_preset_delete"),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        userPresets = UserEqPresets.remove(userPresets, preset.name)
+                                        controller.saveUserEqPresets(userPresets)
+                                    }
+                            )
+                        }
+                    )
+                }
+            }
+            if (showSaveDialog) {
+                AlertDialog(
+                    onDismissRequest = { showSaveDialog = false },
+                    title = { Text(trx("mobile.eq_save_preset_title")) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = saveName,
+                                onValueChange = { saveName = it.take(UserEqPresets.MAX_NAME); saveError = null },
+                                singleLine = true,
+                                label = { Text(trx("mobile.eq_preset_name")) },
+                                isError = saveError != null
+                            )
+                            Text(
+                                saveError ?: trx("mobile.eq_preset_overwrite_hint"),
+                                fontSize = 12.sp,
+                                color = if (saveError != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = UserEqPresets.cleanName(saveName).isNotEmpty(),
+                            onClick = {
+                                val added = UserEqPresets.add(
+                                    userPresets,
+                                    UserEqPresets.fromState(saveName, controller.currentAudioMixerState())
+                                )
+                                if (added == null) {
+                                    saveError = trx("mobile.eq_preset_full")
+                                } else {
+                                    userPresets = added
+                                    controller.saveUserEqPresets(added)
+                                    showSaveDialog = false
+                                }
+                            }
+                        ) { Text(trx("mobile.eq_preset_save")) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSaveDialog = false }) { Text(trx("mobile.eq_preset_cancel")) }
+                    }
+                )
+            }
+
             HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
             Text(tr("mobile.karaoke_mode"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(
@@ -769,6 +906,26 @@ fun AudioFxSheet(
                     )
                 }
             }
+            if (state.karaokeMode != "off") {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(tr("mobile.karaoke_strength"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "${(state.karaokeStrength * 100f).roundToInt()}%",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = state.karaokeStrength,
+                    onValueChange = { v -> controller.applyAudioFx(state.copy(karaokeStrength = v)) },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary
+                    )
+                )
+            }
 
             if (state.isCustomActive()) {
                 HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
@@ -777,40 +934,6 @@ fun AudioFxSheet(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-
-                // Quick curve presets
-                Text(tr("mobile.eq_curves"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(AudioEqMath.CURVE_PRESETS) { (curveId, curveVals) ->
-                        val curveLabelKey = when (curveId) {
-                            "flat" -> "mobile.eq_flat"
-                            "pop" -> "mobile.eq_curve_pop"
-                            "rock" -> "mobile.eq_curve_rock"
-                            "jazz" -> "mobile.eq_curve_jazz"
-                            "edm" -> "mobile.eq_curve_edm"
-                            "acoustic" -> "mobile.eq_curve_acoustic"
-                            "vocal" -> "mobile.eq_curve_vocal"
-                            "deep_bass" -> "mobile.eq_curve_deep_bass"
-                            "bright" -> "mobile.eq_curve_bright"
-                            else -> "mobile.eq_flat"
-                        }
-                        val matches = state.bands.size == curveVals.size &&
-                            state.bands.zip(curveVals).all { (a, b) -> abs(a - b) < 0.15f }
-                        FilterChip(
-                            selected = matches,
-                            onClick = {
-                                val next = state.copy(preset = "custom", bands = curveVals)
-                                controller.applyAudioFx(next)
-                                onPersistAudio(next)
-                            },
-                            label = { Text(tr(curveLabelKey), fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        )
-                    }
-                }
 
                 // 10-Band Vertical Mixer Faders
                 Text(
@@ -1144,6 +1267,121 @@ fun AudioFxSheet(
                             }
                         )
                     }
+                )
+
+                knobPairs(
+                    {
+                        MixerSliderControl(
+                            title = trx("mobile.eq_lowmid_knob"),
+                            valueText = formatSignedDb(state.lowMidDb, " dB"),
+                            value = state.lowMidDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.lowMidDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", lowMidDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", lowMidDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    },
+                    {
+                        MixerSliderControl(
+                            title = trx("mobile.eq_mid_knob"),
+                            valueText = formatSignedDb(state.midDb, " dB"),
+                            value = state.midDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.midDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", midDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", midDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    }
+                )
+
+                knobPairs(
+                    {
+                        MixerSliderControl(
+                            title = trx("mobile.eq_presence_knob"),
+                            valueText = formatSignedDb(state.presenceDb, " dB"),
+                            value = state.presenceDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.presenceDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", presenceDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", presenceDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    },
+                    {
+                        MixerSliderControl(
+                            title = trx("mobile.eq_warmth_knob"),
+                            valueText = formatSignedDb(state.warmthDb, " dB"),
+                            value = state.warmthDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.warmthDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", warmthDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", warmthDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    }
+                )
+
+                knobPairs(
+                    {
+                        MixerSliderControl(
+                            title = trx("mobile.eq_clarity_knob"),
+                            valueText = formatSignedDb(state.clarityDb, " dB"),
+                            value = state.clarityDb,
+                            range = -12f..12f,
+                            highlighted = abs(state.clarityDb) >= 0.05f,
+                            onReset = {
+                                val next = state.copy(preset = "custom", clarityDb = 0f)
+                                controller.applyAudioFx(next)
+                                onPersistAudio(next)
+                            },
+                            onValueChange = { v ->
+                                val snapped = ((v * 2f).roundToInt() / 2f).coerceIn(-12f, 12f)
+                                controller.applyAudioFx(state.copy(preset = "custom", clarityDb = snapped))
+                            },
+                            onValueChangeFinished = {
+                                onPersistAudio(controller.currentAudioMixerState())
+                            }
+                        )
+                    },
+                    { Spacer(Modifier.height(0.dp)) }
                 )
 
                 MixerSliderControl(

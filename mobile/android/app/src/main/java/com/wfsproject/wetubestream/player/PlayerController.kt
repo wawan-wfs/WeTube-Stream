@@ -190,6 +190,11 @@ class PlayerController(context: Context) {
     var eqBassDb: Float by mutableFloatStateOf(0f)
         private set
     var eqTrebleDb: Float by mutableFloatStateOf(0f)
+    var eqLowMidDb: Float by mutableFloatStateOf(0f)
+    var eqMidDb: Float by mutableFloatStateOf(0f)
+    var eqPresenceDb: Float by mutableFloatStateOf(0f)
+    var eqWarmthDb: Float by mutableFloatStateOf(0f)
+    var eqClarityDb: Float by mutableFloatStateOf(0f)
         private set
     var eqPitchSemitones: Float by mutableFloatStateOf(0f)
         private set
@@ -198,6 +203,8 @@ class PlayerController(context: Context) {
     var eqReverb: String by mutableStateOf("none")
         private set
     var karaokeMode: String by mutableStateOf(KaraokeAudioProcessor.MODE_OFF)
+        private set
+    var karaokeStrength: Float by mutableFloatStateOf(1f)
         private set
     var ambientMode: Boolean by mutableStateOf(true)
         private set
@@ -470,17 +477,25 @@ class PlayerController(context: Context) {
             preampDb = audioFxPrefs.getFloat("eq_preamp_db", 0f),
             bassDb = audioFxPrefs.getFloat("eq_bass_db", 0f),
             trebleDb = audioFxPrefs.getFloat("eq_treble_db", 0f),
+            lowMidDb = audioFxPrefs.getFloat("eq_low_mid_db", 0f),
+            midDb = audioFxPrefs.getFloat("eq_mid_db", 0f),
+            presenceDb = audioFxPrefs.getFloat("eq_presence_db", 0f),
+            warmthDb = audioFxPrefs.getFloat("eq_warmth_db", 0f),
+            clarityDb = audioFxPrefs.getFloat("eq_clarity_db", 0f),
             pitchSemitones = audioFxPrefs.getFloat("eq_pitch_semitones", 0f),
             surround = audioFxPrefs.getInt("eq_surround", 0),
             reverb = audioFxPrefs.getString("eq_reverb", "none") ?: "none",
             karaokeMode = audioFxPrefs.getString("karaoke_mode", KaraokeAudioProcessor.MODE_OFF)
-                ?: KaraokeAudioProcessor.MODE_OFF
+                ?: KaraokeAudioProcessor.MODE_OFF,
+            karaokeStrength = audioFxPrefs.getFloat("karaoke_strength", 1f)
         ).normalized()
         setLocalAudioFxState(loaded)
+        PlaybackService.karaokeProcessor.setStrength(loaded.karaokeStrength)
         musicShuffle = musicGalleryPrefs.getBoolean("music_shuffle", false)
         musicRepeatMode = musicGalleryPrefs.getInt("music_repeat_mode", 0).coerceIn(0, 2)
         audioFx.apply(loaded)
         PlaybackService.karaokeProcessor.setMode(loaded.karaokeMode)
+        PlaybackExtras.ensureInit(appContext)
         PlaybackService.queueDelegate = sessionQueueDelegate
         connectToService()
     }
@@ -874,6 +889,8 @@ class PlayerController(context: Context) {
         resumeSecs: Double,
         autoPlay: Boolean = true
     ) {
+        val play = autoPlay && restorePausedId != bundle.video.id
+        restorePausedId = null
         currentIsProgressiveMuxed = false
         val metadata = MediaMetadata.Builder()
             .setTitle(bundle.title)
@@ -932,7 +949,7 @@ class PlayerController(context: Context) {
                         .createMediaSource(hlsItem)
                 )
             } else {
-                attachProgressive(exo, bundle, chosenUrl, resumeSecs, autoPlay)
+                attachProgressive(exo, bundle, chosenUrl, resumeSecs, play)
                 return
             }
         }
@@ -944,7 +961,7 @@ class PlayerController(context: Context) {
             exo.seekTo(0L)
         }
         exo.prepare()
-        exo.playWhenReady = autoPlay
+        exo.playWhenReady = play
     }
 
     private fun attachProgressive(
@@ -1391,10 +1408,16 @@ class PlayerController(context: Context) {
         preampDb = eqPreampDb,
         bassDb = eqBassDb,
         trebleDb = eqTrebleDb,
+        lowMidDb = eqLowMidDb,
+        midDb = eqMidDb,
+        presenceDb = eqPresenceDb,
+        warmthDb = eqWarmthDb,
+        clarityDb = eqClarityDb,
         pitchSemitones = eqPitchSemitones,
         surround = eqSurround,
         reverb = eqReverb,
-        karaokeMode = karaokeMode
+        karaokeMode = karaokeMode,
+        karaokeStrength = karaokeStrength
     ).normalized()
 
     private fun currentPitchFactor(): Float {
@@ -1413,10 +1436,16 @@ class PlayerController(context: Context) {
         eqPreampDb = state.preampDb
         eqBassDb = state.bassDb
         eqTrebleDb = state.trebleDb
+        eqLowMidDb = state.lowMidDb
+        eqMidDb = state.midDb
+        eqPresenceDb = state.presenceDb
+        eqWarmthDb = state.warmthDb
+        eqClarityDb = state.clarityDb
         eqPitchSemitones = state.pitchSemitones
         eqSurround = state.surround
         eqReverb = state.reverb
         karaokeMode = state.karaokeMode
+        karaokeStrength = state.karaokeStrength
     }
 
     private fun persistLocalAudioFx(state: AudioMixerState) {
@@ -1428,10 +1457,16 @@ class PlayerController(context: Context) {
             .putFloat("eq_preamp_db", state.preampDb)
             .putFloat("eq_bass_db", state.bassDb)
             .putFloat("eq_treble_db", state.trebleDb)
+            .putFloat("eq_low_mid_db", state.lowMidDb)
+            .putFloat("eq_mid_db", state.midDb)
+            .putFloat("eq_presence_db", state.presenceDb)
+            .putFloat("eq_warmth_db", state.warmthDb)
+            .putFloat("eq_clarity_db", state.clarityDb)
             .putFloat("eq_pitch_semitones", state.pitchSemitones)
             .putInt("eq_surround", state.surround)
             .putString("eq_reverb", state.reverb)
             .putString("karaoke_mode", state.karaokeMode)
+            .putFloat("karaoke_strength", state.karaokeStrength)
             .apply()
     }
 
@@ -1445,6 +1480,7 @@ class PlayerController(context: Context) {
         }
         val activeSpeed = if (isBoost2x) 2.0f else speed
         exo.playbackParameters = PlaybackParameters(activeSpeed, currentPitchFactor())
+        PlaybackExtras.applyTo(exo)
     }
 
     fun syncSettings(settings: AppSettings) {
@@ -1456,10 +1492,17 @@ class PlayerController(context: Context) {
             preampDb = settings.eqPreampDb,
             bassDb = settings.eqBassDb,
             trebleDb = settings.eqTrebleDb,
+            // Tone knobs beyond bass/treble live only in local prefs (not in the Rust settings schema).
+            lowMidDb = eqLowMidDb,
+            midDb = eqMidDb,
+            presenceDb = eqPresenceDb,
+            warmthDb = eqWarmthDb,
+            clarityDb = eqClarityDb,
             pitchSemitones = settings.eqPitchSemitones,
             surround = settings.eqSurround,
             reverb = settings.eqReverb,
-            karaokeMode = settings.karaokeMode
+            karaokeMode = settings.karaokeMode,
+            karaokeStrength = karaokeStrength
         ).normalized()
         val recentlyEditedLocally =
             (android.os.SystemClock.elapsedRealtime() - lastLocalAudioFxEditMs) < 2000L
@@ -1481,12 +1524,21 @@ class PlayerController(context: Context) {
         captionsLangSetting = settings.captionsLang
     }
 
+    fun userEqPresets(): List<UserEqPreset> =
+        UserEqPresets.decode(audioFxPrefs.getString(UserEqPresets.PREF_KEY, null))
+
+    /** Persists [presets] (already validated by [UserEqPresets]). */
+    fun saveUserEqPresets(presets: List<UserEqPreset>) {
+        audioFxPrefs.edit().putString(UserEqPresets.PREF_KEY, UserEqPresets.encode(presets)).apply()
+    }
+
     fun applyAudioFx(state: AudioMixerState) {
         val norm = state.normalized()
         lastLocalAudioFxEditMs = android.os.SystemClock.elapsedRealtime()
         setLocalAudioFxState(norm)
         persistLocalAudioFx(norm)
         PlaybackService.karaokeProcessor.setMode(norm.karaokeMode)
+        PlaybackService.karaokeProcessor.setStrength(norm.karaokeStrength)
         val sid = exoPlayer?.audioSessionId ?: 0
         audioFx.attachAndApply(sid, norm)
         applyAuxAndPitch()
@@ -1731,13 +1783,12 @@ class PlayerController(context: Context) {
                 abLoopLabel = null
             }
             b == null -> {
-                val lo = minOf(a, now)
-                val hi = maxOf(a, now)
-                if (hi - lo < 0.5) {
+                val r = AbLoopMath.range(a, now)
+                if (r == null) {
                     clearAbLoop()
                 } else {
-                    abLoopStartSecs = lo
-                    abLoopEndSecs = hi
+                    abLoopStartSecs = r.first
+                    abLoopEndSecs = r.second
                     abLoopLabel = null
                 }
             }
@@ -2163,9 +2214,16 @@ class PlayerController(context: Context) {
 
                 val abA = abLoopStartSecs
                 val abB = abLoopEndSecs
-                if (exo.isPlaying && abA != null && abB != null && positionMs >= (abB * 1000.0).toLong()) {
-                    exo.seekTo((abA * 1000.0).toLong())
+                if (exo.isPlaying) {
+                    AbLoopMath.wrapTargetMs(positionMs, abA, abB)?.let { exo.seekTo(it) }
                 }
+                PlaybackExtras.updateFade(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    hasNext = sessionQueueDelegate.hasNext(),
+                    suppress = (abA != null && abB != null) || repeatOne || suppressAutoplayForShorts ||
+                        (isLocalMusicMode && musicRepeatMode == 2) || exo.isCurrentMediaItemLive
+                )
 
                 val bundle = activeBundle
                 if (bundle != null && exo.isPlaying && !isOfflineMode) {
@@ -2185,6 +2243,7 @@ class PlayerController(context: Context) {
                         }
                     }
                     tick++
+                    if (tick % 100 == 0) saveSessionSnapshot()
                     if (tick % 25 == 0 && progressReportInFlight.compareAndSet(false, true)) {
                         val durSecs = (durationMs / 1000.0).coerceAtLeast(bundle.durationSecs.toDouble())
                         val reportVideo = bundle.video
@@ -2222,6 +2281,51 @@ class PlayerController(context: Context) {
                 }
             }
         }
+    }
+
+    private val sessionPrefs by lazy { appContext.getSharedPreferences("wetube_session", Context.MODE_PRIVATE) }
+    private val sessionJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val sessionQueueSerializer = kotlinx.serialization.builtins.ListSerializer(VideoItem.serializer())
+
+    @Volatile
+    private var restorePausedId: String? = null
+
+    /** Persists what is on screen so a system process kill can be undone on next launch (see [restoreSessionSnapshot]). */
+    fun saveSessionSnapshot() {
+        val b = activeBundle ?: return
+        if (isOfflineMode || isLocalMusicMode) return
+        runCatching {
+            val q = queue.take(100)
+            sessionPrefs.edit()
+                .putString("video_id", b.video.id)
+                .putLong("position_ms", positionMs.coerceAtLeast(0L))
+                .putBoolean("audio_only", audioOnly)
+                .putInt("queue_index", if (queueIndex in q.indices) queueIndex else -1)
+                .putString("queue", if (q.isEmpty()) "" else sessionJson.encodeToString(sessionQueueSerializer, q))
+                .apply()
+        }
+    }
+
+    /** Reloads the last saved video paused at its saved position. Returns false if nothing to restore. */
+    fun restoreSessionSnapshot(autoPlay: Boolean = false): Boolean {
+        if (activeBundle != null || lastRequestedVideoId != null) return false
+        val id = sessionPrefs.getString("video_id", null)?.takeIf { it.isNotBlank() } ?: return false
+        val saved = runCatching {
+            sessionPrefs.getString("queue", "").orEmpty().takeIf { it.isNotBlank() }
+                ?.let { sessionJson.decodeFromString(sessionQueueSerializer, it) }
+        }.getOrNull().orEmpty()
+        val idx = sessionPrefs.getInt("queue_index", -1)
+        if (saved.isNotEmpty() && idx in saved.indices && saved[idx].id == id) {
+            queue = saved
+            queueIndex = idx
+        }
+        restorePausedId = if (autoPlay) null else id
+        playVideo(
+            id,
+            audioOnlyMode = sessionPrefs.getBoolean("audio_only", false),
+            startSecsOverride = sessionPrefs.getLong("position_ms", 0L) / 1000.0
+        )
+        return true
     }
 
     fun release() {
