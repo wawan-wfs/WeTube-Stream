@@ -79,9 +79,21 @@
   </tr>
 </table>
 
+<table>
+  <tr>
+    <th width="33%">Watch Player — Light</th>
+    <th width="33%">Shorts — Light</th>
+    <th width="33%">Settings — Dark / Light</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/mobile-watch-light.png" alt="Mobile Watch Player Light Mode" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-shorts-light.png" alt="Mobile Shorts Light Mode" width="240"></td>
+    <td align="center"><img src="docs/screenshots/mobile-settings-dark.png" alt="Mobile Settings Dark Mode" width="115"> <img src="docs/screenshots/mobile-settings-light.png" alt="Mobile Settings Light Mode" width="115"></td>
+  </tr>
+</table>
+
 <p align="center">
-  <img src="docs/screenshots/mobile-settings-dark.png" alt="Mobile Settings & Tablet Mode" width="260"><br>
-  <sub>Android Settings: Categorized preferences, Tablet Mode, Privacy defaults &amp; GitHub Releases Auto-Updater</sub>
+  <sub>Android Settings: Categorized preferences, Effects, Tablet Mode, Privacy defaults &amp; GitHub Releases Auto-Updater</sub>
 </p>
 
 ### Android Tablet — Adaptive Portrait &amp; Landscape Layouts
@@ -102,6 +114,22 @@
   <tr>
     <td align="center"><img src="docs/screenshots/tablet-watch-landscape.png" alt="Android Tablet Two-Pane Watch Player" width="420"></td>
     <td align="center"><img src="docs/screenshots/tablet-settings-landscape.png" alt="Android Tablet Two-Pane Settings" width="420"></td>
+  </tr>
+  <tr>
+    <th>Tablet Landscape — Light</th>
+    <th>Tablet Portrait — Light</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/tablet-home-landscape-light.png" alt="Android Tablet Home Landscape Light" width="420"></td>
+    <td align="center"><img src="docs/screenshots/tablet-home-portrait-light.png" alt="Android Tablet Home Portrait Light" width="260"></td>
+  </tr>
+  <tr>
+    <th>Tablet Watch — Light</th>
+    <th>Tablet Settings — Light</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/tablet-watch-landscape-light.png" alt="Android Tablet Two-Pane Watch Light" width="420"></td>
+    <td align="center"><img src="docs/screenshots/tablet-settings-landscape-light.png" alt="Android Tablet Two-Pane Settings Light" width="420"></td>
   </tr>
 </table>
 
