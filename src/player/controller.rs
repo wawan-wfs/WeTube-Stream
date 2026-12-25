@@ -34,6 +34,8 @@ pub fn karaoke_mode_label(key: &str) -> gpui::SharedString {
     match key {
         "soft" => crate::i18n::t("mobile.karaoke_soft").into(),
         "remove" => crate::i18n::t("mobile.karaoke_remove").into(),
+        "classic" => crate::i18n::t("mobile.karaoke_classic").into(),
+        "vocals" => crate::i18n::t("mobile.karaoke_vocals").into(),
         _ => crate::i18n::t("mobile.karaoke_off").into(),
     }
 }
@@ -112,6 +114,44 @@ pub struct OsdNotice {
     pub icon: &'static str,
     pub text: String,
     pub until: std::time::Instant,
+}
+
+/// One cancellation stage: `mid' = mid - k * bandpass(mid)` with the band limited to the vocal range
+/// (220 Hz - 4.5 kHz, 4th-order), so bass, kick and cymbals/air survive. Mirrors the Android DSP.
+fn karaoke_band_stage(k: f32, i: usize) -> String {
+    format!(
+        "asplit=2[o{i}][m{i}];[m{i}]{VOCAL_BAND},pan=stereo|c0=-{k}*c0|c1=-{k}*c0[n{i}];\
+         [o{i}][n{i}]amix=inputs=2:normalize=0:duration=longest"
+    )
+}
+
+const VOCAL_BAND: &str =
+    "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=220,highpass=f=220,lowpass=f=4500,lowpass=f=4500";
+
+/// mpv `af` entry for a karaoke mode (`None` for "off"/unknown). Uses mpv's `%len%` quoting so the
+/// graph can contain labels, `;` and `,`.
+pub fn karaoke_filter(mode: &str) -> Option<String> {
+    let graph = match mode {
+        "soft" => format!(
+            "aformat=channel_layouts=stereo,{}",
+            karaoke_band_stage(0.65, 0)
+        ),
+        "remove" => format!(
+            "aformat=channel_layouts=stereo,{},{}",
+            karaoke_band_stage(1.0, 0),
+            karaoke_band_stage(1.0, 1)
+        ),
+        // Phase cancel (L-R) removes the centre completely; restore the mono bass under 140 Hz.
+        "classic" => "aformat=channel_layouts=stereo,asplit=2[o][b];\
+             [o]pan=stereo|c0=0.7*c0-0.7*c1|c1=0.7*c0-0.7*c1[s];\
+             [b]pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1,lowpass=f=140,lowpass=f=140[bb];\
+             [s][bb]amix=inputs=2:normalize=0"
+            .to_string(),
+        // Practice mode: centre vocal band only.
+        "vocals" => format!("aformat=channel_layouts=stereo,{VOCAL_BAND},pan=stereo|c0=c0|c1=c0"),
+        _ => return None,
+    };
+    Some(format!("lavfi=graph=%{}%{}", graph.len(), graph))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,17 +235,8 @@ pub fn build_audio_filter(
         }
         _ => {}
     }
-    if !mono {
-        match karaoke_mode {
-            "soft" => parts.push(
-                "lavfi=[aformat=channel_layouts=stereo,stereotools=mlev=0.28:slev=1.15]".into(),
-            ),
-            "remove" => parts.push(
-                "lavfi=[aformat=channel_layouts=stereo,stereotools=mlev=0.015625:slev=1.30,bass=g=4.5:f=110:w=0.7]"
-                    .into(),
-            ),
-            _ => {}
-        }
+    if !mono && let Some(f) = karaoke_filter(karaoke_mode) {
+        parts.push(f);
     }
     let clamped_boost = boost_mb.clamp(0, 1000);
     if clamped_boost > 0 {
@@ -2895,9 +2926,31 @@ mod chapter_tests {
 mod studio_tests {
     use super::{
         AbLoop, CustomEqConfig, VideoItem, ab_loop_next, ab_loop_wrap_target, build_audio_filter,
-        format_sleep_remaining, queue_dedup_vec, queue_insert_next, queue_move, queue_remove,
-        queue_reverse_vec,
+        format_sleep_remaining, karaoke_filter, queue_dedup_vec, queue_insert_next, queue_move,
+        queue_remove, queue_reverse_vec,
     };
+
+    #[test]
+    fn karaoke_filters_use_length_quoting_and_skip_off() {
+        assert!(karaoke_filter("off").is_none());
+        assert!(karaoke_filter("bogus").is_none());
+        for mode in wetube_core::store::KARAOKE_MODES
+            .iter()
+            .filter(|m| **m != "off")
+        {
+            let f = karaoke_filter(mode).expect(mode);
+            let rest = f.strip_prefix("lavfi=graph=%").expect("prefix");
+            let (len, graph) = rest.split_once('%').expect("len");
+            assert_eq!(len.parse::<usize>().unwrap(), graph.len(), "{mode}");
+            assert!(graph.contains("amix") || *mode == "vocals", "{mode}");
+        }
+        // Bass-preserving "remove": never the old full mid cut.
+        assert!(!karaoke_filter("remove").unwrap().contains("stereotools"));
+        // Karaoke is skipped for mono output.
+        let mono =
+            super::build_audio_filter(false, "flat", 0, true, 0.0, false, false, "classic", None);
+        assert!(!mono.contains("amix"));
+    }
 
     #[test]
     fn audio_filter_builds_expected_lavfi_chains() {
@@ -2929,11 +2982,11 @@ mod studio_tests {
         assert!(pod.contains("acompressor="));
         assert!(pod.contains("silenceremove="));
         let k_soft = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "soft", None);
-        assert!(k_soft.contains("stereotools=mlev=0.28:slev=1.15"));
+        assert!(k_soft.contains("pan=stereo|c0=-0.65*c0|c1=-0.65*c0"));
         let k_rem = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "remove", None);
-        assert!(k_rem.contains("stereotools=mlev=0.015625:slev=1.30"));
+        assert!(k_rem.contains("[o1][n1]amix") && !k_rem.contains("stereotools"));
         let k_mono = build_audio_filter(false, "flat", 0, true, 0.0, false, false, "remove", None);
-        assert!(!k_mono.contains("mlev="));
+        assert!(!k_mono.contains("amix"));
     }
 
     #[test]

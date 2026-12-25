@@ -35,7 +35,7 @@ pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
     "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
 ];
 pub const EQ_REVERB_MODES: &[&str] = &["none", "studio", "room", "hall", "stadium"];
-pub const KARAOKE_MODES: &[&str] = &["off", "soft", "remove"];
+pub const KARAOKE_MODES: &[&str] = &["off", "soft", "remove", "classic", "vocals"];
 pub const EQ_CURVE_PRESETS: &[(&str, [f32; EQ_BAND_COUNT])] = &[
     ("flat", [0.0; EQ_BAND_COUNT]),
     ("pop", [-1.5, 1.5, 4.0, 4.5, 2.5, 0.0, -1.5, -1.5, 1.0, 2.5]),

@@ -135,8 +135,59 @@ class KaraokeAudioProcessorTest {
         assertTrue("peak=$peak", peak <= 1f)
     }
 
+    private val classicMix = listOf(
+        Tone(1000, 0.20, 0.20), // centered vocal
+        Tone(3000, 0.20, 0.0), // left-only instrument
+        Tone(80, 0.20, 0.20) // centered bass
+    )
+
+    @Test
+    fun classicModeKillsCenterVocalButKeepsBassAndSideInstrument() {
+        val (inp, out) = run(classicMix, KaraokeAudioProcessor.MODE_CLASSIC)
+        assertTrue("vocal must drop >= 20 dB, got ${deltaDb(inp, out, 1000)}", deltaDb(inp, out, 1000) <= -20.0)
+        assertEquals("bass", 0.0, deltaDb(inp, out, 80), 3.0)
+        assertEquals("side instrument", 0.0, deltaDb(inp, out, 3000), 3.0)
+    }
+
+    @Test
+    fun vocalsModeKeepsCenterVocalAndDropsRest() {
+        val mix = listOf(Tone(1000, 0.20, 0.20), Tone(2500, 0.15, -0.15), Tone(80, 0.20, 0.20))
+        val (inp, out) = run(mix, KaraokeAudioProcessor.MODE_VOCALS)
+        assertEquals("vocal", 0.0, deltaDb(inp, out, 1000), 1.5)
+        assertTrue("side tone must drop >= 15 dB", deltaDb(inp, out, 2500) <= -15.0)
+        assertTrue("bass must drop >= 15 dB", deltaDb(inp, out, 80) <= -15.0)
+    }
+
+    @Test
+    fun classicAndVocalsZeroStrengthIsIdentityAndNeverNaN() {
+        for (mode in listOf(KaraokeAudioProcessor.MODE_CLASSIC, KaraokeAudioProcessor.MODE_VOCALS)) {
+            val dsp = KaraokeDsp(sr)
+            dsp.setParams(mode, 0f)
+            for ((l, r) in listOf(-0.85f to 0.42f, 0.123f to -0.99f, 0.0f to 0.5f)) {
+                dsp.process(l, r)
+                assertEquals(l, dsp.outL, 0f)
+                assertEquals(r, dsp.outR, 0f)
+            }
+            dsp.setParams(mode, 1f)
+            repeat(sr) { i ->
+                dsp.process(sin(i * 0.01).toFloat(), if (i % 7 == 0) 1f else -0.3f)
+                assertTrue(dsp.outL.isFinite() && dsp.outR.isFinite())
+                assertTrue(abs(dsp.outL) <= 1f && abs(dsp.outR) <= 1f)
+            }
+        }
+    }
+
+    @Test
+    fun classicOnMonoSourceStaysAudible() {
+        val mono = listOf(Tone(1000, 0.2, 0.2), Tone(80, 0.2, 0.2))
+        val (inp, out) = run(mono, KaraokeAudioProcessor.MODE_CLASSIC)
+        assertTrue("mono must not vanish, got ${deltaDb(inp, out, 1000)}", deltaDb(inp, out, 1000) > -12.0)
+    }
+
     @Test
     fun normalizeModeHandlesInvalidValues() {
+        assertEquals("classic", KaraokeAudioProcessor.normalizeMode("Classic"))
+        assertEquals("vocals", KaraokeAudioProcessor.normalizeMode(" vocals "))
         assertEquals("off", KaraokeAudioProcessor.normalizeMode(null))
         assertEquals("off", KaraokeAudioProcessor.normalizeMode(""))
         assertEquals("off", KaraokeAudioProcessor.normalizeMode("invalid"))

@@ -10,7 +10,8 @@ import kotlin.math.roundToInt
 
 /**
  * Media3 wrapper around [KaraokeDsp]: reduces center-panned vocals inside the vocal band only,
- * keeping bass, treble and stereo instruments. Modes: "off" (passthrough), "soft", "remove".
+ * keeping bass, treble and stereo instruments. Modes: "off" (passthrough), "soft", "remove",
+ * "classic" (max removal via L-R phase cancel, bass restored) and "vocals" (vocal band only).
  */
 @OptIn(UnstableApi::class)
 class KaraokeAudioProcessor : BaseAudioProcessor() {
@@ -92,10 +93,14 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
         const val MODE_OFF = "off"
         const val MODE_SOFT = "soft"
         const val MODE_REMOVE = "remove"
+        const val MODE_CLASSIC = "classic"
+        const val MODE_VOCALS = "vocals"
 
         fun normalizeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
             MODE_SOFT -> MODE_SOFT
             MODE_REMOVE -> MODE_REMOVE
+            MODE_CLASSIC -> MODE_CLASSIC
+            MODE_VOCALS -> MODE_VOCALS
             else -> MODE_OFF
         }
     }

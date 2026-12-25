@@ -16,6 +16,10 @@ import kotlin.math.tanh
  * - Band edges are 4th-order Linkwitz-Riley (two cascaded Butterworth biquads) so out-of-band
  *   leakage is negligible.
  * - "remove" runs two subtraction passes (about 2x the depth in dB).
+ * - "classic" is a phase cancel (L-R): the strongest vocal removal; the low-passed mono sum
+ *   (<= [CLASSIC_BASS_HZ], LR4) is added back so kick/bass survive. [strength] crossfades
+ *   original -> processed; mono-ish sources are limited like the other modes.
+ * - "vocals" isolates the centre vocal band (for practice): crossfade original -> band-passed mid.
  * - A mono-ish source (side energy tiny vs mid) would lose all in-band music if cancelled
  *   fully, so the depth is limited to [MONO_FLOOR] of the requested amount in that case.
  * - All amounts are smoothed per-sample (no zipper noise) and the output is soft-clipped.
@@ -36,6 +40,10 @@ class KaraokeDsp(sampleRateHz: Int) {
     private val sr = sampleRateHz.coerceAtLeast(8_000)
     private val passes = Array(2) { Pass(sr) }
 
+    private val bassLp1 = Biquad.lowpass(sr, CLASSIC_BASS_HZ)
+    private val bassLp2 = Biquad.lowpass(sr, CLASSIC_BASS_HZ)
+    private var lastMode: String = KaraokeAudioProcessor.MODE_OFF
+
     private var k1 = 0f
     private var k2 = 0f
     private var stereoFactor = 1f
@@ -53,6 +61,8 @@ class KaraokeDsp(sampleRateHz: Int) {
 
     fun reset() {
         passes.forEach { it.reset() }
+        bassLp1.reset()
+        bassLp2.reset()
         k1 = 0f
         k2 = 0f
         stereoFactor = 1f
@@ -67,8 +77,18 @@ class KaraokeDsp(sampleRateHz: Int) {
         val s = strength
         val amount = when (m) {
             KaraokeAudioProcessor.MODE_SOFT -> SOFT_AMOUNT * s
-            KaraokeAudioProcessor.MODE_REMOVE -> s
+            KaraokeAudioProcessor.MODE_REMOVE,
+            KaraokeAudioProcessor.MODE_CLASSIC,
+            KaraokeAudioProcessor.MODE_VOCALS -> s
             else -> 0f
+        }
+        if (m != lastMode) {
+            // Different processing families must not inherit each other's smoothed depth.
+            if (m != KaraokeAudioProcessor.MODE_OFF && lastMode != KaraokeAudioProcessor.MODE_OFF) {
+                k1 = 0f
+                k2 = 0f
+            }
+            lastMode = m
         }
         val target1 = amount
         val target2 = if (m == KaraokeAudioProcessor.MODE_REMOVE) amount else 0f
@@ -93,8 +113,23 @@ class KaraokeDsp(sampleRateHz: Int) {
         }
         val limit = MONO_FLOOR + (1f - MONO_FLOOR) * stereoFactor
 
-        k1 += gainCoef * (target1 * limit - k1)
+        val limit1 = if (m == KaraokeAudioProcessor.MODE_VOCALS) 1f else limit
+        k1 += gainCoef * (target1 * limit1 - k1)
         k2 += gainCoef * (target2 * limit - k2)
+
+        if (m == KaraokeAudioProcessor.MODE_CLASSIC) {
+            val bass = bassLp2.run(bassLp1.run(mid.toDouble())).toFloat()
+            val proc = 2f * side + bass
+            outL = softClip((1f - k1) * l + k1 * proc)
+            outR = softClip((1f - k1) * r + k1 * proc)
+            return
+        }
+        if (m == KaraokeAudioProcessor.MODE_VOCALS) {
+            val v = passes[0].band(mid)
+            outL = softClip((1f - k1) * l + k1 * v)
+            outR = softClip((1f - k1) * r + k1 * v)
+            return
+        }
 
         var midOut = mid
         midOut -= k1 * passes[0].band(midOut)
@@ -165,6 +200,7 @@ class KaraokeDsp(sampleRateHz: Int) {
         const val VOCAL_LOW_HZ = 220f
         const val VOCAL_HIGH_HZ = 4_500f
         const val SOFT_AMOUNT = 0.65f
+        const val CLASSIC_BASS_HZ = 140f
         const val MONO_FLOOR = 0.4f
         private const val MONO_RATIO = 0.001f
         private const val STEREO_RATIO = 0.02f

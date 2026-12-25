@@ -88,7 +88,9 @@ data class AudioMixerState(
         val VALID_KARAOKE_MODES = setOf(
             KaraokeAudioProcessor.MODE_OFF,
             KaraokeAudioProcessor.MODE_SOFT,
-            KaraokeAudioProcessor.MODE_REMOVE
+            KaraokeAudioProcessor.MODE_REMOVE,
+            KaraokeAudioProcessor.MODE_CLASSIC,
+            KaraokeAudioProcessor.MODE_VOCALS
         )
     }
 }

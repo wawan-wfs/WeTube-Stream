@@ -849,7 +849,9 @@ fun SettingsScreen(
                             listOf(
                                 "off" to tr("mobile.karaoke_off"),
                                 "soft" to tr("mobile.karaoke_soft"),
-                                "remove" to tr("mobile.karaoke_remove")
+                                "remove" to tr("mobile.karaoke_remove"),
+                                "classic" to tr("mobile.karaoke_classic"),
+                                "vocals" to tr("mobile.karaoke_vocals")
                             ).forEach { (modeKey, modeLabel) ->
                                 YouTubeCategoryChip(
                                     label = modeLabel,

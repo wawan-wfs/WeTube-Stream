@@ -96,6 +96,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -674,6 +676,17 @@ fun AudioFxSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    // Fade the top edge so content scrolling under the pinned graph is not cut off abruptly.
+                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val fade = 14.dp.toPx()
+                        drawRect(
+                            brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = fade),
+                            size = androidx.compose.ui.geometry.Size(size.width, fade),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                        )
+                    }
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -888,7 +901,9 @@ fun AudioFxSheet(
                 val karaokeOptions = listOf(
                     "off" to tr("mobile.karaoke_off"),
                     "soft" to tr("mobile.karaoke_soft"),
-                    "remove" to tr("mobile.karaoke_remove")
+                    "remove" to tr("mobile.karaoke_remove"),
+                    "classic" to tr("mobile.karaoke_classic"),
+                    "vocals" to tr("mobile.karaoke_vocals")
                 )
                 karaokeOptions.forEach { (modeKey, modeLabel) ->
                     FilterChip(

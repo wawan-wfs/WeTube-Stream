@@ -373,6 +373,8 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.karaoke_off",
     "mobile.karaoke_soft",
     "mobile.karaoke_remove",
+    "mobile.karaoke_classic",
+    "mobile.karaoke_vocals",
     "mobile.karaoke_desc",
     "mobile.auto_download_updates",
     "mobile.auto_download_updates_desc",

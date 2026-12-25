@@ -3778,8 +3778,18 @@ private fun SettingSheetItem(
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(16.dp))
-        Text(title, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Title keeps its natural width (never wraps mid-word); the value takes the rest and ellipsizes.
+        Text(title, fontSize = 15.sp)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -4152,10 +4162,11 @@ private fun AudioSpectrumVisualizerOverlay(
                         )
                     }
                     if (karaokeMode != "off") {
-                        val karLabel = if (karaokeMode == "remove") {
-                            tr("mobile.karaoke_remove")
-                        } else {
-                            tr("mobile.karaoke_soft")
+                        val karLabel = when (karaokeMode) {
+                            "remove" -> tr("mobile.karaoke_remove")
+                            "classic" -> tr("mobile.karaoke_classic")
+                            "vocals" -> tr("mobile.karaoke_vocals")
+                            else -> tr("mobile.karaoke_soft")
                         }
                         Surface(
                             color = accent.copy(alpha = 0.88f),
