@@ -108,8 +108,8 @@ jobs:
 
           # GitHub turns "~" in asset names into "."; the file names use the plain
           # version, the package metadata keeps "~" so upgrades sort correctly
-          mv dist/*.deb "dist/wetube-stream_${version}_amd64.deb"
-          mv dist/*.rpm "dist/wetube-stream-${version}.x86_64.rpm"
+          [ "$(ls dist/*.deb)" = "dist/wetube-stream_${version}_amd64.deb" ] || mv dist/*.deb "dist/wetube-stream_${version}_amd64.deb"
+          [ "$(ls dist/*.rpm)" = "dist/wetube-stream-${version}.x86_64.rpm" ] || mv dist/*.rpm "dist/wetube-stream-${version}.x86_64.rpm"
           ls -l dist
           deb=$(ls dist/*.deb); rpm=$(ls dist/*.rpm)
           dpkg-deb --info "$deb"
