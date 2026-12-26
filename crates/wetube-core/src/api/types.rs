@@ -228,25 +228,6 @@ impl Storyboard {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Storyboard;
-
-    #[test]
-    fn storyboard_frame_at_guards_overflow_and_div_by_zero() {
-        let sb = Storyboard {
-            url_template: "https://example.com/$M.jpg".into(),
-            width: 160,
-            height: 90,
-            count: 100,
-            cols: 65536,
-            rows: 65536,
-            interval_ms: 1000,
-        };
-        assert_eq!(sb.frame_at(5.0, 100.0), None);
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 #[allow(dead_code)]
 pub struct StreamInfo {
@@ -297,4 +278,23 @@ pub struct ChatBatch {
     pub next: Option<String>,
     /// how long to wait before asking for more
     pub timeout_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Storyboard;
+
+    #[test]
+    fn storyboard_frame_at_guards_overflow_and_div_by_zero() {
+        let sb = Storyboard {
+            url_template: "https://example.com/$M.jpg".into(),
+            width: 160,
+            height: 90,
+            count: 100,
+            cols: 65536,
+            rows: 65536,
+            interval_ms: 1000,
+        };
+        assert_eq!(sb.frame_at(5.0, 100.0), None);
+    }
 }
