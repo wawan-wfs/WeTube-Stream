@@ -8,6 +8,7 @@ use crate::ui::app::{Route, UiState, navigate};
 use crate::ui::pages::watch::{reply_parents, thread_branch};
 use crate::ui::widgets::{Load, comment_body};
 use crate::ui::*;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -38,11 +39,14 @@ pub struct ShortsPage {
     replies: HashMap<String, Load<CommentReplyPage>>,
     /// where the comments panel was drawn: the wheel scrolls comments there, not Shorts
     comments_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    comment_input: Entity<InputState>,
+    comment_sending: bool,
+    _comment_sub: Subscription,
     _sub: Subscription,
 }
 
 impl ShortsPage {
-    pub fn new(start: Option<String>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(start: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sub = cx.subscribe(
             &player(cx),
             |this: &mut Self, pl, ev: &crate::player::controller::PlayerEvent, cx| {
@@ -65,6 +69,19 @@ impl ShortsPage {
             player(cx).update(cx, |p, _| p.set_loop(l));
         })
         .detach();
+        let comment_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("mobile.comment_add"))
+        });
+        let comment_sub = cx.subscribe_in(
+            &comment_input,
+            window,
+            |this: &mut Self, st, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let text = st.read(cx).value().to_string();
+                    this.post_comment(text, window, cx);
+                }
+            },
+        );
         let mut s = Self {
             list: Vec::new(),
             idx: 0,
@@ -84,6 +101,9 @@ impl ShortsPage {
             comments_more: false,
             replies: HashMap::new(),
             comments_bounds: Default::default(),
+            comment_input,
+            comment_sending: false,
+            _comment_sub: comment_sub,
             _sub: sub,
         };
         if let Some(id) = &start {
@@ -295,6 +315,54 @@ impl ShortsPage {
                     }
                     Err(_) => {
                         t.meta.remove(&id);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Posts a top-level comment on the Short whose comments are open.
+    fn post_comment(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::api::account_sync;
+        let text = text.trim().to_string();
+        if text.is_empty() || self.comment_sending {
+            return;
+        }
+        if !account_sync::can_sync() {
+            toast(cx, crate::i18n::t("mobile.comment_sign_in"));
+            return;
+        }
+        let vid = self.comments_for.clone();
+        if vid.is_empty() {
+            return;
+        }
+        let tok = self.meta.get(&vid).and_then(|w| w.comments_token.clone());
+        self.comment_sending = true;
+        cx.notify();
+        let sent = text.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let v2 = vid.clone();
+            let res =
+                blocking(move || account_sync::create_comment(&v2, tok.as_deref(), &text)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.comment_sending = false;
+                match res {
+                    Ok(c) => {
+                        this.comment_input
+                            .update(cx, |st, cx| st.set_value("", window, cx));
+                        if this.comments_for == vid
+                            && let Some(Load::Ready(page)) = this.comments.as_mut()
+                        {
+                            page.comments.insert(0, c);
+                        }
+                        toast(cx, crate::i18n::t("mobile.comment_posted"));
+                    }
+                    Err(e) => {
+                        this.comment_input
+                            .update(cx, |st, cx| st.set_value(sent, window, cx));
+                        toast(cx, crate::ui::cards::comment_error_text(&e));
                     }
                 }
                 cx.notify();
@@ -735,6 +803,41 @@ impl ShortsPage {
                         .child(sort_chip("sh-cm-top", "Top", top_tok, cx))
                         .child(sort_chip("sh-cm-new", "Newest", new_tok, cx)),
                 )
+            })
+            .child(if crate::api::account_sync::can_sync() {
+                let sending = self.comment_sending;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.comment_input).disabled(sending)),
+                    )
+                    .child(
+                        chip(
+                            "sh-cm-post",
+                            if sending {
+                                "…"
+                            } else {
+                                crate::i18n::t("mobile.comment_post")
+                            },
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|t, _, window, cx| {
+                            let text = t.comment_input.read(cx).value().to_string();
+                            t.post_comment(text, window, cx);
+                        })),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .text_xs()
+                    .text_color(p.text2)
+                    .child(crate::i18n::t("mobile.comment_sign_in"))
+                    .into_any_element()
             });
         let mut body = div()
             .id("sh-cm-list")
@@ -1007,19 +1110,10 @@ impl Render for ShortsPage {
                             .unwrap_or_else(|| "Like".into());
                         action("sh-like", "thumbs-up", lbl, rated == 1, cx).on_click(cx.listener(
                             move |_, _, _, cx| {
-                                let next = if store::rating(&vid) == 1 { 0 } else { 1 };
+                                let prev = store::rating(&vid);
+                                let next = if prev == 1 { 0 } else { 1 };
                                 store::set_rating(&vid, next);
-                                if crate::api::auth::signed_in() {
-                                    let vid2 = vid.clone();
-                                    let kind = match next {
-                                        1 => "like",
-                                        -1 => "dislike",
-                                        _ => "removelike",
-                                    };
-                                    std::thread::spawn(move || {
-                                        let _ = crate::api::auth::like(&vid2, kind);
-                                    });
-                                }
+                                crate::ui::cards::sync_rating(vid.clone(), prev, next, cx);
                                 cx.notify();
                             },
                         ))
@@ -1033,19 +1127,10 @@ impl Render for ShortsPage {
                             .unwrap_or_else(|| "Dislike".into());
                         action("sh-dislike", "thumbs-down", lbl, rated == -1, cx).on_click(
                             cx.listener(move |_, _, _, cx| {
-                                let next = if store::rating(&vid) == -1 { 0 } else { -1 };
+                                let prev = store::rating(&vid);
+                                let next = if prev == -1 { 0 } else { -1 };
                                 store::set_rating(&vid, next);
-                                if crate::api::auth::signed_in() {
-                                    let vid2 = vid.clone();
-                                    let kind = match next {
-                                        1 => "like",
-                                        -1 => "dislike",
-                                        _ => "removelike",
-                                    };
-                                    std::thread::spawn(move || {
-                                        let _ = crate::api::auth::like(&vid2, kind);
-                                    });
-                                }
+                                crate::ui::cards::sync_rating(vid.clone(), prev, next, cx);
                                 cx.notify();
                             }),
                         )

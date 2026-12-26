@@ -203,7 +203,9 @@ object WeTubeRepository {
         name: String,
         avatar: String?
     ): Result<ToggleSubPayload> = withContext(Dispatchers.IO) {
-        unwrap<ToggleSubPayload>(NativeBridge.toggleSubscribe(channelId, name, avatar ?: "")).onSuccess {
+        unwrap<ToggleSubPayload>(NativeBridge.toggleSubscribe(channelId, name, avatar ?: "")).also {
+            SyncFeedback.report(it.exceptionOrNull(), it.getOrNull()?.localOnly == true)
+        }.onSuccess {
             // channel pages embed is_subscribed
             feedCache?.remove(CachePolicy.feedKey("chan", channelId.trim(), ""))
         }
@@ -285,6 +287,18 @@ object WeTubeRepository {
     suspend fun getComments(token: String): Result<CommentPageDto> =
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.getComments(token))
+        }
+
+    /** Posts a top-level comment as the connected account. Failure message is `sync:<code>`. */
+    suspend fun postComment(videoId: String, commentsToken: String, text: String): Result<CommentDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.postComment(videoId, commentsToken, text))
+        }
+
+    /** Replies to a top-level comment; [pageToken] is the page the comment was listed on. */
+    suspend fun replyComment(commentId: String, pageToken: String, text: String): Result<CommentDto> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.replyComment(commentId, pageToken, text))
         }
 
     suspend fun getShortsFeed(continuation: String = "", forceRefresh: Boolean = false): Result<FeedPayload> =
@@ -412,7 +426,9 @@ object WeTubeRepository {
 
     suspend fun setVideoRating(videoId: String, rating: Int): Result<RatingPayload> =
         withContext(Dispatchers.IO) {
-            unwrap(NativeBridge.setVideoRating(videoId, rating))
+            unwrap<RatingPayload>(NativeBridge.setVideoRating(videoId, rating)).also {
+                SyncFeedback.report(it.exceptionOrNull(), it.getOrNull()?.localOnly == true)
+            }
         }
 
     suspend fun getTranscript(captionUrl: String): Result<List<TranscriptCueDto>> =

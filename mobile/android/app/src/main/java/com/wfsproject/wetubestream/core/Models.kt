@@ -275,7 +275,9 @@ data class SubscriptionItem(
 
 @Serializable
 data class ToggleSubPayload(
-    val subscribed: Boolean = false
+    val subscribed: Boolean = false,
+    val synced: Boolean = false,
+    @SerialName("local_only") val localOnly: Boolean = false
 )
 
 @Serializable
@@ -350,7 +352,8 @@ data class CommentDto(
     @SerialName("replies_token") val repliesToken: String? = null,
     @SerialName("is_creator") val isCreator: Boolean = false,
     @SerialName("is_pinned") val isPinned: Boolean = false,
-    val hearted: Boolean = false
+    val hearted: Boolean = false,
+    @SerialName("page_token") val pageToken: String? = null
 )
 
 @Serializable
@@ -438,7 +441,9 @@ data class ImportReportDto(
 
 @Serializable
 data class RatingPayload(
-    val rating: Int = 0
+    val rating: Int = 0,
+    val synced: Boolean = false,
+    @SerialName("local_only") val localOnly: Boolean = false
 )
 
 @Serializable

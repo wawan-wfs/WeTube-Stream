@@ -198,6 +198,7 @@ import com.wfsproject.wetubestream.core.TabletUiPrefs
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.VideoNoteDto
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.ui.components.CommentComposer
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
 import com.wfsproject.wetubestream.downloads.DownloadManager
 import com.wfsproject.wetubestream.player.PlayerController
@@ -708,6 +709,26 @@ fun WatchScreen(
             }
         }
         HorizontalDivider()
+        var replyTarget by remember(bundle?.video?.id) { mutableStateOf<CommentDto?>(null) }
+        var canComment by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            WeTubeRepository.getAuthStatus().onSuccess { canComment = it.signedIn || (it.webConnected && !it.webExpired) }
+        }
+        CommentComposer(
+            videoId = bundle?.video?.id.orEmpty(),
+            commentsToken = bundle?.commentsToken,
+            replyTo = replyTarget,
+            tr = tr,
+            onCancelReply = { replyTarget = null },
+            onPosted = { posted, replyToId ->
+                if (replyToId == null) {
+                    comments = listOf(posted) + comments
+                } else {
+                    repliesByComment = repliesByComment + (replyToId to ((repliesByComment[replyToId] ?: emptyList()) + posted))
+                    replyTarget = null
+                }
+            }
+        )
         if (commentsLoading && comments.isEmpty()) {
             Box(listModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -832,6 +853,15 @@ fun WatchScreen(
                                             )
                                         }
                                     }
+                                }
+                                if (canComment && !c.pageToken.isNullOrBlank()) {
+                                    Text(
+                                        tr("mobile.comment_reply"),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 4.dp).clickable { replyTarget = c }
+                                    )
                                 }
                             }
                         }

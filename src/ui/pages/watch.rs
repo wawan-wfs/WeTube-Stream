@@ -68,6 +68,11 @@ pub struct WatchPage {
     note_tag: &'static str,
     show_original_title: bool,
     _note_sub: Subscription,
+    comment_input: Entity<InputState>,
+    comment_sending: bool,
+    /// Reply target: (comment id, author, page token the comment was listed on)
+    reply_to: Option<(String, String, String)>,
+    _comment_sub: Subscription,
     _tr_sub: Subscription,
     notes_scroll: ScrollHandle,
     _sub: Subscription,
@@ -207,6 +212,19 @@ impl WatchPage {
                 }
             },
         );
+        let comment_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::t("mobile.comment_add"))
+        });
+        let comment_sub = cx.subscribe_in(
+            &comment_input,
+            window,
+            |this: &mut Self, st, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let text = st.read(cx).value().to_string();
+                    this.post_comment(text, window, cx);
+                }
+            },
+        );
         let mut s = Self {
             id,
             playlist_id,
@@ -240,6 +258,10 @@ impl WatchPage {
             note_tag: "",
             show_original_title: false,
             _note_sub: note_sub,
+            comment_input,
+            comment_sending: false,
+            reply_to: None,
+            _comment_sub: comment_sub,
             _tr_sub: tr_sub,
             notes_scroll: ScrollHandle::new(),
             _sub: sub,
@@ -456,6 +478,135 @@ impl WatchPage {
         if let Some(chat) = &mut self.chat {
             chat.task = Some(task);
         }
+    }
+
+    /// Posts a comment (or the pending reply) as the connected YouTube account.
+    fn post_comment(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::api::account_sync;
+        let text = text.trim().to_string();
+        if text.is_empty() || self.comment_sending {
+            return;
+        }
+        if !account_sync::can_sync() {
+            toast(cx, crate::i18n::t("mobile.comment_sign_in"));
+            return;
+        }
+        let Some(w) = self.info.ready() else { return };
+        let (vid, tok) = (w.id.clone(), w.comments_token.clone());
+        let reply = self.reply_to.clone();
+        self.comment_sending = true;
+        cx.notify();
+        let sent = text.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply2 = reply.clone();
+            let res = blocking(move || match &reply2 {
+                Some((id, _, page)) => account_sync::reply_comment(id, page, &text),
+                None => account_sync::create_comment(&vid, tok.as_deref(), &text),
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.comment_sending = false;
+                match res {
+                    Ok(c) => {
+                        this.comment_input
+                            .update(cx, |st, cx| st.set_value("", window, cx));
+                        match reply {
+                            Some((id, _, _)) => {
+                                this.reply_to = None;
+                                match this.replies.get_mut(&id) {
+                                    Some(Load::Ready((list, _))) => list.push(c),
+                                    _ => {
+                                        this.replies.insert(id, Load::Ready((vec![c], None)));
+                                    }
+                                }
+                            }
+                            None => {
+                                if let Some(Load::Ready(page)) = this.comments.as_mut() {
+                                    page.comments.insert(0, c);
+                                }
+                            }
+                        }
+                        toast(cx, crate::i18n::t("mobile.comment_posted"));
+                    }
+                    Err(e) => {
+                        // keep what the user typed so nothing is lost
+                        this.comment_input
+                            .update(cx, |st, cx| st.set_value(sent, window, cx));
+                        toast(cx, crate::ui::cards::comment_error_text(&e));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_comment_box(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        if !crate::api::account_sync::can_sync() {
+            return div()
+                .text_sm()
+                .text_color(p.text2)
+                .child(crate::i18n::t("mobile.comment_sign_in"))
+                .into_any_element();
+        }
+        let sending = self.comment_sending;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when_some(self.reply_to.clone(), |d, (_, author, _)| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(p.link)
+                        .child(format!(
+                            "{} · {author}",
+                            crate::i18n::t("mobile.comment_reply")
+                        ))
+                        .child(
+                            div()
+                                .id("c-reply-x")
+                                .cursor_pointer()
+                                .child(icon("x").size_3p5().text_color(p.text2))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reply_to = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.comment_input).disabled(sending)),
+                    )
+                    .child(
+                        chip(
+                            "c-post",
+                            if sending {
+                                "…"
+                            } else {
+                                crate::i18n::t("mobile.comment_post")
+                            },
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let text = this.comment_input.read(cx).value().to_string();
+                            this.post_comment(text, window, cx);
+                        })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn send_chat(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1845,7 +1996,30 @@ impl WatchPage {
                             .child(icon("thumbs-down").size_4().text_color(p.text2))
                             .when(c.hearted, |d| {
                                 d.child(icon("heart").size_4().text_color(rgb(0xff0033)))
-                            }),
+                            })
+                            .when_some(
+                                c.page_token
+                                    .clone()
+                                    .filter(|_| !is_reply && crate::api::account_sync::can_sync()),
+                                |d, page| {
+                                    let (rid, ra) = (c.id.clone(), c.author.clone());
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("cr-reply-{}", c.id)))
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.link)
+                                            .child(crate::i18n::t("mobile.comment_reply"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.reply_to =
+                                                    Some((rid.clone(), ra.clone(), page.clone()));
+                                                this.comment_input
+                                                    .update(cx, |st, cx| st.focus(window, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                                },
+                            ),
                     )
                     .when_some(token.filter(|_| !is_reply), |d, tok| {
                         let open = replies.is_some();
@@ -1994,59 +2168,66 @@ impl WatchPage {
         let sort_new = self.comment_sort_new;
         let timed = self.comment_timed;
         let (top, new) = (data.sort_top_token.clone(), data.sort_new_token.clone());
-        let mut col = div().flex().flex_col().gap_6().pt_6().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_6()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.text)
-                        .child({
-                            let n = data
-                                .count_text
-                                .clone()
-                                .or(w.comment_count_text.clone())
-                                .unwrap_or_default();
-                            if n.to_lowercase().contains("comment") {
-                                n
-                            } else {
-                                format!("{n} Comments").trim().to_string()
-                            }
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .when_some(top, |d, t| {
-                            d.child(chip("c-top", "Top", !sort_new && !timed, cx).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.comment_sort_new = false;
-                                    this.set_timed(false, cx);
-                                    this.load_comments(t.clone(), false, cx);
-                                }),
-                            ))
-                        })
-                        .child(chip("c-timed", "Timed", timed, cx).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let on = !this.comment_timed;
-                                this.set_timed(on, cx);
-                            },
-                        )))
-                        .when_some(new, |d, t| {
-                            d.child(chip("c-new", "Newest", sort_new && !timed, cx).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.comment_sort_new = true;
-                                    this.set_timed(false, cx);
-                                    this.load_comments(t.clone(), false, cx);
-                                }),
-                            ))
-                        }),
-                ),
-        );
+        let comment_box = self.render_comment_box(cx);
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .pt_6()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_6()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text)
+                            .child({
+                                let n = data
+                                    .count_text
+                                    .clone()
+                                    .or(w.comment_count_text.clone())
+                                    .unwrap_or_default();
+                                if n.to_lowercase().contains("comment") {
+                                    n
+                                } else {
+                                    format!("{n} Comments").trim().to_string()
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when_some(top, |d, t| {
+                                d.child(chip("c-top", "Top", !sort_new && !timed, cx).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.comment_sort_new = false;
+                                        this.set_timed(false, cx);
+                                        this.load_comments(t.clone(), false, cx);
+                                    }),
+                                ))
+                            })
+                            .child(chip("c-timed", "Timed", timed, cx).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let on = !this.comment_timed;
+                                    this.set_timed(on, cx);
+                                },
+                            )))
+                            .when_some(new, |d, t| {
+                                d.child(chip("c-new", "Newest", sort_new && !timed, cx).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.comment_sort_new = true;
+                                        this.set_timed(false, cx);
+                                        this.load_comments(t.clone(), false, cx);
+                                    }),
+                                ))
+                            }),
+                    ),
+            )
+            .child(comment_box);
         if timed {
             // like youtube.com: a comment shows up once the video reaches the moment
             // it's about, the latest one on top
@@ -3552,26 +3733,11 @@ fn vote_count(n: u64) -> String {
     out
 }
 
-/// Likes / dislikes a video locally and on the signed-in account.
+/// Likes / dislikes a video locally and on the connected YouTube account.
 fn set_rating(id: &str, r: i8, cx: &mut App) {
+    let prev = store::rating(id);
     store::set_rating(id, r);
-    if crate::api::auth::signed_in() {
-        let id = id.to_string();
-        let kind = match r {
-            1 => "like",
-            -1 => "dislike",
-            _ => "removelike",
-        };
-        cx.spawn(async move |cx| {
-            if blocking(move || crate::api::auth::like(&id, kind))
-                .await
-                .is_err()
-            {
-                cx.update(|cx| toast(cx, "Couldn't update the rating on your YouTube account"));
-            }
-        })
-        .detach();
-    }
+    crate::ui::cards::sync_rating(id.to_string(), prev, r, cx);
     crate::ui::app::refresh_all_pages(cx);
 }
 

@@ -106,6 +106,7 @@ import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.CommentDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
+import com.wfsproject.wetubestream.ui.components.CommentComposer
 import com.wfsproject.wetubestream.player.PlayerController
 import com.wfsproject.wetubestream.ui.components.ChannelAvatar
 import com.wfsproject.wetubestream.ui.components.formatCompactCount
@@ -151,6 +152,8 @@ fun ShortsScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var comments by remember { mutableStateOf<List<CommentDto>>(emptyList()) }
     var commentsCont by remember { mutableStateOf<String?>(null) }
+    var commentsVideoId by remember { mutableStateOf("") }
+    var commentsToken by remember { mutableStateOf<String?>(null) }
     var commentsLoading by remember { mutableStateOf(false) }
     var commentsError by remember { mutableStateOf<String?>(null) }
     var commentsVideoTitle by remember { mutableStateOf("") }
@@ -433,11 +436,17 @@ fun ShortsScreen(
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             doubleTapLikeVisible = true
                                             likeBurstTick++
+                                            val prevRating = ratingByVideo[shortItem.id]
                                             ratingByVideo[shortItem.id] = 1
                                             if (activeBundle != null && activeBundle.userRating != 1) {
                                                 controller.updateUserRating(1)
                                             } else {
-                                                scope.launch { WeTubeRepository.setVideoRating(shortItem.id, 1) }
+                                                scope.launch {
+                                                    // roll back when the account refused the like
+                                                    WeTubeRepository.setVideoRating(shortItem.id, 1).onFailure {
+                                                        if (prevRating == null) ratingByVideo.remove(shortItem.id) else ratingByVideo[shortItem.id] = prevRating
+                                                    }
+                                                }
                                             }
                                         },
                                         onLongPress = {
@@ -484,7 +493,12 @@ fun ShortsScreen(
                                         if (activeBundle != null) {
                                             controller.updateUserRating(next)
                                         } else {
-                                            scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                            scope.launch {
+                                                // roll back when the account refused the rating
+                                                WeTubeRepository.setVideoRating(shortItem.id, next).onFailure {
+                                                    ratingByVideo[shortItem.id] = curRating
+                                                }
+                                            }
                                         }
                                     }
                                 )
@@ -499,7 +513,12 @@ fun ShortsScreen(
                                         if (activeBundle != null) {
                                             controller.updateUserRating(next)
                                         } else {
-                                            scope.launch { WeTubeRepository.setVideoRating(shortItem.id, next) }
+                                            scope.launch {
+                                                // roll back when the account refused the rating
+                                                WeTubeRepository.setVideoRating(shortItem.id, next).onFailure {
+                                                    ratingByVideo[shortItem.id] = curRating
+                                                }
+                                            }
                                         }
                                     }
                                 )
@@ -511,6 +530,8 @@ fun ShortsScreen(
                                     onClick = {
                                         val gen = ++commentsGen
                                         commentsVideoTitle = activeBundle?.title ?: shortItem.title
+                                        commentsVideoId = shortItem.id
+                                        commentsToken = activeBundle?.commentsToken
                                         comments = emptyList()
                                         commentsCont = null
                                         commentsError = null
@@ -519,6 +540,7 @@ fun ShortsScreen(
                                         scope.launch {
                                             val tok = activeBundle?.commentsToken
                                                 ?: WeTubeRepository.getWatchBundleForDownload(shortItem.id).getOrNull()?.commentsToken
+                                            if (gen == commentsGen) commentsToken = tok
                                             if (gen == commentsGen && !tok.isNullOrBlank()) {
                                                 WeTubeRepository.getComments(tok).fold(
                                                     onSuccess = { pg ->
@@ -963,6 +985,14 @@ fun ShortsScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                CommentComposer(
+                    videoId = commentsVideoId,
+                    commentsToken = commentsToken,
+                    replyTo = null,
+                    tr = tr,
+                    onCancelReply = {},
+                    onPosted = { posted, _ -> comments = listOf(posted) + comments }
+                )
                 if (commentsLoading && comments.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)

@@ -1,3 +1,4 @@
+pub mod account_sync;
 pub mod annotations;
 pub mod auth;
 pub mod http;

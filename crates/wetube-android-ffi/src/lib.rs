@@ -1128,3 +1128,41 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_encode
         }
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_postComment(
+    mut env: JNIEnv,
+    _this: JObject,
+    video_id: JString,
+    comments_token: JString,
+    text: JString,
+) -> jstring {
+    guarded(&mut env, |env| {
+        (|| -> Result<String, String> {
+            let vid = get_str(env, video_id)?;
+            let tok = get_str(env, comments_token)?;
+            let txt = get_str(env, text)?;
+            Ok(service::post_comment(&vid, &tok, &txt))
+        })()
+        .unwrap_or_else(service::err_json)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_replyComment(
+    mut env: JNIEnv,
+    _this: JObject,
+    comment_id: JString,
+    page_token: JString,
+    text: JString,
+) -> jstring {
+    guarded(&mut env, |env| {
+        (|| -> Result<String, String> {
+            let cid = get_str(env, comment_id)?;
+            let tok = get_str(env, page_token)?;
+            let txt = get_str(env, text)?;
+            Ok(service::reply_comment(&cid, &tok, &txt))
+        })()
+        .unwrap_or_else(service::err_json)
+    })
+}

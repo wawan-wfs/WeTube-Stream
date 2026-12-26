@@ -31,6 +31,8 @@ object NativeBridge {
     external fun getTranslations(lang: String): String?
     external fun invalidateStream(videoId: String): String?
     external fun getComments(token: String): String?
+    external fun postComment(videoId: String, commentsToken: String, text: String): String?
+    external fun replyComment(commentId: String, pageToken: String, text: String): String?
     external fun getShortsFeed(continuation: String): String?
     external fun searchVideosFiltered(
         query: String,

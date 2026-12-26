@@ -740,23 +740,78 @@ pub fn channel_row(c: &ChannelItem, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Mirrors a subscribe/unsubscribe to the signed-in YouTube account.
-pub fn sync_subscription(channel_id: String, on: bool, cx: &mut App) {
-    if !crate::api::auth::signed_in() || channel_id.is_empty() {
+/// Mirrors a subscribe/unsubscribe to the connected YouTube account. The local change was already
+/// made; when the account refuses it the local change is rolled back.
+pub fn sync_subscription(
+    channel_id: String,
+    name: String,
+    avatar: Option<String>,
+    on: bool,
+    cx: &mut App,
+) {
+    if channel_id.is_empty() || !crate::api::account_sync::can_sync() {
         return;
     }
     cx.spawn(async move |cx| {
-        let res = blocking(move || crate::api::auth::subscribe(&channel_id, on)).await;
+        let id = channel_id.clone();
+        let res = blocking(move || crate::api::account_sync::set_subscribed(&id, on)).await;
         if res.is_err() {
+            if on {
+                store::unsubscribe(&channel_id);
+            } else {
+                store::subscribe(&channel_id, &name, avatar.as_deref());
+            }
             cx.update(|cx| {
-                toast(
-                    cx,
-                    "Couldn't update the subscription on your YouTube account",
-                )
+                toast(cx, crate::i18n::t("mobile.sync_failed"));
+                crate::ui::app::refresh_all_pages(cx);
             });
         }
     })
     .detach();
+}
+
+/// Mirrors a like/dislike to the connected account (`prev` is restored when it is refused).
+/// Without an account the rating stays on this device and the user is told once per run.
+pub fn sync_rating(video_id: String, prev: i8, next: i8, cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOCAL_HINT: AtomicBool = AtomicBool::new(false);
+    if video_id.is_empty() {
+        return;
+    }
+    if !crate::api::account_sync::can_sync() {
+        if !LOCAL_HINT.swap(true, Ordering::Relaxed) {
+            toast(cx, crate::i18n::t("mobile.sync_local_only"));
+        }
+        return;
+    }
+    let kind = match next {
+        1 => "like",
+        -1 => "dislike",
+        _ => "removelike",
+    };
+    cx.spawn(async move |cx| {
+        let id = video_id.clone();
+        let res = blocking(move || crate::api::account_sync::rate_video(&id, kind)).await;
+        if res.is_err() {
+            store::set_rating(&video_id, prev);
+            cx.update(|cx| {
+                toast(cx, crate::i18n::t("mobile.sync_failed"));
+                crate::ui::app::refresh_all_pages(cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// Translated explanation for a refused comment post.
+pub fn comment_error_text(e: &crate::api::account_sync::AccountError) -> &'static str {
+    use crate::api::account_sync::AccountError as E;
+    match e {
+        E::NeedsBrowserSession => crate::i18n::t("mobile.comment_needs_browser"),
+        E::NotSignedIn => crate::i18n::t("mobile.comment_sign_in"),
+        E::TooLong => crate::i18n::t("mobile.comment_too_long"),
+        _ => crate::i18n::t("mobile.comment_failed"),
+    }
 }
 
 pub fn subscribe_button(
@@ -814,7 +869,7 @@ pub fn subscribe_button(
                 store::unsubscribe(&c.id);
                 toast(cx, format!("Unsubscribed from {}", c.name));
             }
-            sync_subscription(c.id.clone(), on, cx);
+            sync_subscription(c.id.clone(), c.name.clone(), c.avatar.clone(), on, cx);
             crate::ui::app::refresh_all_pages(cx);
         })
         .into_any_element()

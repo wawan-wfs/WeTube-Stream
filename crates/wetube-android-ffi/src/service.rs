@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use wetube_core::api::{auth, innertube, services, streams, transcript, types::*, web};
+use wetube_core::api::{
+    account_sync, auth, innertube, services, streams, transcript, types::*, web,
+};
 use wetube_core::{feed, i18n, import, locale, proxy, recommend, store};
 
 pub fn ok_json<T: Serialize>(data: T) -> String {
@@ -375,6 +377,16 @@ pub const MOBILE_I18N_KEYS: &[&str] = &[
     "mobile.karaoke_remove",
     "mobile.karaoke_classic",
     "mobile.karaoke_vocals",
+    "mobile.comment_add",
+    "mobile.comment_post",
+    "mobile.comment_reply",
+    "mobile.comment_posted",
+    "mobile.comment_failed",
+    "mobile.comment_sign_in",
+    "mobile.comment_needs_browser",
+    "mobile.comment_too_long",
+    "mobile.sync_failed",
+    "mobile.sync_local_only",
     "mobile.karaoke_desc",
     "mobile.auto_download_updates",
     "mobile.auto_download_updates_desc",
@@ -1760,20 +1772,25 @@ pub fn toggle_subscribe(channel_id: &str, name: &str, avatar: Option<&str>) -> S
     if cid.is_empty() {
         return err_json("Empty channel ID");
     }
-    let now_sub = if store::is_subscribed(cid) {
+    let was_sub = store::is_subscribed(cid);
+    let now_sub = !was_sub;
+    if was_sub {
         store::unsubscribe(cid);
-        false
     } else {
         store::subscribe(cid, name, avatar);
-        true
-    };
-    if auth::signed_in() && !store::incognito() {
-        let cid_owned = cid.to_string();
-        enqueue_account_task(move || {
-            let _ = auth::subscribe(&cid_owned, now_sub);
-        });
     }
-    ok_json(json!({ "subscribed": now_sub }))
+    let can_sync = account_sync::can_sync();
+    let synced = can_sync && !store::incognito();
+    if synced && let Err(e) = account_sync::set_subscribed(cid, now_sub) {
+        // roll back so the UI and the account agree
+        if was_sub {
+            store::subscribe(cid, name, avatar);
+        } else {
+            store::unsubscribe(cid);
+        }
+        return err_json(format!("sync:{}", e.code()));
+    }
+    ok_json(json!({ "subscribed": now_sub, "synced": synced, "local_only": !can_sync }))
 }
 
 pub fn get_history(query: &str, limit: usize) -> String {
@@ -2322,6 +2339,43 @@ struct CommentDto {
     is_creator: bool,
     is_pinned: bool,
     hearted: bool,
+    page_token: Option<String>,
+}
+
+fn comment_to_dto(c: Comment) -> CommentDto {
+    CommentDto {
+        id: c.id,
+        author: c.author,
+        author_id: c.author_id,
+        author_avatar: c.author_avatar,
+        is_verified: c.is_verified,
+        text: c.text,
+        published: c.published,
+        likes: c.likes,
+        reply_count: c.reply_count,
+        replies_token: c.replies_token,
+        is_creator: c.is_creator,
+        is_pinned: c.is_pinned,
+        hearted: c.hearted,
+        page_token: c.page_token,
+    }
+}
+
+/// Post a top-level comment as the connected account. Errors are `sync:<code>`.
+pub fn post_comment(video_id: &str, comments_token: &str, text: &str) -> String {
+    let tok = comments_token.trim();
+    match account_sync::create_comment(video_id, (!tok.is_empty()).then_some(tok), text) {
+        Ok(c) => ok_json(comment_to_dto(c)),
+        Err(e) => err_json(format!("sync:{}", e.code())),
+    }
+}
+
+/// Reply to a top-level comment. `page_token` is the page it was listed on.
+pub fn reply_comment(comment_id: &str, page_token: &str, text: &str) -> String {
+    match account_sync::reply_comment(comment_id, page_token, text) {
+        Ok(c) => ok_json(comment_to_dto(c)),
+        Err(e) => err_json(format!("sync:{}", e.code())),
+    }
 }
 
 #[derive(Serialize)]
@@ -2354,25 +2408,7 @@ pub fn get_comments(token: &str) -> String {
     }
     match innertube::comments(tok) {
         Ok(page) => {
-            let comments = page
-                .comments
-                .into_iter()
-                .map(|c| CommentDto {
-                    id: c.id,
-                    author: c.author,
-                    author_id: c.author_id,
-                    author_avatar: c.author_avatar,
-                    is_verified: c.is_verified,
-                    text: c.text,
-                    published: c.published,
-                    likes: c.likes,
-                    reply_count: c.reply_count,
-                    replies_token: c.replies_token,
-                    is_creator: c.is_creator,
-                    is_pinned: c.is_pinned,
-                    hearted: c.hearted,
-                })
-                .collect();
+            let comments = page.comments.into_iter().map(comment_to_dto).collect();
             ok_json(CommentPageDto {
                 comments,
                 continuation: page.continuation,
@@ -2507,19 +2543,23 @@ pub fn set_video_rating(video_id: &str, rating: i32) -> String {
         return err_json("Empty video ID");
     }
     let clamped = rating.clamp(-1, 1) as i8;
+    let prev = store::rating(vid);
     store::set_rating(vid, clamped);
-    if auth::signed_in() && !store::incognito() {
-        let vid_owned = vid.to_string();
+    let can_sync = account_sync::can_sync();
+    let synced = can_sync && !store::incognito();
+    if synced {
         let kind = match clamped {
             1 => "like",
             -1 => "dislike",
             _ => "removelike",
         };
-        enqueue_account_task(move || {
-            let _ = auth::like(&vid_owned, kind);
-        });
+        if let Err(e) = account_sync::rate_video(vid, kind) {
+            // roll back so the UI and the account agree
+            store::set_rating(vid, prev);
+            return err_json(format!("sync:{}", e.code()));
+        }
     }
-    ok_json(json!({ "rating": clamped }))
+    ok_json(json!({ "rating": clamped, "synced": synced, "local_only": !can_sync }))
 }
 
 pub fn get_continue_watching(limit: usize) -> String {
@@ -3190,6 +3230,37 @@ mod tests {
             let res: Value = serde_json::from_str(&init_core(&dir.to_string_lossy())).unwrap();
             assert_eq!(res["ok"], true);
         });
+    }
+
+    #[test]
+    fn account_writes_are_validated_and_local_when_signed_out() {
+        ensure_test_dir();
+        // validation happens before any network / sign-in check
+        let e: Value = serde_json::from_str(&post_comment("vid", "", "   ")).unwrap();
+        assert_eq!(
+            (e["ok"].as_bool(), e["error"].as_str()),
+            (Some(false), Some("sync:empty"))
+        );
+        let e: Value = serde_json::from_str(&reply_comment("", "", "hi")).unwrap();
+        assert_eq!(e["error"], "sync:unavailable");
+        let e: Value = serde_json::from_str(&reply_comment("Ugx1", "tok", "")).unwrap();
+        assert_eq!(e["error"], "sync:empty");
+        // signed out (no TV login, no browser session in the test profile): like / subscribe stay local
+        if !account_sync::can_sync() {
+            let r: Value = serde_json::from_str(&set_video_rating("sync-test-vid", 1)).unwrap();
+            assert_eq!(r["ok"], true);
+            assert_eq!(r["data"]["rating"], 1);
+            assert_eq!(r["data"]["local_only"], true);
+            assert_eq!(r["data"]["synced"], false);
+            assert_eq!(store::rating("sync-test-vid"), 1);
+            let sub: Value =
+                serde_json::from_str(&toggle_subscribe("UCsynctest", "Sync test", None)).unwrap();
+            assert_eq!(sub["data"]["subscribed"], true);
+            assert_eq!(sub["data"]["local_only"], true);
+            toggle_subscribe("UCsynctest", "Sync test", None);
+            assert!(!store::is_subscribed("UCsynctest"));
+            store::set_rating("sync-test-vid", 0);
+        }
     }
 
     #[test]

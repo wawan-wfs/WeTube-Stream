@@ -253,6 +253,11 @@ fun WeTubeApp(
         }
     }
 
+    // like / subscribe account-sync feedback (rolled back, or saved on this device only)
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.wfsproject.wetubestream.core.SyncFeedback.events.collect { key -> notifyUser(tr(key)) }
+    }
+
     // 5 real YouTube bottom tabs: 0=Home, 1=Shorts, 2=Subscriptions, 3=Downloads, 4=You
     var navIndex by rememberSaveable { mutableIntStateOf(0) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -1788,12 +1793,15 @@ private fun PersistentMiniPlayerOverlay(
         val maxLeftDragPx = with(density) { (maxWidth - pipWidthDp).toPx() }.let { (it - railPx).coerceAtLeast(60f) }
         val tuckRightX = (pipWidthPx - edgePeekPx) + horizPadPx
         val canTuckLeft = railPx <= 0f
+        // Flush positions: the container is inset by horizPad, so cancel it to let the card touch the screen edge.
+        val flushRightX = horizPadPx
+        val flushLeftX = -maxLeftDragPx - horizPadPx
         val minDragX = if (canTuckLeft) {
             -maxLeftDragPx - (pipWidthPx - edgePeekPx) - horizPadPx
         } else {
-            -maxLeftDragPx
+            flushLeftX
         }
-        val tuckLeftX = if (canTuckLeft) minDragX else -maxLeftDragPx
+        val tuckLeftX = if (canTuckLeft) minDragX else flushLeftX
         val maxUpDragPx = with(density) {
             val barExtra = if (isTablet) 66.dp else 0.dp
             (maxHeight - pipVideoHeightDp - barExtra - remoteOffsetDp - 24.dp).toPx().coerceAtLeast(80f)
@@ -1986,7 +1994,7 @@ private fun PersistentMiniPlayerOverlay(
                                         }
                                     } else {
                                         tuckedSide = 0
-                                        val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
+                                        val snapX = if (pipX.value < -maxLeftDragPx * 0.5f) flushLeftX else flushRightX
                                         val snapY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
                                         if (reduceMotion) {
                                             launch { pipX.snapTo(snapX) }
@@ -2003,7 +2011,7 @@ private fun PersistentMiniPlayerOverlay(
                                     val targetX = when (tuckedSide) {
                                         1 -> tuckRightX
                                         -1 -> tuckLeftX
-                                        else -> if (pipX.value < -maxLeftDragPx * 0.5f) -maxLeftDragPx else 0f
+                                        else -> if (pipX.value < -maxLeftDragPx * 0.5f) flushLeftX else flushRightX
                                     }
                                     val targetY = if (pipY.value < -maxUpDragPx * 0.5f) -maxUpDragPx else 0f
                                     if (reduceMotion) {
@@ -2019,7 +2027,7 @@ private fun PersistentMiniPlayerOverlay(
                     }
                     .clickable {
                         if (tuckedSide != 0) {
-                            val returnX = if (tuckedSide < 0) -maxLeftDragPx else 0f
+                            val returnX = if (tuckedSide < 0) flushLeftX else flushRightX
                             tuckedSide = 0
                             pipScope.launch {
                                 if (reduceMotion) {

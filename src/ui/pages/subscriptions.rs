@@ -708,7 +708,13 @@ impl Render for ChannelsPage {
                             let n = name.clone();
                             items.push(MenuItem::new("user-minus", "Unsubscribe", move |_, cx| {
                                 store::unsubscribe(&c);
-                                crate::ui::cards::sync_subscription(c.clone(), false, cx);
+                                crate::ui::cards::sync_subscription(
+                                    c.clone(),
+                                    n.clone(),
+                                    None,
+                                    false,
+                                    cx,
+                                );
                                 toast(cx, format!("Unsubscribed from {n}"));
                                 crate::ui::app::refresh_all_pages(cx);
                             }));

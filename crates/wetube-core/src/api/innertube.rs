@@ -1601,6 +1601,15 @@ fn comment_emojis(props: &Value) -> Vec<(String, String)> {
 
 pub fn comments(token: &str) -> Result<CommentPage> {
     let r = call("next", json!({ "continuation": token }))?;
+    let mut page = parse_comments_response(&r);
+    for c in &mut page.comments {
+        c.page_token = Some(token.to_string());
+    }
+    Ok(page)
+}
+
+/// Parses a `next` response (comment page, or the `actions` of a create-comment call).
+pub fn parse_comments_response(r: &Value) -> CommentPage {
     let mut page = CommentPage::default();
     // entity payloads
     let mut payloads = std::collections::HashMap::new();
@@ -1626,6 +1635,16 @@ pub fn comments(token: &str) -> Result<CommentPage> {
         }
     }
     let mut lists = Vec::new();
+    // a freshly posted comment/reply comes back as an action
+    if let Some(arr) = r.get("actions").and_then(Value::as_array) {
+        for a in arr {
+            for k in ["createCommentAction", "createCommentReplyAction"] {
+                if let Some(c) = a.pointer(&format!("/{k}/contents")) {
+                    lists.push(c.clone());
+                }
+            }
+        }
+    }
     for key in ["onResponseReceivedEndpoints", "onResponseReceivedActions"] {
         if let Some(arr) = r.get(key).and_then(Value::as_array) {
             for e in arr {
@@ -1646,6 +1665,9 @@ pub fn comments(token: &str) -> Result<CommentPage> {
     for it in &lists {
         if let Some(h) = it.get("commentsHeaderRenderer") {
             page.count_text = opt_text(h.get("countText"));
+            page.create_params = find(h, "createCommentParams")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             if let Some(items) = h
                 .pointer("/sortMenu/sortFilterSubMenuRenderer/subMenuItems")
                 .and_then(Value::as_array)
@@ -1721,6 +1743,7 @@ pub fn comments(token: &str) -> Result<CommentPage> {
                     is_pinned: vm.get("pinnedText").is_some(),
                     hearted,
                     emojis: comment_emojis(&props),
+                    page_token: None,
                     image: vm
                         .get("commentSurfaceKey")
                         .and_then(Value::as_str)
@@ -1741,7 +1764,7 @@ pub fn comments(token: &str) -> Result<CommentPage> {
             page.continuation = continuation_token(c);
         }
     }
-    Ok(page)
+    page
 }
 
 // ───────────────────────── home / explore ─────────────────────────

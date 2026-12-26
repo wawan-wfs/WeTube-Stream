@@ -126,6 +126,8 @@ pub struct Comment {
     pub emojis: Vec<(String, String)>,
     /// GIF or sticker posted with the comment: (URL, width / height)
     pub image: Option<(String, f32)>,
+    /// Continuation token of the comment page this comment was loaded from; needed to reply.
+    pub page_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -135,6 +137,8 @@ pub struct CommentPage {
     pub count_text: Option<String>,
     pub sort_top_token: Option<String>,
     pub sort_new_token: Option<String>,
+    /// `createCommentParams` of the comment box, present when the request was signed in.
+    pub create_params: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]

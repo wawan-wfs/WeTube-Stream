@@ -116,42 +116,85 @@ pub struct OsdNotice {
     pub until: std::time::Instant,
 }
 
-/// One cancellation stage: `mid' = mid - k * bandpass(mid)` with the band limited to the vocal range
-/// (220 Hz - 4.5 kHz, 4th-order), so bass, kick and cymbals/air survive. Mirrors the Android DSP.
-fn karaoke_band_stage(k: f32, i: usize) -> String {
-    format!(
-        "asplit=2[o{i}][m{i}];[m{i}]{VOCAL_BAND},pan=stereo|c0=-{k}*c0|c1=-{k}*c0[n{i}];\
-         [o{i}][n{i}]amix=inputs=2:normalize=0:duration=longest"
-    )
+// Spectral centre-gating karaoke (mpv `afftfilt`). Mid/side are split in the time domain into three
+// channels: ch0 = M (the only one that is gained), ch1 = S, ch2 = a copy of M. Per FFT bin, the mid is
+// attenuated only where it clearly dominates the side energy, i.e. phi = (|M|^2-|S|^2)/(|M|^2+|S|^2)
+// is close to 1 (a centre-panned source), inside the vocal band (200 Hz - 4.8 kHz). Bass, drums and
+// panned instruments therefore stay untouched. Notes:
+// - The graph MUST run single-threaded (`o=[threads=1]`): the channel jobs then run in order 0,1,2
+//   and each job's spectrum is destroyed by its own inverse FFT, so ch0 may only read ch1/ch2.
+// - A mono-ish source (S ~ 0 in the probed bins) would be wiped entirely, so the depth is capped at
+//   -12 dB there (`kk`), blended back to the full depth when side energy is found.
+// - Latency: 768 samples (16 ms at 48 kHz).
+const KARAOKE_WIN: usize = 1024;
+const KARAOKE_LO_HZ: u32 = 200;
+const KARAOKE_HI_HZ: u32 = 4800;
+
+fn kar_m(j: &str) -> String {
+    format!("(pow(real({j},2),2)+pow(imag({j},2),2))")
 }
 
-const VOCAL_BAND: &str =
-    "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=220,highpass=f=220,lowpass=f=4500,lowpass=f=4500";
+fn kar_s(j: &str) -> String {
+    format!("(pow(real({j},1),2)+pow(imag({j},1),2))")
+}
+
+fn karaoke_spectral(mode: &str, k: f32) -> String {
+    let f = format!("(b*sr/{KARAOKE_WIN})");
+    let cnt = [-20, -10, 0, 10, 20]
+        .iter()
+        .map(|d| {
+            let j = format!("clip(b+({d}),0,nb-1)");
+            format!("gt({},0.01*{}+0.000001)", kar_s(&j), kar_m(&j))
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let kk = format!("min({k},0.75+0.25*clip(({cnt})/2,0,1))");
+    let (m, s) = (kar_m("b"), kar_s("b"));
+    let gate = format!("clip((({m}-{s})/({m}+{s}+0.000000001)-0.8)/(0.95-0.8),0,1)");
+    let w = format!("clip(({f}-{KARAOKE_LO_HZ})/60,0,1)*clip(({KARAOKE_HI_HZ}-{f})/600,0,1)");
+    let in_band = format!("between({f},{KARAOKE_LO_HZ},{KARAOKE_HI_HZ})");
+    let expr = |x: &str| -> String {
+        if mode == "vocals" {
+            // Isolate: out = M * gate (in band) and the side channel dropped.
+            format!(
+                "if(eq(ch,0),if({in_band},(st(9,{w}*{gate});{x}*((1-{k})+{k}*ld(9))),{x}*(1-{k})),\
+                 if(eq(ch,1),{x}*(1-{k}),{x}))"
+            )
+        } else {
+            format!(
+                "if(eq(ch,0)*{in_band},(st(9,{w}*{gate});if(gt(ld(9),0.0001),{x}*(1-{kk}*ld(9)),{x})),{x})"
+            )
+        }
+    };
+    format!(
+        "aformat=channel_layouts=stereo,\
+         pan=3.0|c0=0.5*c0+0.5*c1|c1=0.5*c0-0.5*c1|c2=0.5*c0+0.5*c1,\
+         afftfilt=real='{}':imag='{}':win_size={KARAOKE_WIN}:overlap=0.75,\
+         pan=stereo|c0=c0+c1|c1=c0-c1",
+        expr("re"),
+        expr("im")
+    )
+}
 
 /// mpv `af` entry for a karaoke mode (`None` for "off"/unknown). Uses mpv's `%len%` quoting so the
 /// graph can contain labels, `;` and `,`.
 pub fn karaoke_filter(mode: &str) -> Option<String> {
-    let graph = match mode {
-        "soft" => format!(
-            "aformat=channel_layouts=stereo,{}",
-            karaoke_band_stage(0.65, 0)
-        ),
-        "remove" => format!(
-            "aformat=channel_layouts=stereo,{},{}",
-            karaoke_band_stage(1.0, 0),
-            karaoke_band_stage(1.0, 1)
-        ),
+    let (graph, opts) = match mode {
+        "soft" => (karaoke_spectral("soft", 0.65), ":o=[threads=1]"),
+        "remove" => (karaoke_spectral("remove", 1.0), ":o=[threads=1]"),
+        "vocals" => (karaoke_spectral("vocals", 1.0), ":o=[threads=1]"),
         // Phase cancel (L-R) removes the centre completely; restore the mono bass under 140 Hz.
-        "classic" => "aformat=channel_layouts=stereo,asplit=2[o][b];\
+        "classic" => (
+            "aformat=channel_layouts=stereo,asplit=2[o][b];\
              [o]pan=stereo|c0=0.7*c0-0.7*c1|c1=0.7*c0-0.7*c1[s];\
              [b]pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1,lowpass=f=140,lowpass=f=140[bb];\
              [s][bb]amix=inputs=2:normalize=0"
-            .to_string(),
-        // Practice mode: centre vocal band only.
-        "vocals" => format!("aformat=channel_layouts=stereo,{VOCAL_BAND},pan=stereo|c0=c0|c1=c0"),
+                .to_string(),
+            "",
+        ),
         _ => return None,
     };
-    Some(format!("lavfi=graph=%{}%{}", graph.len(), graph))
+    Some(format!("lavfi=graph=%{}%{}{}", graph.len(), graph, opts))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2940,16 +2983,39 @@ mod studio_tests {
         {
             let f = karaoke_filter(mode).expect(mode);
             let rest = f.strip_prefix("lavfi=graph=%").expect("prefix");
-            let (len, graph) = rest.split_once('%').expect("len");
-            assert_eq!(len.parse::<usize>().unwrap(), graph.len(), "{mode}");
-            assert!(graph.contains("amix") || *mode == "vocals", "{mode}");
+            let (len, rest) = rest.split_once('%').expect("len");
+            let n = len.parse::<usize>().unwrap();
+            let (graph, opts) = rest.split_at(n);
+            if *mode == "classic" {
+                assert_eq!(opts, "", "{mode}");
+                assert!(graph.contains("amix"), "{mode}");
+            } else {
+                // Spectral modes read neighbouring channels' bins: they need the single-threaded graph.
+                assert_eq!(opts, ":o=[threads=1]", "{mode}");
+                assert!(
+                    graph.contains("afftfilt") && graph.contains("pan=3.0"),
+                    "{mode}"
+                );
+                assert!(
+                    !graph.contains("stereotools") && !graph.contains("amix"),
+                    "{mode}"
+                );
+            }
         }
-        // Bass-preserving "remove": never the old full mid cut.
-        assert!(!karaoke_filter("remove").unwrap().contains("stereotools"));
+        // Soft/remove only gain the mid channel (ch0) and cap the depth for mono-ish sources.
+        let soft = karaoke_filter("soft").unwrap();
+        assert!(soft.contains("min(0.65,0.75+0.25*") && soft.contains("eq(ch,0)"));
+        assert!(
+            karaoke_filter("remove")
+                .unwrap()
+                .contains("min(1,0.75+0.25*")
+        );
+        // Vocals isolates: the side channel is dropped as well.
+        assert!(karaoke_filter("vocals").unwrap().contains("eq(ch,1),"));
         // Karaoke is skipped for mono output.
         let mono =
-            super::build_audio_filter(false, "flat", 0, true, 0.0, false, false, "classic", None);
-        assert!(!mono.contains("amix"));
+            super::build_audio_filter(false, "flat", 0, true, 0.0, false, false, "remove", None);
+        assert!(!mono.contains("afftfilt"));
     }
 
     #[test]
@@ -2982,11 +3048,11 @@ mod studio_tests {
         assert!(pod.contains("acompressor="));
         assert!(pod.contains("silenceremove="));
         let k_soft = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "soft", None);
-        assert!(k_soft.contains("pan=stereo|c0=-0.65*c0|c1=-0.65*c0"));
+        assert!(k_soft.contains("afftfilt") && k_soft.contains("min(0.65,"));
         let k_rem = build_audio_filter(false, "flat", 0, false, 0.0, false, false, "remove", None);
-        assert!(k_rem.contains("[o1][n1]amix") && !k_rem.contains("stereotools"));
+        assert!(k_rem.contains("afftfilt") && !k_rem.contains("stereotools"));
         let k_mono = build_audio_filter(false, "flat", 0, true, 0.0, false, false, "remove", None);
-        assert!(!k_mono.contains("amix"));
+        assert!(!k_mono.contains("afftfilt"));
     }
 
     #[test]

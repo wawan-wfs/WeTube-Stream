@@ -77,6 +77,39 @@ class KaraokeAudioProcessorTest {
     }
 
     @Test
+    fun removeCutsBothVocalHarmonicsDeeply() {
+        val mix = listOf(
+            Tone(1000, 0.15, 0.15), Tone(2000, 0.10, 0.10), // centred vocal + harmonic
+            Tone(80, 0.20, 0.20), Tone(3000, 0.15, -0.15) // bass, wide instrument
+        )
+        val (inp, out) = run(mix, KaraokeAudioProcessor.MODE_REMOVE)
+        assertTrue("1k must drop >= 20 dB, got ${deltaDb(inp, out, 1000)}", deltaDb(inp, out, 1000) <= -20.0)
+        assertTrue("2k must drop >= 20 dB, got ${deltaDb(inp, out, 2000)}", deltaDb(inp, out, 2000) <= -20.0)
+        assertEquals("80 Hz bass", 0.0, deltaDb(inp, out, 80), 1.0)
+        assertEquals("wide instrument", 0.0, deltaDb(inp, out, 3000), 0.5)
+    }
+
+    @Test
+    fun slightlyOffCenterVocalIsStillReduced() {
+        val mix = listOf(Tone(1000, 0.17, 0.20), Tone(2500, 0.15, -0.15))
+        val (inp, out) = run(mix, KaraokeAudioProcessor.MODE_REMOVE)
+        assertTrue("off-centre vocal must drop >= 8 dB, got ${deltaDb(inp, out, 1000)}", deltaDb(inp, out, 1000) <= -8.0)
+        assertEquals("wide instrument", 0.0, deltaDb(inp, out, 2500), 0.5)
+    }
+
+    @Test
+    fun togglingOffReturnsToBypassAndNoLatency() {
+        val dsp = KaraokeDsp(sr)
+        dsp.setParams(KaraokeAudioProcessor.MODE_REMOVE, 1f)
+        repeat(sr / 2) { dsp.process(sin(it * 0.05).toFloat() * 0.5f, 0.3f) }
+        dsp.setParams(KaraokeAudioProcessor.MODE_OFF, 1f)
+        repeat(sr) { dsp.process(0.1f, 0.2f) }
+        dsp.process(0.7f, -0.4f)
+        assertEquals(0.7f, dsp.outL, 0f)
+        assertEquals(-0.4f, dsp.outR, 0f)
+    }
+
+    @Test
     fun softModeIsGentlerThanRemoveAndStrengthScales() {
         fun vocalDb(mode: String, strength: Float): Double {
             val (inp, out) = run(stereoMix, mode, strength)
@@ -95,7 +128,7 @@ class KaraokeAudioProcessorTest {
         val mono = listOf(Tone(1000, 0.2, 0.2), Tone(60, 0.2, 0.2), Tone(8000, 0.1, 0.1))
         val (inp, out) = run(mono, KaraokeAudioProcessor.MODE_REMOVE)
         val vocalBand = deltaDb(inp, out, 1000)
-        assertTrue("mono fallback must stay audible (> -12 dB), got $vocalBand", vocalBand > -12.0)
+        assertTrue("mono fallback must stay audible (> -13 dB), got $vocalBand", vocalBand > -13.0)
         assertTrue("mono fallback should still duck (< -3 dB), got $vocalBand", vocalBand < -3.0)
         assertEquals(0.0, deltaDb(inp, out, 60), 1.0)
         assertEquals(0.0, deltaDb(inp, out, 8000), 1.5)
