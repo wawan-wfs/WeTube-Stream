@@ -1,0 +1,114 @@
+{
+  "desktop-about-dark": [
+    1312,
+    788
+  ],
+  "desktop-about-light": [
+    1312,
+    788
+  ],
+  "desktop-home-dark": [
+    1312,
+    788
+  ],
+  "desktop-home-light": [
+    1312,
+    788
+  ],
+  "desktop-settings-dark": [
+    1312,
+    788
+  ],
+  "desktop-settings-light": [
+    1312,
+    788
+  ],
+  "desktop-watch-dark": [
+    1312,
+    788
+  ],
+  "desktop-watch-light": [
+    1312,
+    788
+  ],
+  "mobile-eq-dark": [
+    540,
+    960
+  ],
+  "mobile-eq-light": [
+    540,
+    960
+  ],
+  "mobile-home-dark": [
+    540,
+    960
+  ],
+  "mobile-home-light": [
+    540,
+    960
+  ],
+  "mobile-music-gallery": [
+    540,
+    960
+  ],
+  "mobile-remote-cast": [
+    540,
+    960
+  ],
+  "mobile-settings-dark": [
+    540,
+    960
+  ],
+  "mobile-settings-light": [
+    540,
+    960
+  ],
+  "mobile-shorts-dark": [
+    540,
+    960
+  ],
+  "mobile-shorts-light": [
+    540,
+    960
+  ],
+  "mobile-watch-dark": [
+    540,
+    960
+  ],
+  "mobile-watch-light": [
+    540,
+    960
+  ],
+  "tablet-home-landscape": [
+    1400,
+    875
+  ],
+  "tablet-home-landscape-light": [
+    1400,
+    875
+  ],
+  "tablet-home-portrait": [
+    900,
+    1440
+  ],
+  "tablet-home-portrait-light": [
+    900,
+    1440
+  ],
+  "tablet-settings-landscape": [
+    1400,
+    875
+  ],
+  "tablet-settings-landscape-light": [
+    1400,
+    875
+  ],
+  "tablet-watch-landscape": [
+    1400,
+    875
+  ],
+  "tablet-watch-landscape-light": [
+    1400,
+    875
+  ]
+}

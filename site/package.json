@@ -1,0 +1,11 @@
+{
+  "name": "wetube-stream-site",
+  "private": true,
+  "type": "module",
+  "description": "Static landing page for WeTube Stream (built by build.mjs, deployed with GitHub Pages)",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve.mjs",
+    "cpanel": "node pack-cpanel.mjs"
+  }
+}
