@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/wawan-wfs/WeTube-Stream/releases">
-    <img src="https://img.shields.io/badge/Version-0.11.0--alpha-ff0033?style=for-the-badge" alt="Version 0.11.0-alpha">
+    <img src="https://img.shields.io/badge/Version-1.0.0-ff0033?style=for-the-badge" alt="Version 1.0.0">
   </a>
   <img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-24292e?style=for-the-badge" alt="Desktop Platforms">
   <img src="https://img.shields.io/badge/Mobile-Android%20(ARM64%20%7C%20ARMv7%20%7C%20x86__64%20%7C%20Universal)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android Platforms">
@@ -24,7 +24,7 @@
 **WeTube Stream** is a fork of [Stream Tube by Avaneesh Inamdar](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop), expanded by **WFS Project** with a complete native **Android app for both Phones and Tablets**, a serverless **LAN Cast / Remote control** between Mobile and Desktop, an offline **Local Music Gallery**, persistent public **MP4/MP3/M4A** downloads, full **Dark & Light themes** across every platform, **account-synced like / subscribe / comment** when you sign in, a **karaoke engine** with four vocal modes, a 40-curve **equalizer**, a persistent **offline-first cache**, and an **in-app GitHub Releases auto-updater** with SHA-256 verification.
 
 > [!NOTE]
-> Current release line: **v0.11.0-alpha**. Screenshots below were captured from the current build (Android on a MuMu x86_64 emulator at phone and tablet sizes; Desktop on Windows).
+> Current release line: **v1.0.0**. Screenshots below were captured from the current build (Android on a MuMu x86_64 emulator at phone and tablet sizes; Desktop on Windows).
 
 ## Visual Showcase
 
@@ -206,7 +206,7 @@ Android builds ship per-architecture split APKs (smallest download size) plus a 
 | `WeTubeStream-<ver>-android-x86_64.apk` | 64-bit x86 (`x86_64`) | Android emulators (MuMu, Android Studio AVD, WSA) and x86 Chromebooks/tablets. |
 
 > [!TIP]
-> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v0.11.0-alpha (arm64-v8a)`).
+> You can check your exact ABI anytime inside **WeTube Stream Android → Settings → About** (displayed right next to the version, e.g., `v1.0.0 (arm64-v8a)`).
 
 ---
 

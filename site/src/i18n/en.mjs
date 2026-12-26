@@ -278,7 +278,7 @@ export default {
       ['Build provenance', 'Every file carries a signed attestation. Check it with <code>gh attestation verify FILE --repo wawan-wfs/WeTube-Stream</code>.'],
     ],
     notice:
-      'This is an alpha. macOS builds are ad-hoc signed and not notarized, so Gatekeeper may ask you to confirm the first launch. Android APKs are signed with the permanent WFS Project release key.',
+      'macOS builds are ad-hoc signed and not notarized, so Gatekeeper may ask you to confirm the first launch. Android APKs are signed with the permanent WFS Project release key.',
     androidHint: 'Not sure which APK? Most phones made after 2016 use arm64-v8a. Pick universal if you are unsure.',
   },
   pkg: {
@@ -315,7 +315,7 @@ export default {
       ['Is WeTube Stream free and open source?', 'Yes. It is released under the MIT license. It is a fork of Stream Tube by Avaneesh Inamdar, extended by WFS Project with the Android app, LAN cast, the studio mixer, offline music and more. The code is on GitHub.'],
       ['Is it on Google Play or the App Store?', 'Not yet. Android installs from the APK on the GitHub Release (Android 8.0 or newer). There is no iPhone or iPad version.'],
       ['Is it safe? How do I verify the download?', 'Every release ships SHA256SUMS.txt and signed build provenance attestations, and Android APKs are signed with a permanent release key. The Download section shows how to check each one.'],
-      ['Why does Windows or macOS show a warning?', 'This is an alpha and the packages are not commercially code-signed. macOS builds are ad-hoc signed and not notarized, so right-click the app and choose Open the first time. Windows may show a SmartScreen prompt for the same reason.'],
+      ['Why does Windows or macOS show a warning?', 'The packages are not commercially code-signed. macOS builds are ad-hoc signed and not notarized, so right-click the app and choose Open the first time. Windows may show a SmartScreen prompt for the same reason.'],
       ['Which Android file should I download?', 'Use arm64-v8a for almost every modern phone and tablet. Use armeabi-v7a for old 32-bit devices, x86_64 for emulators and Chromebooks, and universal when you are unsure.'],
       ['Do I need a Google account?', 'No. Subscriptions and watch history are stored locally. Signing in is optional if you want recommendations, subscriptions and history from your account.'],
       ['If I sign in, do likes, subscriptions and comments sync?', 'Yes. Once you are signed in, liking a video, subscribing to a channel and commenting are sent straight to the connected account, so they show up on YouTube too. Signed out, subscriptions stay on your device.'],

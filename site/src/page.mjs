@@ -57,7 +57,7 @@ export function renderPage({ t, p, lang, siteUrl, rel, year, googleVerification,
   SHOT_MAP = dims;
   const hasImg = (n) => !imgs || imgs.has(n);
   const latest = rel[0];
-  const tag = latest?.tag_name || 'v0.11.0-alpha';
+  const tag = latest?.tag_name || 'v1.0.0';
   const version = tag.replace(/^v/, '');
   const rows = latest ? resolvePackages(latest) : [];
   const defaultBest = new Set(PKGS.filter((x) => x.best).map((x) => x.id));

@@ -110,7 +110,7 @@ data class AppSettings(
     @SerialName("jump_ahead") val jumpAhead: Boolean = true,
     @SerialName("resume_playback") val resumePlayback: Boolean = false,
     @SerialName("check_updates") val checkUpdates: Boolean = true,
-    val version: String = "0.11.0-alpha",
+    val version: String = "1.0.0",
     @SerialName("dearrow_thumbnails") val dearrowThumbnails: Boolean = false,
     @SerialName("hide_live") val hideLive: Boolean = false,
     @SerialName("hide_related") val hideRelated: Boolean = false,

@@ -278,7 +278,7 @@ export default {
       ['Provenance build', 'Setiap berkas membawa atestasi bertanda tangan. Periksa dengan <code>gh attestation verify BERKAS --repo wawan-wfs/WeTube-Stream</code>.'],
     ],
     notice:
-      'Ini masih alpha. Build macOS ditandatangani ad-hoc dan belum dinotarisasi, jadi Gatekeeper mungkin meminta konfirmasi saat pertama dibuka. APK Android ditandatangani dengan kunci rilis permanen WFS Project.',
+      'Build macOS ditandatangani ad-hoc dan belum dinotarisasi, jadi Gatekeeper mungkin meminta konfirmasi saat pertama dibuka. APK Android ditandatangani dengan kunci rilis permanen WFS Project.',
     androidHint: 'Bingung memilih APK? Kebanyakan HP keluaran setelah 2016 memakai arm64-v8a. Pilih universal jika ragu.',
   },
   pkg: {
@@ -315,7 +315,7 @@ export default {
       ['Apakah WeTube Stream gratis dan open source?', 'Ya. Dirilis dengan lisensi MIT. Ini adalah fork dari Stream Tube karya Avaneesh Inamdar, dikembangkan oleh WFS Project dengan aplikasi Android, cast LAN, mixer studio, musik offline, dan lainnya. Kodenya ada di GitHub.'],
       ['Apakah ada di Google Play atau App Store?', 'Belum. Android dipasang dari APK di GitHub Release (Android 8.0 atau lebih baru). Tidak ada versi iPhone atau iPad.'],
       ['Apakah aman? Bagaimana memverifikasi unduhan?', 'Setiap rilis menyertakan SHA256SUMS.txt dan atestasi provenance build bertanda tangan, dan APK Android ditandatangani dengan kunci rilis permanen. Bagian Unduh menunjukkan cara memeriksa masing-masing.'],
-      ['Mengapa Windows atau macOS menampilkan peringatan?', 'Ini masih alpha dan paketnya belum ditandatangani sertifikat komersial. Build macOS ditandatangani ad-hoc dan belum dinotarisasi, jadi klik kanan aplikasi lalu pilih Open saat pertama kali. Windows mungkin menampilkan SmartScreen karena alasan yang sama.'],
+      ['Mengapa Windows atau macOS menampilkan peringatan?', 'Paketnya belum ditandatangani sertifikat komersial. Build macOS ditandatangani ad-hoc dan belum dinotarisasi, jadi klik kanan aplikasi lalu pilih Open saat pertama kali. Windows mungkin menampilkan SmartScreen karena alasan yang sama.'],
       ['File Android mana yang harus saya unduh?', 'Pakai arm64-v8a untuk hampir semua HP dan tablet modern. Pakai armeabi-v7a untuk perangkat 32-bit lama, x86_64 untuk emulator dan Chromebook, dan universal jika ragu.'],
       ['Apakah perlu akun Google?', 'Tidak. Langganan dan riwayat tonton disimpan secara lokal. Masuk akun bersifat opsional jika Anda ingin rekomendasi, langganan, dan riwayat dari akun Anda.'],
       ['Jika saya masuk akun, apakah suka, langganan, dan komentar tersinkron?', 'Ya. Setelah masuk, menyukai video, berlangganan channel, dan berkomentar langsung dikirim ke akun yang terhubung, sehingga juga muncul di YouTube. Jika belum masuk, langganan tetap di perangkat Anda.'],
