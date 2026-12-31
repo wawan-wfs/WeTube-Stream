@@ -19,6 +19,7 @@ object UpdateGate {
         maxAgeMs: Long = MAX_AGE_MS
     ): Boolean {
         release ?: return false
+        if (!AppUpdater.isMobileTag(release.tag)) return false
         if (AppUpdater.compareVersions(release.tag, installedVersion) <= 0) return false
         val published = release.publishedAtMs?.takeIf { it > 0L } ?: return false
         if (nowMs - published <= maxAgeMs) return false

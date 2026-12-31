@@ -27,6 +27,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +54,8 @@ fun CommentComposer(
     tr: (String) -> String,
     onCancelReply: () -> Unit,
     onPosted: (comment: CommentDto, replyToId: String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoFocus: Boolean = false
 ) {
     var status by remember { mutableStateOf<AuthStatusDto?>(null) }
     LaunchedEffect(Unit) { WeTubeRepository.getAuthStatus().onSuccess { status = it } }
@@ -73,6 +76,13 @@ fun CommentComposer(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val inputFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(autoFocus, replyTo?.id) {
+        if (autoFocus) {
+            runCatching { inputFocusRequester.requestFocus() }
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         if (replyTo != null) {
@@ -101,7 +111,7 @@ fun CommentComposer(
                 enabled = !busy,
                 maxLines = 4,
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).focusRequester(inputFocusRequester)
             )
             IconButton(
                 enabled = text.isNotBlank() && !busy,

@@ -312,6 +312,10 @@ fun MusicGalleryScreen(
 
     val activeTrack = controller.activeMusicTrack
 
+    LaunchedEffect(allCombined) {
+        controller.updateLocalMusicCatalog(allCombined)
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,

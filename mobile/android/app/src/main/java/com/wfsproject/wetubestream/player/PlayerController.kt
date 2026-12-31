@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -35,6 +36,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.wfsproject.wetubestream.core.AppSettings
 import com.wfsproject.wetubestream.core.CaptionDto
+import com.wfsproject.wetubestream.core.Connectivity
 import com.wfsproject.wetubestream.core.SponsorSegmentDto
 import com.wfsproject.wetubestream.core.TranscriptCueDto
 import com.wfsproject.wetubestream.core.VideoItem
@@ -282,8 +284,28 @@ class PlayerController(context: Context) {
     private var pendingBundle: WatchBundle? = null
     private var pendingResumeSecs: Double = 0.0
     private var pendingOfflineItem: DownloadItem? = null
+    private var pendingOfflineResumeMs: Long = 0L
     private var pendingOfflineClearQueue: Boolean = true
     private var pendingLocalTrack: LocalAudioTrack? = null
+    private var pendingLocalResumeMs: Long = 0L
+    private var activeBundleResolvedAtMs: Long = 0L
+    private val recentAutoplayIds = ArrayDeque<String>()
+    private var localMusicLibraryCatalog: List<LocalAudioTrack> = emptyList()
+
+    fun updateLocalMusicCatalog(tracks: List<LocalAudioTrack>) {
+        if (tracks.isNotEmpty()) {
+            localMusicLibraryCatalog = tracks
+        }
+    }
+
+    private fun recordAutoplaySeen(videoId: String?) {
+        val clean = videoId?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("local:") } ?: return
+        recentAutoplayIds.remove(clean)
+        recentAutoplayIds.addLast(clean)
+        while (recentAutoplayIds.size > 24) {
+            recentAutoplayIds.removeFirst()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
@@ -329,6 +351,7 @@ class PlayerController(context: Context) {
             }
             if (playbackState == Player.STATE_READY) {
                 error = null
+                retryAttempt = 0
                 if (exo != null) {
                     val vs = exo.videoSize
                     if (vs.width > 0 && vs.height > 0) {
@@ -348,21 +371,30 @@ class PlayerController(context: Context) {
                     return
                 }
                 if (isLocalMusicMode) {
-                    // Gapless multi-item playlist handles ALL/ONE automatically; stop cleanly at queue end when repeat=OFF.
+                    // Gapless multi-item playlist handles ALL/ONE automatically; when repeat=OFF at queue end,
+                    // advance to a recommended library track if autoplayNext is enabled.
                     if (exo != null && exo.mediaItemCount <= 1 && musicRepeatMode == 1 && musicQueue.isNotEmpty()) {
                         playLocalMusicAt(0)
+                    } else if (musicRepeatMode == 0 && autoplayNext) {
+                        playSuggestedLocalMusicNext()
                     }
                     return
                 }
                 if (repeatOne || suppressAutoplayForShorts) return
+                recordAutoplaySeen(activeBundle?.video?.id ?: lastRequestedVideoId)
                 if (queueIndex in 0 until queue.lastIndex) {
                     playQueueAt(queueIndex + 1)
                 } else if (queueIndex == -1 && queue.isNotEmpty()) {
                     playQueueAt(0)
                 } else {
-                    val b = activeBundle
-                    if (autoplayNext && b != null && b.related.isNotEmpty()) {
-                        playNextRelated()
+                    val finishedQueueIds = queue.map { it.id }.filter { it.isNotBlank() }.toSet()
+                    val finishedOffline = lastOfflineItem
+                    queue = emptyList()
+                    queueIndex = -1
+                    offlineQueueMap = emptyMap()
+                    offlineQueueIds = emptyList()
+                    if (autoplayNext) {
+                        playNextRelated(excludeIds = finishedQueueIds, fallbackOfflineItem = finishedOffline)
                     }
                 }
             }
@@ -425,6 +457,7 @@ class PlayerController(context: Context) {
                             if (expectedGen != loadGeneration || isOfflineMode) return@fold
                             loading = false
                             activeBundle = fresh
+                            activeBundleResolvedAtMs = SystemClock.elapsedRealtime()
                             currentQuality = fresh.selectedQuality
                             exoPlayer?.let { attachMedia(it, fresh, positionMs / 1000.0) }
                         },
@@ -445,9 +478,18 @@ class PlayerController(context: Context) {
 
     private val sessionQueueDelegate = object : PlaybackService.QueueDelegate {
         override fun hasNext(): Boolean = if (isLocalMusicMode) {
-            musicQueue.isNotEmpty() && (musicQueueIndex < musicQueue.lastIndex || musicRepeatMode == 1)
+            musicQueue.isNotEmpty() && (
+                musicQueueIndex < musicQueue.lastIndex ||
+                    musicRepeatMode == 1 ||
+                    (musicRepeatMode == 0 && autoplayNext && findSuggestedLocalMusicTrack() != null)
+                )
         } else {
-            (queueIndex in 0 until queue.lastIndex) || (autoplayNext && activeBundle?.related?.isNotEmpty() == true)
+            (queueIndex in 0 until queue.lastIndex) || (
+                autoplayNext && (
+                    activeBundle?.related?.isNotEmpty() == true ||
+                        (Connectivity.isOnline && (activeBundle?.video?.id ?: lastOfflineItem?.videoId)?.isNotBlank() == true)
+                    )
+                )
         }
 
         override fun hasPrevious(): Boolean = if (isLocalMusicMode) {
@@ -462,6 +504,26 @@ class PlayerController(context: Context) {
 
         override fun seekToPrevious() {
             if (isLocalMusicMode) playLocalMusicPrevious() else playPrevious()
+        }
+
+        override fun canRecoverPlayback(): Boolean =
+            activeBundle != null ||
+                lastRequestedVideoId != null ||
+                (isLocalMusicMode && activeMusicTrack != null) ||
+                (isOfflineMode && lastOfflineItem != null)
+
+        override fun onPlayRequested(): Boolean {
+            val exo = exoPlayer
+            val needsRecovery = exo == null ||
+                error != null ||
+                exo.playbackState == Player.STATE_IDLE ||
+                exo.playbackState == Player.STATE_ENDED ||
+                exo.mediaItemCount == 0 ||
+                exo.playerError != null ||
+                (!isOfflineMode && !isLocalMusicMode && isStreamLikelyExpired())
+            if (!needsRecovery) return false
+            resumePlayback()
+            return true
         }
     }
 
@@ -522,20 +584,24 @@ class PlayerController(context: Context) {
             if (exo != null) {
                 playerReady = true
                 pendingLocalTrack?.let { trk ->
+                    val resumeAtMs = pendingLocalResumeMs
                     pendingLocalTrack = null
+                    pendingLocalResumeMs = 0L
                     if (isLocalMusicMode && musicQueue.isNotEmpty()) {
                         val idx = musicQueue.indexOfFirst { it.contentUri == trk.contentUri }
                             .takeIf { it >= 0 }
                             ?: musicQueueIndex.coerceIn(0, musicQueue.lastIndex)
-                        attachLocalMusicQueue(exo, idx)
+                        attachLocalMusicQueue(exo, idx, startPosMs = resumeAtMs)
                     } else {
-                        attachLocalMusicMediaSingle(exo, trk)
+                        attachLocalMusicMediaSingle(exo, trk, startPosMs = resumeAtMs)
                     }
                 } ?: pendingOfflineItem?.let { item ->
                     val clr = pendingOfflineClearQueue
+                    val offResumeMs = pendingOfflineResumeMs
                     pendingOfflineItem = null
+                    pendingOfflineResumeMs = 0L
                     pendingOfflineClearQueue = true
-                    playOffline(item, clearOfflineQueue = clr)
+                    playOffline(item, clearOfflineQueue = clr, startPosMs = offResumeMs)
                 } ?: pendingBundle?.let { b ->
                     val res = pendingResumeSecs
                     pendingBundle = null
@@ -644,6 +710,8 @@ class PlayerController(context: Context) {
                     onSuccess = { bundle ->
                         if (gen != loadGeneration || lastRequestedVideoId != videoId || isLocalMusicMode) return@fold
                         activeBundle = bundle
+                        activeBundleResolvedAtMs = SystemClock.elapsedRealtime()
+                        recordAutoplaySeen(bundle.video.id)
                         currentQuality = bundle.selectedQuality
                         durationMs = bundle.durationSecs * 1000L
                         loading = false
@@ -704,7 +772,7 @@ class PlayerController(context: Context) {
         }
     }
 
-    fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true): Boolean {
+    fun playOffline(item: DownloadItem, clearOfflineQueue: Boolean = true, startPosMs: Long = 0L): Boolean {
         if (item.localPlayPath.isBlank() || !MediaStorageExporter.existsUriOrFile(appContext, item.localPlayPath)) {
             error = "Downloaded file not found on device"
             return false
@@ -777,6 +845,7 @@ class PlayerController(context: Context) {
         val exo = exoPlayer
         if (exo == null) {
             pendingOfflineItem = item
+            pendingOfflineResumeMs = startPosMs
             pendingOfflineClearQueue = clearOfflineQueue
             return true
         }
@@ -812,7 +881,7 @@ class PlayerController(context: Context) {
             )
         }
         applyPlayerOptions(exo)
-        exo.seekTo(0L)
+        exo.seekTo(startPosMs.coerceAtLeast(0L))
         exo.prepare()
         exo.playWhenReady = true
         return true
@@ -851,21 +920,42 @@ class PlayerController(context: Context) {
 
     fun retryCurrent() {
         if (isLocalMusicMode) {
+            val resumeAt = positionMs.coerceAtLeast(0L)
             if (musicQueue.isNotEmpty()) {
-                playLocalMusicAt(musicQueueIndex.coerceIn(0, musicQueue.lastIndex))
+                val idx = musicQueueIndex.coerceIn(0, musicQueue.lastIndex)
+                val exo = exoPlayer
+                if (exo == null) {
+                    pendingLocalTrack = musicQueue[idx]
+                    pendingLocalResumeMs = resumeAt
+                    ensureServiceConnected()
+                } else {
+                    attachLocalMusicQueue(exo, idx, startPosMs = resumeAt)
+                }
             } else {
-                activeMusicTrack?.let { playLocalMusicQueue(listOf(it), 0, false) }
+                activeMusicTrack?.let { trk ->
+                    val exo = exoPlayer
+                    if (exo == null) {
+                        pendingLocalTrack = trk
+                        pendingLocalResumeMs = resumeAt
+                        ensureServiceConnected()
+                    } else {
+                        attachLocalMusicMediaSingle(exo, trk, startPosMs = resumeAt)
+                    }
+                }
             }
             return
         }
         if (isOfflineMode) {
-            lastOfflineItem?.let { playOffline(it, clearOfflineQueue = offlineQueueIds.isEmpty()) }
+            val resumeAt = positionMs.coerceAtLeast(0L)
+            lastOfflineItem?.let { playOffline(it, clearOfflineQueue = offlineQueueIds.isEmpty(), startPosMs = resumeAt) }
             return
         }
         val vid = lastRequestedVideoId ?: activeBundle?.video?.id ?: return
+        val resumeSecs = (positionMs / 1000.0).takeIf { it > 1.0 }
+        retryAttempt = 0
         scope.launch {
             WeTubeRepository.invalidateStream(vid)
-            playVideo(vid, currentQuality, audioOnly)
+            playVideo(vid, currentQuality, audioOnly, startSecsOverride = resumeSecs)
         }
     }
 
@@ -1011,33 +1101,121 @@ class PlayerController(context: Context) {
         applyAuxAndPitch()
     }
 
-    fun togglePlayPause() {
-        val exo = exoPlayer
-        if (exo == null) {
-            when {
-                isLocalMusicMode && activeMusicTrack != null -> {
-                    pendingLocalTrack = activeMusicTrack
-                }
-                isOfflineMode && lastOfflineItem != null -> {
-                    pendingOfflineItem = lastOfflineItem
-                    pendingOfflineClearQueue = offlineQueueIds.isEmpty()
-                }
-                activeBundle != null -> {
-                    pendingBundle = activeBundle
-                    pendingResumeSecs = positionMs / 1000.0
-                }
-            }
-            ensureServiceConnected()
-            return
+    private fun isStreamLikelyExpired(): Boolean {
+        val b = activeBundle ?: return false
+        if (isOfflineMode || isLocalMusicMode) return false
+        val ageMs = if (activeBundleResolvedAtMs > 0L) {
+            SystemClock.elapsedRealtime() - activeBundleResolvedAtMs
+        } else 0L
+        if (ageMs > 2 * 60 * 60 * 1000L) return true
+        val sampleUrl = b.audioUrl ?: b.videoUrl ?: b.muxedUrl ?: b.hlsUrl ?: return false
+        val expSecs = Regex("[?&/]expire[=/](\\d{9,12})").find(sampleUrl)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (expSecs != null) {
+            val nowSecs = System.currentTimeMillis() / 1000L
+            if (nowSecs + 90L >= expSecs) return true
         }
-        if (exo.isPlaying) {
-            exo.pause()
-        } else {
+        return false
+    }
+
+    fun resumePlayback() {
+        val exo = exoPlayer
+        if (exo != null && exo.isPlaying) return
+        if (isLocalMusicMode) {
+            val resumeAt = positionMs.coerceAtLeast(0L)
+            val cur = activeMusicTrack ?: musicQueue.firstOrNull()
+            if (exo == null) {
+                if (cur != null) {
+                    pendingLocalTrack = cur
+                    pendingLocalResumeMs = resumeAt
+                    ensureServiceConnected()
+                }
+                return
+            }
+            if (error != null || exo.playerError != null || exo.playbackState == Player.STATE_IDLE || exo.mediaItemCount == 0) {
+                error = null
+                if (musicQueue.isNotEmpty()) {
+                    attachLocalMusicQueue(exo, musicQueueIndex.coerceIn(0, musicQueue.lastIndex), startPosMs = resumeAt)
+                } else if (cur != null) {
+                    attachLocalMusicMediaSingle(exo, cur, startPosMs = resumeAt)
+                }
+                return
+            }
             if (exo.playbackState == Player.STATE_ENDED) {
                 exo.seekTo(0L)
                 positionMs = 0L
             }
+            if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                exo.playWhenReady = false
+            }
+            exo.playWhenReady = true
             exo.play()
+            return
+        }
+        if (isOfflineMode) {
+            val resumeAt = positionMs.coerceAtLeast(0L)
+            val item = lastOfflineItem
+            if (item != null && (exo == null || error != null || exo.playerError != null || exo.playbackState == Player.STATE_IDLE || exo.mediaItemCount == 0)) {
+                error = null
+                playOffline(item, clearOfflineQueue = offlineQueueIds.isEmpty(), startPosMs = resumeAt)
+                return
+            }
+            if (exo != null) {
+                if (exo.playbackState == Player.STATE_ENDED) {
+                    exo.seekTo(0L)
+                    positionMs = 0L
+                }
+                if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    exo.playWhenReady = false
+                }
+                exo.playWhenReady = true
+                exo.play()
+            }
+            return
+        }
+        val b = activeBundle
+        val vid = lastRequestedVideoId ?: b?.video?.id
+        if (vid != null) {
+            val resumeSecs = (positionMs / 1000.0).coerceAtLeast(0.0)
+            val staleOrErrored = error != null || exo?.playerError != null || isStreamLikelyExpired() || b == null
+            if (staleOrErrored) {
+                retryAttempt = 0
+                scope.launch {
+                    WeTubeRepository.invalidateStream(vid)
+                    playVideo(vid, currentQuality, audioOnly, startSecsOverride = resumeSecs.takeIf { it > 1.0 })
+                }
+                return
+            }
+            if (exo == null) {
+                pendingBundle = b
+                pendingResumeSecs = resumeSecs
+                ensureServiceConnected()
+                return
+            }
+            if (exo.playbackState == Player.STATE_IDLE || exo.mediaItemCount == 0) {
+                attachMedia(exo, b, resumeSecs, autoPlay = true)
+                return
+            }
+            if (exo.playbackState == Player.STATE_ENDED) {
+                exo.seekTo(0L)
+                positionMs = 0L
+            }
+            // Reset suppressed state after long external focus loss so AudioFocusManager cleanly re-requests focus.
+            if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                exo.playWhenReady = false
+            }
+            exo.playWhenReady = true
+            exo.play()
+            return
+        }
+        restoreSessionSnapshot(autoPlay = true)
+    }
+
+    fun togglePlayPause() {
+        val exo = exoPlayer
+        if (exo != null && exo.isPlaying) {
+            exo.pause()
+        } else {
+            resumePlayback()
         }
     }
 
@@ -1336,7 +1514,13 @@ class PlayerController(context: Context) {
         } else if (queueIndex == -1 && queue.isNotEmpty()) {
             playQueueAt(0)
         } else {
-            playNextRelated()
+            val finishedQueueIds = queue.map { it.id }.filter { it.isNotBlank() }.toSet()
+            val curOffline = lastOfflineItem
+            queue = emptyList()
+            queueIndex = -1
+            offlineQueueMap = emptyMap()
+            offlineQueueIds = emptyList()
+            playNextRelated(excludeIds = finishedQueueIds, fallbackOfflineItem = curOffline)
         }
     }
 
@@ -1650,9 +1834,49 @@ class PlayerController(context: Context) {
         exoPlayer?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
-    fun playNextRelated() {
-        val next = activeBundle?.related?.firstOrNull() ?: return
-        playVideo(next.id)
+    private fun pickRelatedCandidate(
+        related: List<VideoItem>,
+        currentId: String?,
+        excludeIds: Set<String>
+    ): VideoItem? {
+        if (related.isEmpty()) return null
+        val queueIds = queue.map { it.id }.toSet()
+        return related.firstOrNull { v ->
+            v.id.isNotBlank() &&
+                v.id != currentId &&
+                !v.isShort &&
+                !v.isUpcoming &&
+                v.id !in recentAutoplayIds &&
+                v.id !in excludeIds &&
+                v.id !in queueIds
+        } ?: related.firstOrNull { v ->
+            v.id.isNotBlank() && v.id != currentId && !v.isShort && !v.isUpcoming && v.id !in excludeIds
+        } ?: related.firstOrNull { v ->
+            v.id.isNotBlank() && v.id != currentId
+        }
+    }
+
+    fun playNextRelated(
+        excludeIds: Set<String> = emptySet(),
+        fallbackOfflineItem: DownloadItem? = lastOfflineItem
+    ) {
+        val bundle = activeBundle
+        val currentId = bundle?.video?.id ?: fallbackOfflineItem?.videoId ?: lastRequestedVideoId
+        val next = pickRelatedCandidate(bundle?.related.orEmpty(), currentId, excludeIds)
+        if (next != null) {
+            playVideo(next.id, currentQuality, audioOnly)
+            return
+        }
+        val seedId = currentId?.takeIf { it.isNotBlank() && !it.startsWith("local:") } ?: return
+        if (!Connectivity.isOnline) return
+        val expectedGen = loadGeneration
+        scope.launch {
+            WeTubeRepository.getWatchBundleForDownload(seedId, currentQuality, audioOnly).onSuccess { fetched ->
+                if (expectedGen != loadGeneration) return@onSuccess
+                val cand = pickRelatedCandidate(fetched.related, seedId, excludeIds) ?: return@onSuccess
+                playVideo(cand.id, currentQuality, audioOnly)
+            }
+        }
     }
 
     private fun loadActiveCaptions(bundle: WatchBundle?, lang: String?) {
@@ -1723,6 +1947,7 @@ class PlayerController(context: Context) {
                 if (gen != loadGeneration || isOfflineMode) return@onSuccess
                 loading = false
                 activeBundle = nb
+                activeBundleResolvedAtMs = SystemClock.elapsedRealtime()
                 currentQuality = nb.selectedQuality
                 exoPlayer?.let { attachMedia(it, nb, resume, autoPlay = wasPlaying) }
             }.onFailure {
@@ -1755,6 +1980,7 @@ class PlayerController(context: Context) {
             WeTubeRepository.getWatchBundleForDownload(b.video.id, currentQuality, targetAudioOnly).onSuccess { nb ->
                 if (gen != loadGeneration || isOfflineMode) return@onSuccess
                 activeBundle = nb
+                activeBundleResolvedAtMs = SystemClock.elapsedRealtime()
                 exoPlayer?.let { attachMedia(it, nb, resume, autoPlay = wasPlaying) }
             }.onFailure {
                 if (gen == loadGeneration) {
@@ -2000,11 +2226,11 @@ class PlayerController(context: Context) {
         }
     }
 
-    private fun attachLocalMusicQueue(exo: ExoPlayer, startIndex: Int) {
+    private fun attachLocalMusicQueue(exo: ExoPlayer, startIndex: Int, startPosMs: Long = 0L) {
         if (musicQueue.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, musicQueue.lastIndex)
         val sources = musicQueue.map { buildLocalMusicMediaSource(it) }
-        exo.setMediaSources(sources, safeIdx, 0L)
+        exo.setMediaSources(sources, safeIdx, startPosMs.coerceAtLeast(0L))
         applyPlayerOptions(exo)
         exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
         exo.prepare()
@@ -2012,11 +2238,11 @@ class PlayerController(context: Context) {
         loadMusicLyricsFor(musicQueue[safeIdx])
     }
 
-    private fun attachLocalMusicMediaSingle(exo: ExoPlayer, track: LocalAudioTrack) {
+    private fun attachLocalMusicMediaSingle(exo: ExoPlayer, track: LocalAudioTrack, startPosMs: Long = 0L) {
         exo.setMediaSource(buildLocalMusicMediaSource(track))
         applyPlayerOptions(exo)
         exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
-        exo.seekTo(0L)
+        exo.seekTo(startPosMs.coerceAtLeast(0L))
         exo.prepare()
         exo.playWhenReady = true
         loadMusicLyricsFor(track)
@@ -2173,11 +2399,61 @@ class PlayerController(context: Context) {
         }
     }
 
+    private fun findSuggestedLocalMusicTrack(): LocalAudioTrack? {
+        if (localMusicLibraryCatalog.isEmpty()) return null
+        val inQueue = musicQueue.map { it.contentUri }.toSet()
+        val cur = activeMusicTrack
+        val candidates = localMusicLibraryCatalog.filter { it.contentUri !in inQueue }
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull {
+            cur != null && cur.artist.isNotBlank() && it.artist.equals(cur.artist, ignoreCase = true)
+        } ?: candidates.firstOrNull {
+            cur != null && cur.album.isNotBlank() && it.album.equals(cur.album, ignoreCase = true)
+        } ?: candidates.first()
+    }
+
+    private fun playSuggestedLocalMusicNext(): Boolean {
+        val nextTrack = findSuggestedLocalMusicTrack() ?: return false
+        val exo = exoPlayer
+        val nextList = musicQueue + nextTrack
+        val targetIdx = nextList.lastIndex
+        musicQueue = nextList
+        musicQueueIndex = targetIdx
+        isLocalMusicMode = true
+        isOfflineMode = true
+        audioOnly = true
+        durationMs = nextTrack.durationMs
+        positionMs = 0L
+        loadMusicLyricsFor(nextTrack)
+        if (exo == null) {
+            pendingLocalTrack = nextTrack
+            pendingLocalResumeMs = 0L
+            ensureServiceConnected()
+            return true
+        }
+        playerReady = true
+        if (exo.mediaItemCount == nextList.size - 1) {
+            exo.addMediaSource(buildLocalMusicMediaSource(nextTrack))
+            applyPlayerOptions(exo)
+            exo.repeatMode = if (sleepEndOfVideo) Player.REPEAT_MODE_OFF else exoRepeatModeForMusic()
+            exo.seekTo(targetIdx, 0L)
+            exo.prepare()
+            exo.playWhenReady = true
+        } else {
+            attachLocalMusicQueue(exo, targetIdx)
+        }
+        return true
+    }
+
     fun playLocalMusicNext(fromAutoAdvance: Boolean = false) {
         if (musicQueue.isEmpty()) return
         if (musicQueueIndex in 0 until musicQueue.lastIndex) {
             playLocalMusicAt(musicQueueIndex + 1)
-        } else if (musicRepeatMode == 1 || !fromAutoAdvance) {
+        } else if (musicRepeatMode == 1) {
+            playLocalMusicAt(0)
+        } else if (autoplayNext && playSuggestedLocalMusicNext()) {
+            return
+        } else if (!fromAutoAdvance) {
             playLocalMusicAt(0)
         }
     }
@@ -2203,7 +2479,15 @@ class PlayerController(context: Context) {
             var tick = 0
             while (true) {
                 delay(if (exoPlayer?.isPlaying == true) 200L else 1200L)
-                val exo = exoPlayer ?: continue
+                val exo = exoPlayer
+                if (exo == null) {
+                    if (playerReady || isPlaying || isBuffering) {
+                        playerReady = false
+                        isPlaying = false
+                        isBuffering = false
+                    }
+                    continue
+                }
                 ensureListenerAttached()
                 if (!playerReady) playerReady = true
                 positionMs = exo.currentPosition.coerceAtLeast(0L)

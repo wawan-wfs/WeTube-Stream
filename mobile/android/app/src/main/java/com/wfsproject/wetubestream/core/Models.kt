@@ -63,6 +63,12 @@ data class CategoryDto(
 )
 
 @Serializable
+data class SearchSuggestionDto(
+    val text: String = "",
+    @SerialName("is_history") val isHistory: Boolean = false
+)
+
+@Serializable
 data class TranslationsPayload(
     val lang: String,
     val strings: Map<String, String> = emptyMap(),

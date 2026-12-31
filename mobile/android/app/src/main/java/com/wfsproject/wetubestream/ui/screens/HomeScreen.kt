@@ -90,6 +90,7 @@ fun HomeScreen(
     categories: List<CategoryDto>,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
+    onCategoriesUpdated: (List<CategoryDto>) -> Unit = {},
     cachedVideosByTab: Map<Int, List<VideoItem>>,
     cachedContByTab: Map<Int, String?>,
     onUpdateCache: (tab: Int, videos: List<VideoItem>, continuation: String?) -> Unit,
@@ -162,6 +163,20 @@ fun HomeScreen(
         }
     }
 
+    fun prefetchCategoryTabs(cats: List<CategoryDto>, forceRefresh: Boolean) {
+        val targets = cats.filter { it.index > 0 }.take(4).map { it.index }
+        targets.forEach { catIdx ->
+            if (!forceRefresh && !cachedVideosByTab[catIdx].isNullOrEmpty()) return@forEach
+            scope.launch {
+                WeTubeRepository.getHomeFeed(catIdx, forceRefresh = forceRefresh).onSuccess { feed ->
+                    if (cachedVideosByTab[catIdx].isNullOrEmpty() || forceRefresh) {
+                        onUpdateCache(catIdx, feed.videos.distinctBy { v -> v.id }, feed.continuation)
+                    }
+                }
+            }
+        }
+    }
+
     fun load(tab: Int, forceRefresh: Boolean) {
         if (forceRefresh && refreshing) return
         val gen = ++loadGen
@@ -175,6 +190,14 @@ fun HomeScreen(
                     onSuccess = {
                         if (gen == loadGen) {
                             onUpdateCache(tab, it.videos.distinctBy { v -> v.id }, it.continuation)
+                            if (tab == 0) {
+                                WeTubeRepository.getHomeCategories().onSuccess { latestCats ->
+                                    if (latestCats.isNotEmpty()) {
+                                        onCategoriesUpdated(latestCats)
+                                        prefetchCategoryTabs(latestCats, forceRefresh)
+                                    }
+                                }
+                            }
                         }
                     },
                     onFailure = {
@@ -254,6 +277,9 @@ fun HomeScreen(
             load(selectedTab, forceRefresh = false)
         } else {
             loading = false
+            if (selectedTab == 0) {
+                prefetchCategoryTabs(categories, forceRefresh = false)
+            }
         }
     }
 

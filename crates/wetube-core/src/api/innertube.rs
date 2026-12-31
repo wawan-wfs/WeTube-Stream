@@ -1772,6 +1772,7 @@ pub fn parse_comments_response(r: &Value) -> CommentPage {
 /// Category "explore" channels (YouTube removed the Trending page in 2025).
 pub const EXPLORE: &[(&str, &str)] = &[
     ("Music", "UC-9-kyTW8ZkZNDHQJ6FgpwQ"),
+    ("Hype", "FEhype_leaderboard"),
     ("Gaming", "UCOpNcN46UbXVtpKMrmU4Abg"),
     ("News", "UCYfdidRxbB8Qhf0Nx7ioOYw"),
     ("Sports", "UCEgdi0XIXXZ-qJOFPf4JSKw"),
@@ -1779,6 +1780,158 @@ pub const EXPLORE: &[(&str, &str)] = &[
     ("Fashion & Beauty", "UCrpQ4p1Ql_hG8rKXIKM1MOQ"),
     ("Learning", "UCtFRv9O2AHqOZjjynzrv-xg"),
 ];
+
+#[derive(Clone)]
+struct CachedHomeChips {
+    source: String,
+    lang: String,
+    region: String,
+    chips: Vec<HomeChip>,
+}
+
+fn home_chips_cache() -> &'static parking_lot::Mutex<Option<CachedHomeChips>> {
+    static CACHE: std::sync::OnceLock<parking_lot::Mutex<Option<CachedHomeChips>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Extracts personalized YouTube Home filter chips (`feedFilterChipBarRenderer` / `chipCloudRenderer`).
+pub fn extract_home_chips(v: &Value) -> Vec<HomeChip> {
+    let mut bars = Vec::new();
+    find_all(v, "feedFilterChipBarRenderer", &mut bars);
+    if bars.is_empty() {
+        find_all(v, "chipCloudRenderer", &mut bars);
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for bar in bars {
+        let Some(contents) = bar.get("contents").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in contents {
+            let Some(c) = item.get("chipCloudChipRenderer") else {
+                continue;
+            };
+            let title = c.get("text").map(text).unwrap_or_default();
+            let title = title.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let selected = c
+                .get("isSelected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cont = c
+                .pointer("/navigationEndpoint/continuationCommand/token")
+                .or_else(|| c.pointer("/onSelectCommand/continuationCommand/token"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| continuation_token(c));
+            let browse_id = c
+                .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                .or_else(|| c.pointer("/onSelectCommand/browseEndpoint/browseId"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let params = c
+                .pointer("/navigationEndpoint/browseEndpoint/params")
+                .or_else(|| c.pointer("/onSelectCommand/browseEndpoint/params"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let lower = title.to_lowercase();
+            // Skip the default "All" chip (tab 0 already shows All) or chips without a target.
+            if (selected
+                && (cont.is_none() && browse_id.is_none() || lower == "all" || lower == "semua"))
+                || (cont.is_none() && browse_id.is_none())
+            {
+                continue;
+            }
+            if !seen.insert(lower) {
+                continue;
+            }
+            out.push(HomeChip {
+                title,
+                continuation: cont,
+                browse_id,
+                params,
+                selected,
+            });
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    if !out.is_empty() && !out.iter().any(|c| c.title.eq_ignore_ascii_case("hype")) {
+        let pos = usize::from(out.iter().any(|c| c.title.eq_ignore_ascii_case("music")));
+        out.insert(
+            pos.min(out.len()),
+            HomeChip {
+                title: "Hype".to_string(),
+                continuation: None,
+                browse_id: Some("FEhype_leaderboard".to_string()),
+                params: None,
+                selected: false,
+            },
+        );
+    }
+    out
+}
+
+pub fn set_cached_home_chips(source: &str, chips: Vec<HomeChip>) {
+    if chips.is_empty() {
+        return;
+    }
+    let (lang, region) = region();
+    *home_chips_cache().lock() = Some(CachedHomeChips {
+        source: source.to_string(),
+        lang,
+        region,
+        chips,
+    });
+}
+
+pub fn clear_cached_home_chips() {
+    *home_chips_cache().lock() = None;
+}
+
+pub fn active_explore_chips() -> Vec<HomeChip> {
+    let source = if crate::api::web::connected() {
+        "web"
+    } else if crate::api::auth::signed_in() {
+        "auth"
+    } else {
+        "anon"
+    };
+    let (lang, region) = region();
+    if source != "anon"
+        && let Some(cached) = home_chips_cache().lock().as_ref()
+        && cached.source == source
+        && cached.lang == lang
+        && cached.region == region
+        && !cached.chips.is_empty()
+    {
+        return cached.chips.clone();
+    }
+    EXPLORE
+        .iter()
+        .map(|(name, id)| HomeChip {
+            title: (*name).to_string(),
+            continuation: None,
+            browse_id: Some((*id).to_string()),
+            params: None,
+            selected: false,
+        })
+        .collect()
+}
+
+pub fn browse_chip(chip: &HomeChip) -> Result<Page> {
+    if let Some(tok) = chip.continuation.as_deref() {
+        return browse_continue(tok);
+    }
+    if let Some(bid) = chip.browse_id.as_deref() {
+        return Ok(collect_items(&browse(bid, chip.params.as_deref())?));
+    }
+    Err(anyhow!("Missing chip browse target"))
+}
 
 pub fn explore(channel_id: &str) -> Result<Page> {
     let r = browse(channel_id, None)?;
@@ -2200,6 +2353,48 @@ mod heatmap_tests {
             parse_youtube_url("https://evil.example/https://youtube.com/watch?v=dQw4w9WgXcQ"),
             None
         );
+    }
+
+    #[test]
+    fn extract_home_chips_parses_feed_filter_chips_and_includes_hype() {
+        let sample = json!({
+            "header": {
+                "feedFilterChipBarRenderer": {
+                    "contents": [
+                        {
+                            "chipCloudChipRenderer": {
+                                "text": { "simpleText": "All" },
+                                "isSelected": true
+                            }
+                        },
+                        {
+                            "chipCloudChipRenderer": {
+                                "text": { "runs": [{ "text": "Music" }] },
+                                "navigationEndpoint": {
+                                    "continuationCommand": { "token": "tok_music_1" }
+                                }
+                            }
+                        },
+                        {
+                            "chipCloudChipRenderer": {
+                                "text": { "simpleText": "Gaming" },
+                                "navigationEndpoint": {
+                                    "browseEndpoint": { "browseId": "UCOpNcN46UbXVtpKMrmU4Abg", "params": "gg==" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let chips = extract_home_chips(&sample);
+        assert_eq!(chips.len(), 3);
+        assert_eq!(chips[0].title, "Music");
+        assert_eq!(chips[0].continuation.as_deref(), Some("tok_music_1"));
+        assert_eq!(chips[1].title, "Hype");
+        assert_eq!(chips[1].browse_id.as_deref(), Some("FEhype_leaderboard"));
+        assert_eq!(chips[2].title, "Gaming");
+        assert_eq!(chips[2].params.as_deref(), Some("gg=="));
     }
 
     #[test]

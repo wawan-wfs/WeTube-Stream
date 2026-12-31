@@ -75,4 +75,18 @@ class AppUpdaterLogicTest {
         val cleaned = AppUpdater.unescapeBasicHtml(AppUpdater.stripHtmlTags(raw))
         assertEquals("Added & fixed \"bug\" 'one'\n<tag> ok", cleaned)
     }
+
+    @Test
+    fun mobileTagFilter_andVersionComparison_supportSplitReleaseTags() {
+        assertTrue(AppUpdater.isMobileTag("mobile-v1.1.0"))
+        assertTrue(AppUpdater.isMobileTag("android-v1.1.0-alpha1"))
+        assertTrue(AppUpdater.isMobileTag("v1.0.0"))
+        assertFalse(AppUpdater.isMobileTag("desktop-v2.0.0"))
+        assertFalse(AppUpdater.isMobileTag("desktop-v1.0.1"))
+        assertTrue(AppUpdater.compareVersions("mobile-v1.1.0", "1.0.0") > 0)
+        assertTrue(AppUpdater.compareVersions("android-v1.0.1", "mobile-v1.0.0") > 0)
+        assertEquals(0, AppUpdater.compareVersions("mobile-v1.0.0", "1.0.0"))
+        assertFalse(AppUpdater.isPreReleaseTag("mobile-v1.0.0"))
+        assertTrue(AppUpdater.isPreReleaseTag("mobile-v1.1.0-rc1"))
+    }
 }

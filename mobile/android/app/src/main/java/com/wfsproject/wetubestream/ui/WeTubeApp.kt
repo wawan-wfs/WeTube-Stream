@@ -284,9 +284,10 @@ fun WeTubeApp(
     }
 
     LaunchedEffect(settings.checkUpdates, settings.version) {
+        val currentAppVer = appUpdater.effectiveVersion(settings.version)
         appUpdater.startupCheck(settings.checkUpdates)
         if (settings.checkUpdates) {
-            appUpdater.autoCheckIfEnabled(settings.version)
+            appUpdater.autoCheckIfEnabled(currentAppVer)
         }
     }
 
@@ -394,6 +395,7 @@ fun WeTubeApp(
 
     // Hoisted tab caches so switching tabs is instant with zero re-fetch
     var homeSelectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var activeCategories by remember(categories) { mutableStateOf(categories) }
     val homeVideosByTab = remember { mutableStateMapOf<Int, List<VideoItem>>() }
     val homeContByTab = remember { mutableStateMapOf<Int, String?>() }
 
@@ -417,6 +419,11 @@ fun WeTubeApp(
         shortsContCache = null
         shortsPageIdx = 0
         subsLoadedOnce = false
+        scope.launch {
+            WeTubeRepository.getHomeCategories().onSuccess { latestCats ->
+                if (latestCats.isNotEmpty()) activeCategories = latestCats
+            }
+        }
         feedEpoch++
         libraryEpoch++
     }
@@ -1048,9 +1055,12 @@ fun WeTubeApp(
                             tabStateHolder.SaveableStateProvider("main_tab_$targetIdx") {
                                 when (targetIdx) {
                     0 -> HomeScreen(
-                        categories = categories,
+                        categories = activeCategories,
                         selectedTab = homeSelectedTab,
                         onSelectTab = { homeSelectedTab = it },
+                        onCategoriesUpdated = { latestCats ->
+                            if (latestCats.isNotEmpty()) activeCategories = latestCats
+                        },
                         cachedVideosByTab = homeVideosByTab,
                         cachedContByTab = homeContByTab,
                         onUpdateCache = { tab, vids, cont ->
@@ -1568,7 +1578,7 @@ fun WeTubeApp(
         UpdateRequiredScreen(
             release = gateRelease,
             updater = appUpdater,
-            installedVersion = settings.version,
+            installedVersion = appUpdater.effectiveVersion(settings.version),
             tr = tr
         )
     }

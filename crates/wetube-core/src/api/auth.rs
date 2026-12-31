@@ -72,6 +72,7 @@ pub fn sign_out() {
     *s = None;
     persist(&s);
     removal_tokens().lock().clear();
+    crate::api::innertube::clear_cached_home_chips();
 }
 
 fn refresh_lock() -> &'static Mutex<()> {
@@ -169,6 +170,7 @@ pub fn poll_login(dc: &DeviceCode) -> Result<PollResult> {
         }
         persist(&s);
     }
+    crate::api::innertube::clear_cached_home_chips();
     Ok(PollResult::Done(acc))
 }
 
@@ -484,10 +486,40 @@ fn videos_only(page: Page) -> Page {
     }
 }
 
+/// The signed-in user's personal home feed (YouTube's own recommendations) and any chips.
+pub fn home_with_chips() -> Result<HomeFeedPage> {
+    let r = tv_call("browse", json!({ "browseId": "FEwhat_to_watch" }))?;
+    let chips = crate::api::innertube::extract_home_chips(&r);
+    if !chips.is_empty() {
+        crate::api::innertube::set_cached_home_chips("auth", chips.clone());
+    }
+    let page = videos(collect_items(&r));
+    Ok(HomeFeedPage { page, chips })
+}
+
 /// The signed-in user's personal home feed (YouTube's own recommendations).
 pub fn home() -> Result<Page> {
-    let r = tv_call("browse", json!({ "browseId": "FEwhat_to_watch" }))?;
-    Ok(videos(collect_items(&r)))
+    Ok(home_with_chips()?.page)
+}
+
+/// Authenticated browse for Explore / Music / Hype / Gaming feeds via TV OAuth.
+pub fn browse(browse_id: &str, params: Option<&str>) -> Result<Page> {
+    let mut body = json!({ "browseId": browse_id });
+    if let Some(p) = params {
+        body["params"] = json!(p);
+    }
+    let r = tv_call("browse", body)?;
+    Ok(collect_items(&r))
+}
+
+pub fn browse_chip(chip: &HomeChip) -> Result<Page> {
+    if let Some(tok) = chip.continuation.as_deref() {
+        return browse_continue(tok);
+    }
+    if let Some(bid) = chip.browse_id.as_deref() {
+        return browse(bid, chip.params.as_deref());
+    }
+    Err(anyhow!("Missing chip browse target"))
 }
 
 /// The signed-in account's YouTube watch history (newest first).

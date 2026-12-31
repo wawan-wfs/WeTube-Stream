@@ -312,7 +312,7 @@ fun SettingsScreen(
             if (blocked > 0) "$blocked blocked" else tr("mobile.distraction_free")
         }
         SettingsCategory.PrivacyData -> "${if (settings.incognito) tr("privacy.incognito") else tr("mobile.save_history")} • ${dbStats.dbSizeLabel}"
-        SettingsCategory.About -> "v${settings.version} (${appUpdater.devicePrimaryAbi})"
+        SettingsCategory.About -> "v${appUpdater.effectiveVersion(settings.version)} (${appUpdater.devicePrimaryAbi})"
     }
 
     @Composable
@@ -1469,7 +1469,8 @@ fun SettingsScreen(
                         ) {
                             WeTubeLogoMark(accentHex = settings.accent, size = 36.dp)
                             Column {
-                                Text("WeTube Stream Android v${settings.version} (${appUpdater.devicePrimaryAbi}) • by WFS Project", style = MaterialTheme.typography.bodyMedium)
+                                val displayVer = appUpdater.effectiveVersion(settings.version)
+                                Text("WeTube Stream Android v$displayVer (${appUpdater.devicePrimaryAbi}) • by WFS Project", style = MaterialTheme.typography.bodyMedium)
                                 Text("Shared Rust Core (`wetube-core`) + Jetpack Compose + Media3 ExoPlayer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -1485,12 +1486,13 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         val updStatus = appUpdater.status
+                        val currentAppVer = appUpdater.effectiveVersion(settings.version)
                         val (updText, isOutdated) = when (updStatus) {
-                            AndroidUpdateStatus.Idle -> "v${settings.version} • ${AppUpdater.REPO}" to false
+                            AndroidUpdateStatus.Idle -> "v$currentAppVer • ${AppUpdater.REPO}" to false
                             AndroidUpdateStatus.Checking -> "${tr("mobile.check_updates")}…" to false
                             is AndroidUpdateStatus.UpToDate -> {
                                 val tag = updStatus.latestTag
-                                (if (tag != null) "${tr("mobile.up_to_date")} ($tag)" else "${tr("mobile.up_to_date")} (v${settings.version})") to false
+                                (if (tag != null) "${tr("mobile.up_to_date")} ($tag)" else "${tr("mobile.up_to_date")} (v$currentAppVer)") to false
                             }
                             is AndroidUpdateStatus.Available -> "${tr("mobile.outdated")}: ${updStatus.release.tag}" to true
                             is AndroidUpdateStatus.Downloading -> if (updStatus.progress < 0f) {
@@ -1556,7 +1558,7 @@ fun SettingsScreen(
                         ) {
                             OutlinedButton(
                                 enabled = updStatus !is AndroidUpdateStatus.Checking && updStatus !is AndroidUpdateStatus.Downloading,
-                                onClick = { appUpdater.checkForUpdates(settings.version, manual = true) }
+                                onClick = { appUpdater.checkForUpdates(appUpdater.effectiveVersion(settings.version), manual = true) }
                             ) {
                                 Text(tr("mobile.check_updates"), maxLines = 1)
                             }

@@ -6,9 +6,11 @@ object NativeBridge {
     }
 
     external fun initCore(dataDir: String): String?
+    external fun getHomeCategories(): String?
     external fun getHomeFeed(tabIdx: Int, continuation: String): String?
     external fun searchVideos(query: String, continuation: String): String?
     external fun getSuggestions(query: String): String?
+    external fun getSuggestionsDetailed(query: String): String?
     external fun getWatchBundle(videoId: String, quality: Int, audioOnly: Boolean): String?
     external fun getWatchBundleNoHistory(videoId: String, quality: Int, audioOnly: Boolean): String?
     external fun getChannel(channelId: String): String?

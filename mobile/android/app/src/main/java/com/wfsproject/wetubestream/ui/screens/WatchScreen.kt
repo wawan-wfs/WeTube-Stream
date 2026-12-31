@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -127,6 +128,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -711,24 +713,17 @@ fun WatchScreen(
         HorizontalDivider()
         var replyTarget by remember(bundle?.video?.id) { mutableStateOf<CommentDto?>(null) }
         var canComment by remember { mutableStateOf(false) }
+        val commentsListState = rememberLazyListState()
         LaunchedEffect(Unit) {
             WeTubeRepository.getAuthStatus().onSuccess { canComment = it.signedIn || (it.webConnected && !it.webExpired) }
         }
-        CommentComposer(
-            videoId = bundle?.video?.id.orEmpty(),
-            commentsToken = bundle?.commentsToken,
-            replyTo = replyTarget,
-            tr = tr,
-            onCancelReply = { replyTarget = null },
-            onPosted = { posted, replyToId ->
-                if (replyToId == null) {
-                    comments = listOf(posted) + comments
-                } else {
-                    repliesByComment = repliesByComment + (replyToId to ((repliesByComment[replyToId] ?: emptyList()) + posted))
-                    replyTarget = null
-                }
+        LaunchedEffect(replyTarget?.id) {
+            val targetId = replyTarget?.id ?: return@LaunchedEffect
+            val idx = displayedComments.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                runCatching { commentsListState.animateScrollToItem(idx) }
             }
-        )
+        }
         if (commentsLoading && comments.isEmpty()) {
             Box(listModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -755,11 +750,12 @@ fun WatchScreen(
             }
         } else {
             LazyColumn(
+                state = commentsListState,
                 modifier = listModifier,
                 contentPadding = PaddingValues(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(displayedComments) { c ->
+                items(displayedComments, key = { it.id }) { c ->
                     Column {
                         Row(verticalAlignment = Alignment.Top) {
                             ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 30.dp)
@@ -860,9 +856,36 @@ fun WatchScreen(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 4.dp).clickable { replyTarget = c }
+                                        modifier = Modifier.padding(top = 4.dp).clickable {
+                                            replyTarget = if (replyTarget?.id == c.id) null else c
+                                        }
                                     )
                                 }
+                            }
+                        }
+                        if (replyTarget?.id == c.id) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 40.dp, top = 8.dp)
+                            ) {
+                                CommentComposer(
+                                    videoId = bundle?.video?.id.orEmpty(),
+                                    commentsToken = bundle?.commentsToken,
+                                    replyTo = c,
+                                    tr = tr,
+                                    onCancelReply = { replyTarget = null },
+                                    onPosted = { posted, replyToId ->
+                                        val keyId = replyToId ?: c.id
+                                        repliesByComment = repliesByComment + (keyId to ((repliesByComment[keyId] ?: emptyList()) + posted))
+                                        replyTarget = null
+                                    },
+                                    autoFocus = true,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
                             }
                         }
                         repliesByComment[c.id]?.let { reps ->
@@ -926,6 +949,21 @@ fun WatchScreen(
                     }
                 }
             }
+        }
+        if (replyTarget == null) {
+            HorizontalDivider()
+            CommentComposer(
+                videoId = bundle?.video?.id.orEmpty(),
+                commentsToken = bundle?.commentsToken,
+                replyTo = null,
+                tr = tr,
+                onCancelReply = {},
+                onPosted = { posted, _ ->
+                    comments = listOf(posted) + comments
+                    scope.launch { runCatching { commentsListState.animateScrollToItem(0) } }
+                },
+                modifier = Modifier.imePadding()
+            )
         }
     }
 
@@ -3266,8 +3304,18 @@ fun WatchScreen(
     }
 
     if (showCommentsSheet) {
-        ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp)) {
+        val commentsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCommentsSheet = false },
+            sheetState = commentsSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+            ) {
                 CommentsPaneBody(
                     showTitle = true,
                     onDismissAfterSeek = { showCommentsSheet = false },

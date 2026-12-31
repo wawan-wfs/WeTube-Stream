@@ -1,0 +1,191 @@
+name: Release Mobile
+
+# Builds signed Android APKs on GitHub's runners, stages them on a draft release
+# with SHA256SUMS.txt and signed build provenance attestations, verifies all 5
+# uploaded assets, then publishes automatically (keeping pre-release versions
+# marked as Pre-release).
+#
+# Start it by pushing a mobile tag:
+#   git tag mobile-v1.1.0 && git push origin mobile-v1.1.0
+
+on:
+  push:
+    tags: ["mobile-v*", "android-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mobile-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Tag matches Android Gradle & FFI versions
+        id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            echo "::error::run this from a mobile-v* or android-v* tag, not a branch"
+            exit 1
+          fi
+          case "$TAG" in
+            mobile-v*) tag_ver="${TAG#mobile-v}" ;;
+            android-v*) tag_ver="${TAG#android-v}" ;;
+            *)
+              echo "::error::tag $TAG must start with mobile-v or android-v"
+              exit 1
+              ;;
+          esac
+          android_ver=$(grep -m1 'versionName' mobile/android/app/build.gradle.kts | cut -d'"' -f2)
+          if [ "$tag_ver" != "$android_ver" ]; then
+            echo "::error::tag $TAG ($tag_ver) != mobile/android/app/build.gradle.kts versionName ($android_ver)"
+            exit 1
+          fi
+          VERSION="$android_ver" python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          ffi_path = Path("crates/wetube-android-ffi/Cargo.toml")
+          package = tomllib.loads(ffi_path.read_text())["package"]
+          assert package["version"] == version, f"Version mismatch in {ffi_path}: {package['version']} != {version}"
+          lock = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          matches = [p["version"] for p in lock if p["name"] == package["name"] and "source" not in p]
+          assert matches == [version], f"Lockfile mismatch for {package['name']}: {matches}"
+          PY
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$android_ver" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: check
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
+  publish:
+    needs: [check, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: staging
+          merge-multiple: false
+
+      - name: Verify and collect exactly 4 Android APKs
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path
+
+          v = os.environ["VERSION"]
+          root = Path("staging")
+          expected = {
+              f"WeTubeStream-{v}-android-{abi}.apk"
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")
+          }
+          assert set(p.name for p in root.iterdir()) == {"android-apks"}, "Unexpected or missing Android artifact group"
+          files = list((root / "android-apks").iterdir())
+          assert {p.name for p in files} == expected, "Unexpected or missing Android APKs"
+          dist = Path("dist")
+          dist.mkdir()
+          for p in files:
+              assert p.is_file() and not p.is_symlink() and p.stat().st_size > 0, f"Invalid APK: {p}"
+              shutil.copy2(p, dist / p.name)
+          assert len(list(dist.iterdir())) == 4, "Expected exactly 4 Android APKs"
+          PY
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          ls -l
+          sha256sum -- * > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 4
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: "dist/*"
+
+      - name: Publish mobile release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          pre=()
+          expect_pre="false"
+          case "$VERSION" in
+            *-*)
+              pre=(--prerelease)
+              expect_pre="true"
+              ;;
+          esac
+          notes_file=".github/release-notes/$TAG.md"
+          notes=(--generate-notes)
+          if [ -f "$notes_file" ]; then
+            notes=(--notes-file "$notes_file")
+          fi
+          if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$state" != "true" ]; then
+              echo "::error::release $TAG is already published; its files can't be replaced"
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+            if [ -f "$notes_file" ]; then
+              gh release edit "$TAG" --notes-file "$notes_file"
+            fi
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag "${pre[@]}" \
+              --title "WeTube Stream Android $VERSION" "${notes[@]}"
+          fi
+
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > actual-assets.txt
+          (cd dist && printf '%s\n' *) | LC_ALL=C sort > expected-assets.txt
+          diff -u expected-assets.txt actual-assets.txt
+          test "$(wc -l < actual-assets.txt)" -eq 5
+
+          if [ "$expect_pre" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease \
+              --title "WeTube Stream Android $VERSION"
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false \
+              --title "WeTube Stream Android $VERSION"
+          fi
+
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          test "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = "$expect_pre"
+
+          {
+            echo "### Mobile Release $TAG published (prerelease=$expect_pre)"
+            echo
+            echo "All 5 mobile release assets verified and published."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

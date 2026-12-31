@@ -54,18 +54,53 @@ export function fmtDate(iso, locale) {
   }
 }
 
-/** Turns a release (GitHub API shape) into resolved package rows. */
-export function resolvePackages(release) {
-  const v = String(release.tag_name || '').replace(/^v/, '');
-  const assets = release.assets || [];
+/** Strips `desktop-v`, `mobile-v`, `android-v`, or `v` prefix from a release tag. */
+export function stripTagPrefix(tag) {
+  return String(tag || '').trim().replace(/^(?:(?:desktop|mobile|android)-)?v/i, '');
+}
+
+export function isDesktopRelease(release) {
+  const tag = String(release?.tag_name || '').trim().toLowerCase();
+  if (/^(?:mobile|android)-v\d/.test(tag)) return false;
+  if (/^desktop-v\d/.test(tag)) return true;
+  if (!/^v\d/.test(tag)) return false;
+  const assets = release?.assets || [];
+  if (!assets.length) return true;
+  return assets.some((a) => a?.name && !a.name.endsWith('.apk') && a.name !== 'SHA256SUMS.txt');
+}
+
+export function isMobileRelease(release) {
+  const tag = String(release?.tag_name || '').trim().toLowerCase();
+  if (/^desktop-v\d/.test(tag)) return false;
+  if (/^(?:mobile|android)-v\d/.test(tag)) return true;
+  if (!/^v\d/.test(tag)) return false;
+  const assets = release?.assets || [];
+  if (!assets.length) return true;
+  return assets.some((a) => a?.name && a.name.endsWith('.apk'));
+}
+
+export function pickDesktopRelease(releases) {
+  return (releases || []).find(isDesktopRelease) || releases?.[0] || null;
+}
+
+export function pickMobileRelease(releases) {
+  return (releases || []).find(isMobileRelease) || releases?.[0] || null;
+}
+
+/** Turns a single release (GitHub API shape) into resolved package rows. */
+export function resolvePackages(release, onlyOses = null) {
+  const v = stripTagPrefix(release?.tag_name);
+  const assets = release?.assets || [];
   const byName = new Map(assets.map((a) => [a.name, a]));
   const rows = [];
   for (const p of PKGS) {
+    if (onlyOses && !onlyOses.has(p.os)) continue;
     const name = p.file(v);
     const a = byName.get(name);
     if (assets.length && !a) continue; // listed assets are the truth when we have them
     rows.push({
       ...p,
+      tag: release.tag_name,
       name,
       size: a?.size || 0,
       sha: a?.digest ? String(a.digest).replace(/^sha256:/, '') : '',
@@ -73,6 +108,15 @@ export function resolvePackages(release) {
     });
   }
   return rows;
+}
+
+/** Resolves Desktop rows from the latest desktop release and Android rows from the latest mobile release. */
+export function resolvePlatformPackages(releases) {
+  const desktopRel = pickDesktopRelease(releases);
+  const mobileRel = pickMobileRelease(releases);
+  const desktopRows = desktopRel ? resolvePackages(desktopRel, new Set(['windows', 'macos', 'linux'])) : [];
+  const mobileRows = mobileRel ? resolvePackages(mobileRel, new Set(['android'])) : [];
+  return [...desktopRows, ...mobileRows];
 }
 
 const OS_ICON = { windows: 'i-windows', macos: 'i-mac', linux: 'i-linux', android: 'i-android' };
@@ -107,15 +151,24 @@ export function cleanBody(body) {
   return String(body || '').replace(/^\s*#{1,3}\s*WeTube Stream[^\n]*\n+/i, '');
 }
 
+/** Optional platform chip for split desktop/mobile release tags. */
+export function releaseTrackChip(tag) {
+  const lower = String(tag || '').trim().toLowerCase();
+  if (/^desktop-v\d/.test(lower)) return `<span class="chip"><i></i>Desktop</span>`;
+  if (/^(?:mobile|android)-v\d/.test(lower)) return `<span class="chip"><i></i>Android</span>`;
+  return '';
+}
+
 /** Changelog list: newest open, the rest collapsed. */
 export function renderChangelog(t, releases, renderMd, locale, max = 6) {
   return releases
     .slice(0, max)
     .map((r, i) => {
       const date = fmtDate(r.published_at, locale);
+      const track = releaseTrackChip(r.tag_name);
       const pre = r.prerelease ? `<span class="chip chip--warn"><i></i>${esc(t.cl.pre)}</span>` : '';
       const link = `<a class="btn btn--ghost btn--sm" href="${esc(r.html_url || `${REPO_URL}/releases/tag/${r.tag_name}`)}" rel="noopener">${icon('i-github', 'ico--fill')} ${esc(t.cl.onGithub)}</a>`;
-      const head = `<span class="tagname">${esc(r.tag_name)}</span>${pre}<span class="date">${esc(date)}</span>`;
+      const head = `<span class="tagname">${esc(r.tag_name)}</span>${track}${pre}<span class="date">${esc(date)}</span>`;
       const body = `<div class="rel-body">${renderMd(cleanBody(r.body))}</div>`;
       return i === 0
         ? `<article class="rel" id="rel-latest"><div class="rel-bar">${head}<span class="grow"></span>${link}</div>${body}</article>`

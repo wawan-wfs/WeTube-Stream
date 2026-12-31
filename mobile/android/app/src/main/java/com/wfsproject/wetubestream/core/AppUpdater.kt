@@ -90,6 +90,32 @@ class AppUpdater(
         private const val KEY_SKIPPED_TAG = "skipped_tag"
         private const val KEY_AUTO_DOWNLOAD_UPDATES = "auto_download_updates"
 
+        internal fun stripReleasePrefix(raw: String): String {
+            val s = raw.trim()
+            val lower = s.lowercase()
+            for (prefix in listOf("desktop-v", "mobile-v", "android-v")) {
+                if (lower.startsWith(prefix)) {
+                    return s.substring(prefix.length).trimStart('v', 'V')
+                }
+            }
+            return s.trimStart('v', 'V')
+        }
+
+        internal fun isMobileTag(tag: String): Boolean {
+            val lower = tag.trim().lowercase()
+            if (lower.startsWith("desktop-v")) return false
+            if (lower.startsWith("mobile-v")) {
+                return lower.removePrefix("mobile-v").firstOrNull()?.isDigit() == true
+            }
+            if (lower.startsWith("android-v")) {
+                return lower.removePrefix("android-v").firstOrNull()?.isDigit() == true
+            }
+            return lower.startsWith("v") && lower.drop(1).firstOrNull()?.isDigit() == true
+        }
+
+        internal fun isPreReleaseTag(tag: String): Boolean =
+            stripReleasePrefix(tag).contains('-')
+
         internal fun compareVersions(a: String, b: String): Int {
             val pa = parseVersion(a)
             val pb = parseVersion(b)
@@ -101,7 +127,7 @@ class AppUpdater(
         }
 
         private fun parseVersion(raw: String): LongArray {
-            val clean = raw.trim().trimStart('v', 'V')
+            val clean = stripReleasePrefix(raw)
             val dash = clean.indexOf('-')
             val core = if (dash >= 0) clean.substring(0, dash) else clean
             val pre = (if (dash >= 0) clean.substring(dash + 1) else "").lowercase()
@@ -347,6 +373,9 @@ class AppUpdater(
     val devicePrimaryAbi: String
         get() = Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() } ?: "universal"
 
+    fun effectiveVersion(fallback: String = ""): String =
+        installedVersion.ifBlank { fallback }
+
     fun autoCheckIfEnabled(currentVersion: String) {
         if (autoChecked) return
         autoChecked = true
@@ -488,7 +517,7 @@ class AppUpdater(
     }
 
     private fun fetchLatestRelease(currentVersion: String): Result<Pair<String?, AndroidReleaseInfo?>> = runCatching {
-        val apiUrl = URL("https://api.github.com/repos/$REPO/releases?per_page=15")
+        val apiUrl = URL("https://api.github.com/repos/$REPO/releases?per_page=20")
         val conn = (apiUrl.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
@@ -520,6 +549,19 @@ class AppUpdater(
             val obj = el as? JsonObject ?: continue
             if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) continue
             val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!isMobileTag(tag)) continue
+            val assetsArr = obj["assets"] as? JsonArray
+            val isExplicitMobile = tag.lowercase().let {
+                it.startsWith("mobile-v") || it.startsWith("android-v")
+            }
+            if (!isExplicitMobile && assetsArr != null && assetsArr.isNotEmpty()) {
+                val hasApk = assetsArr.any { assetEl ->
+                    (assetEl as? JsonObject)
+                        ?.get("name")?.jsonPrimitive?.contentOrNull
+                        ?.endsWith(".apk", ignoreCase = true) == true
+                }
+                if (!hasApk) continue
+            }
             if (bestTag == null || compareVersions(tag, bestTag) > 0) {
                 bestTag = tag
                 bestObj = obj
@@ -606,8 +648,9 @@ class AppUpdater(
             )
         }
             .distinctBy { it.tag }
+            .filter { isMobileTag(it.tag) }
             .sortedWith { a, b -> compareVersions(b.tag, a.tag) }
-            .take(5)
+            .take(10)
             .toList()
 
         for (entry in entries) {
@@ -618,6 +661,10 @@ class AppUpdater(
             val hrefRegex = Regex("""href="(/${Regex.escape(REPO)}/releases/download/${Regex.escape(entry.tag)}/([^"/?#]+))"""")
             val filenames = hrefRegex.findAll(html).map { it.groupValues[2] }.distinct().toList()
             if (filenames.isEmpty()) continue
+            val isExplicitMobile = entry.tag.lowercase().let {
+                it.startsWith("mobile-v") || it.startsWith("android-v")
+            }
+            if (!isExplicitMobile && filenames.none { it.endsWith(".apk", ignoreCase = true) }) continue
 
             if (compareVersions(entry.tag, currentVersion) <= 0) {
                 return entry.tag to null
@@ -652,7 +699,7 @@ class AppUpdater(
                 name = entry.title.ifBlank { entry.tag },
                 notes = entry.notes,
                 pageUrl = "$REPO_URL/releases/tag/$encodedTag",
-                prerelease = entry.tag.contains('-'),
+                prerelease = isPreReleaseTag(entry.tag),
                 asset = picked,
                 publishedAtMs = entry.updatedMs
             )

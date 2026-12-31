@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.wfsproject.wetubestream.core.ChannelItem
 import com.wfsproject.wetubestream.core.PlaylistItem
+import com.wfsproject.wetubestream.core.SearchSuggestionDto
 import com.wfsproject.wetubestream.core.VideoItem
 import com.wfsproject.wetubestream.core.WeTubeRepository
 import com.wfsproject.wetubestream.core.YouTubeUrlHelpers
@@ -157,7 +159,7 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     var query by state::query
     var submitted by state::submitted
-    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suggestions by remember { mutableStateOf<List<SearchSuggestionDto>>(emptyList()) }
     var searchHistory by remember { mutableStateOf<List<String>>(emptyList()) }
     var channels by state::channels
     var playlists by state::playlists
@@ -335,7 +337,7 @@ fun SearchScreen(
     LaunchedEffect(query) {
         if (query != submitted) {
             delay(180)
-            WeTubeRepository.getSuggestions(query).onSuccess {
+            WeTubeRepository.getSuggestionsDetailed(query).onSuccess {
                 suggestions = it
             }
         }
@@ -584,18 +586,18 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { submit(sug) }
+                                .clickable { submit(sug.text) }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                Icons.Default.History,
+                                if (sug.isHistory) Icons.Default.History else Icons.Default.Search,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.width(14.dp))
-                            Text(sug, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { query = sug }) {
+                            Text(sug.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { query = sug.text }) {
                                 Icon(
                                     Icons.Default.NorthWest,
                                     contentDescription = tr("topbar.search_placeholder"),

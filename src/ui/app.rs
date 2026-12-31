@@ -191,6 +191,33 @@ pub fn is_shorts_active(cx: &App) -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_watch_active(cx: &App) -> bool {
+    cx.try_global::<AppHandle>()
+        .and_then(|h| h.0.upgrade())
+        .is_some_and(|app| matches!(app.read(cx).route, Route::Watch { .. }))
+}
+
+fn play_autoplay_candidate(v: crate::api::types::VideoItem, cx: &mut App) {
+    if is_watch_active(cx)
+        && let Some(w) = main_window(cx)
+    {
+        let next_id = v.id.clone();
+        let _ = w.update(cx, |_, window, cx| {
+            navigate_direct(
+                Route::Watch {
+                    id: next_id,
+                    playlist: None,
+                    start: None,
+                },
+                window,
+                cx,
+            );
+        });
+    } else {
+        player(cx).update(cx, |p, cx| p.play(v, None, cx));
+    }
+}
+
 /// Returns the main desktop window handle (excluding PiP), even when unfocused or minimized.
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let pip = crate::ui::pip::handle(cx);
@@ -367,14 +394,22 @@ pub fn select_autoplay_next(
 
 pub fn play_next(window: &mut Window, cx: &mut App) {
     let p = player(cx);
-    let (pos, len) = {
+    let (pos, len, cur_id) = {
         let pl = p.read(cx);
-        (pl.queue_pos, pl.queue.len())
+        (
+            pl.queue_pos,
+            pl.queue.len(),
+            pl.video.as_ref().map(|v| v.id.clone()),
+        )
     };
     if let Some(i) = pos.filter(|i| i + 1 < len) {
         p.update(cx, |p, cx| p.play_queue_index(i + 1, cx));
         return;
     }
+    p.update(cx, |p, _| {
+        p.queue.clear();
+        p.queue_pos = None;
+    });
     if let Some(v) = cx.default_global::<AutoplayNext>().0.clone() {
         navigate_direct(
             Route::Watch {
@@ -385,6 +420,41 @@ pub fn play_next(window: &mut Window, cx: &mut App) {
             window,
             cx,
         );
+        return;
+    }
+    if let Some(cid) = cur_id.filter(|id| !id.starts_with("local:")) {
+        let recent = recent_autoplay_ids(cx);
+        cx.spawn(async move |cx| {
+            let watch_res = blocking(move || innertube::watch_next(&cid, None)).await;
+            cx.update(|cx| {
+                let s = store::settings_snapshot();
+                let cur_now = player(cx)
+                    .read(cx)
+                    .video
+                    .as_ref()
+                    .map(|v| v.id.clone())
+                    .unwrap_or_default();
+                let cand = watch_res
+                    .ok()
+                    .and_then(|w| select_autoplay_next(&w.related, &cur_now, &recent, &s));
+                if let Some(v) = cand
+                    && let Some(w) = main_window(cx)
+                {
+                    let _ = w.update(cx, |_, window, cx| {
+                        navigate_direct(
+                            Route::Watch {
+                                id: v.id,
+                                playlist: None,
+                                start: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -7025,7 +7095,6 @@ impl AppView {
         }
         if let Some(v) = next {
             toast(cx, format!("Up next: {}", v.title));
-            let next_id = v.id.clone();
             let expected_ended = ended_id.clone();
             cx.spawn(async move |_, cx| {
                 cx.background_executor()
@@ -7035,18 +7104,8 @@ impl AppView {
                     let pl = player(cx).read(cx);
                     let same_ended = pl.eof
                         && pl.video.as_ref().map(|x| x.id.as_str()) == expected_ended.as_deref();
-                    if same_ended && let Some(w) = main_window(cx) {
-                        let _ = w.update(cx, |_, window, cx| {
-                            navigate_direct(
-                                Route::Watch {
-                                    id: next_id,
-                                    playlist: None,
-                                    start: None,
-                                },
-                                window,
-                                cx,
-                            );
-                        });
+                    if same_ended {
+                        play_autoplay_candidate(v, cx);
                     }
                 });
             })
@@ -7082,19 +7141,7 @@ impl AppView {
                         .and_then(|w| select_autoplay_next(&w.related, &cur_id, &recent, &s_now));
                     if let Some(v) = cand {
                         toast(cx, format!("Up next: {}", v.title));
-                        if let Some(w) = main_window(cx) {
-                            let _ = w.update(cx, |_, window, cx| {
-                                navigate_direct(
-                                    Route::Watch {
-                                        id: v.id,
-                                        playlist: None,
-                                        start: None,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
+                        play_autoplay_candidate(v, cx);
                     } else if s_now.exit_fullscreen_at_end
                         && cx.global::<UiState>().fullscreen
                         && let Some(w) = main_window(cx)

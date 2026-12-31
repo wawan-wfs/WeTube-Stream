@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +66,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -975,8 +979,33 @@ fun ShortsScreen(
 
     if (showCommentsSheet) {
         val sheetMaxH = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(220.dp, 380.dp)
-        ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        val commentsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val commentsListState = rememberLazyListState()
+        var replyTarget by remember(commentsVideoId) { mutableStateOf<CommentDto?>(null) }
+        var repliesByComment by remember(commentsVideoId) { mutableStateOf<Map<String, List<CommentDto>>>(emptyMap()) }
+        var canComment by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            WeTubeRepository.getAuthStatus().onSuccess { canComment = it.signedIn || (it.webConnected && !it.webExpired) }
+        }
+        LaunchedEffect(replyTarget?.id) {
+            val targetId = replyTarget?.id ?: return@LaunchedEffect
+            val idx = comments.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                runCatching { commentsListState.animateScrollToItem(idx) }
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showCommentsSheet = false },
+            sheetState = commentsSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     "${tr("shorts.comments")} • $commentsVideoTitle",
                     style = MaterialTheme.typography.titleMedium,
@@ -985,14 +1014,6 @@ fun ShortsScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                CommentComposer(
-                    videoId = commentsVideoId,
-                    commentsToken = commentsToken,
-                    replyTo = null,
-                    tr = tr,
-                    onCancelReply = {},
-                    onPosted = { posted, _ -> comments = listOf(posted) + comments }
-                )
                 if (commentsLoading && comments.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -1015,30 +1036,91 @@ fun ShortsScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = commentsListState,
                         modifier = Modifier.fillMaxWidth().heightIn(max = sheetMaxH),
                         contentPadding = PaddingValues(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(comments, key = { it.id }) { c ->
-                            Row(verticalAlignment = Alignment.Top) {
-                                ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 28.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (c.isPinned) {
-                                            Icon(Icons.Default.PushPin, contentDescription = tr("mobile.pinned"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.Top) {
+                                    ChannelAvatar(name = c.author, avatarUrl = c.authorAvatar, size = 28.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (c.isPinned) {
+                                                Icon(Icons.Default.PushPin, contentDescription = tr("mobile.pinned"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                                            }
+                                            Text(
+                                                "${c.author} • ${c.published}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            if (c.hearted) {
+                                                Icon(Icons.Default.Favorite, contentDescription = tr("mobile.hearted"), tint = Color(0xFFFF3366), modifier = Modifier.size(12.dp))
+                                            }
                                         }
-                                        Text(
-                                            "${c.author} • ${c.published}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (c.isCreator) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                        if (c.hearted) {
-                                            Icon(Icons.Default.Favorite, contentDescription = tr("mobile.hearted"), tint = Color(0xFFFF3366), modifier = Modifier.size(12.dp))
+                                        Text(c.text, fontSize = 13.sp)
+                                        if (canComment && !c.pageToken.isNullOrBlank()) {
+                                            Text(
+                                                tr("mobile.comment_reply"),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(top = 4.dp).clickable {
+                                                    replyTarget = if (replyTarget?.id == c.id) null else c
+                                                }
+                                            )
                                         }
                                     }
-                                    Text(c.text, fontSize = 13.sp)
+                                }
+                                if (replyTarget?.id == c.id) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 38.dp, top = 8.dp)
+                                    ) {
+                                        CommentComposer(
+                                            videoId = commentsVideoId,
+                                            commentsToken = commentsToken,
+                                            replyTo = c,
+                                            tr = tr,
+                                            onCancelReply = { replyTarget = null },
+                                            onPosted = { posted, replyToId ->
+                                                val keyId = replyToId ?: c.id
+                                                repliesByComment = repliesByComment + (keyId to ((repliesByComment[keyId] ?: emptyList()) + posted))
+                                                replyTarget = null
+                                            },
+                                            autoFocus = true,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                repliesByComment[c.id]?.let { reps ->
+                                    Column(
+                                        modifier = Modifier.padding(start = 38.dp, top = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        reps.forEach { r ->
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                ChannelAvatar(name = r.author, avatarUrl = r.authorAvatar, size = 22.dp)
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "${r.author} • ${r.published}",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = if (r.isCreator) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                    Text(r.text, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1094,6 +1176,20 @@ fun ShortsScreen(
                             }
                         }
                     }
+                }
+                if (replyTarget == null) {
+                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                    CommentComposer(
+                        videoId = commentsVideoId,
+                        commentsToken = commentsToken,
+                        replyTo = null,
+                        tr = tr,
+                        onCancelReply = {},
+                        onPosted = { posted, _ ->
+                            comments = listOf(posted) + comments
+                            scope.launch { runCatching { commentsListState.animateScrollToItem(0) } }
+                        }
+                    )
                 }
             }
         }

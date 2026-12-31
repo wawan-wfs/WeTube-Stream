@@ -1027,6 +1027,9 @@ impl Player {
             self.set_paused(false);
             return;
         }
+        // Exhausted queue transitions cleanly into recommended autoplay.
+        self.queue.clear();
+        self.queue_pos = None;
         cx.emit(PlayerEvent::Ended);
     }
 

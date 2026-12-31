@@ -407,13 +407,13 @@ impl HomePage {
         cx.spawn(async move |this, cx| {
             let res = blocking(move || -> anyhow::Result<(Vec<Item>, Option<String>)> {
                 if chip == 0 && crate::api::web::connected() {
-                    // the account's home feed exactly as youtube.com builds it
+                    // the account's home feed + personalized topic chips as youtube.com builds it
                     for _ in 0..2 {
-                        match crate::api::web::home() {
-                            Ok(p) if !p.items.is_empty() => {
+                        match crate::api::web::home_with_chips() {
+                            Ok(hp) if !hp.page.items.is_empty() => {
                                 return Ok((
-                                    freshen(p.items),
-                                    p.continuation.map(|c| format!("{WEB}{c}")),
+                                    freshen(hp.page.items),
+                                    hp.page.continuation.map(|c| format!("{WEB}{c}")),
                                 ));
                             }
                             _ => std::thread::sleep(std::time::Duration::from_millis(400)),
@@ -423,21 +423,21 @@ impl HomePage {
                 if chip == 0 && crate::api::auth::signed_in() {
                     // YouTube's own recommendations for the account (a failed request is
                     // retried once before falling back, so the feed stays personal)
-                    let home = crate::api::auth::home()
+                    let home = crate::api::auth::home_with_chips()
                         .ok()
-                        .filter(|p| !p.items.is_empty())
+                        .filter(|hp| !hp.page.items.is_empty())
                         .or_else(|| {
                             std::thread::sleep(std::time::Duration::from_millis(400));
-                            crate::api::auth::home().ok()
+                            crate::api::auth::home_with_chips().ok()
                         });
-                    if let Some(p) = home
-                        && !p.items.is_empty()
+                    if let Some(hp) = home
+                        && !hp.page.items.is_empty()
                     {
                         // shown as soon as the first page is in; the next page loads
                         // when scrolling, instead of making the start wait for it
                         return Ok((
-                            freshen(p.items),
-                            p.continuation.map(|c| format!("{ACCOUNT}{c}")),
+                            freshen(hp.page.items),
+                            hp.page.continuation.map(|c| format!("{ACCOUNT}{c}")),
                         ));
                     }
                 }
@@ -532,10 +532,23 @@ impl HomePage {
                     }
                     Ok((freshen(out), None))
                 } else {
-                    let (_, chan_id) = EXPLORE
+                    let chips = innertube::active_explore_chips();
+                    let target = chips
                         .get(chip.saturating_sub(1))
                         .ok_or_else(|| anyhow::anyhow!("Invalid category index"))?;
-                    let p = innertube::explore(chan_id)?;
+                    if crate::api::web::connected()
+                        && let Ok(p) = crate::api::web::browse_chip(target)
+                        && !p.items.is_empty()
+                    {
+                        return Ok((p.items, p.continuation.map(|c| format!("{WEB}{c}"))));
+                    }
+                    if crate::api::auth::signed_in()
+                        && let Ok(p) = crate::api::auth::browse_chip(target)
+                        && !p.items.is_empty()
+                    {
+                        return Ok((p.items, p.continuation.map(|c| format!("{ACCOUNT}{c}"))));
+                    }
+                    let p = innertube::browse_chip(target)?;
                     Ok((p.items, p.continuation))
                 }
             })
@@ -713,11 +726,12 @@ impl Render for HomePage {
             })),
         );
         if !s.hide_explore {
-            for (i, (name, _)) in EXPLORE.iter().enumerate() {
+            let dynamic_chips = innertube::active_explore_chips();
+            for (i, hc) in dynamic_chips.into_iter().enumerate() {
                 chips = chips.child(
                     chip(
                         SharedString::from(format!("chip-{i}")),
-                        *name,
+                        SharedString::from(hc.title),
                         self.chip == i + 1,
                         cx,
                     )

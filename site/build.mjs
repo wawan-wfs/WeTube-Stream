@@ -17,8 +17,11 @@ const SITE_URL = (process.env.SITE_URL || 'https://wawan-wfs.github.io/WeTube-St
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
 
 const rank = { alpha: 0, beta: 1, rc: 2 };
+function stripVerPrefix(tag) {
+  return String(tag || '').trim().replace(/^(?:(?:desktop|mobile|android)-)?v/i, '');
+}
 function verKey(tag) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)(\d*))?/i.exec(tag) || [];
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)(\d*))?/i.exec(stripVerPrefix(tag)) || [];
   const pre = m[4] ? (rank[m[4].toLowerCase()] ?? 0) : 9;
   return [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0), pre, Number(m[5] || 0)];
 }
@@ -26,11 +29,13 @@ const cmpVer = (a, b) => {
   const x = verKey(a.tag_name);
   const y = verKey(b.tag_name);
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return y[i] - x[i];
-  return 0;
+  const ta = Date.parse(a.published_at || '') || 0;
+  const tb = Date.parse(b.published_at || '') || 0;
+  return tb - ta;
 };
 
 async function fromApi() {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, {
     headers: {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'wetube-stream-site-build',
@@ -56,10 +61,11 @@ async function fromApi() {
 
 async function fromNotes() {
   const dir = path.join(repoRoot, '.github', 'release-notes');
-  const files = (await readdir(dir)).filter((f) => /^v\d.*\.md$/.test(f));
+  const files = (await readdir(dir)).filter((f) => /^(?:(?:desktop|mobile|android)-)?v\d.*\.md$/i.test(f));
   const list = [];
   for (const f of files) {
     const tag = f.replace(/\.md$/, '');
+    const cleanVer = stripVerPrefix(tag);
     let date = '';
     try {
       date = execFileSync('git', ['log', '-1', '--format=%cI', '--', path.join('.github', 'release-notes', f)], { cwd: repoRoot, encoding: 'utf8' }).trim();
@@ -67,9 +73,9 @@ async function fromNotes() {
     if (!date) date = (await stat(path.join(dir, f))).mtime.toISOString();
     list.push({
       tag_name: tag,
-      name: `WeTube Stream ${tag.slice(1)}`,
+      name: `WeTube Stream ${cleanVer}`,
       body: await readFile(path.join(dir, f), 'utf8'),
-      prerelease: /-/.test(tag),
+      prerelease: /-/.test(cleanVer),
       published_at: date,
       html_url: `https://github.com/${REPO}/releases/tag/${tag}`,
       assets: [],

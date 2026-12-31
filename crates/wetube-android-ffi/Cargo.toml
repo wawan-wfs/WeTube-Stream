@@ -1,6 +1,6 @@
 [package]
 name = "wetube-android-ffi"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 authors = ["WFS Project"]
 description = "JNI bridge exposing wetube-core to the WeTube Stream Android app"

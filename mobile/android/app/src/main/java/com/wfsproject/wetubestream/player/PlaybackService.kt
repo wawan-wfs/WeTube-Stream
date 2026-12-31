@@ -76,18 +76,37 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         builder.removeAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                     }
+                    if (d.canRecoverPlayback()) {
+                        builder.add(Player.COMMAND_PLAY_PAUSE)
+                    }
                 }
                 return builder.build()
             }
 
             override fun isCommandAvailable(command: Int): Boolean {
                 return when (command) {
+                    Player.COMMAND_PLAY_PAUSE ->
+                        (queueDelegate?.canRecoverPlayback() == true) || super.isCommandAvailable(command)
                     Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ->
                         queueDelegate?.hasNext() ?: super.isCommandAvailable(command)
                     Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ->
                         queueDelegate?.hasPrevious() ?: super.isCommandAvailable(command)
                     else -> super.isCommandAvailable(command)
                 }
+            }
+
+            override fun play() {
+                val d = queueDelegate
+                if (d != null && d.onPlayRequested()) return
+                super.play()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady) {
+                    val d = queueDelegate
+                    if (d != null && d.onPlayRequested()) return
+                }
+                super.setPlayWhenReady(playWhenReady)
             }
 
             override fun hasNextMediaItem(): Boolean =
@@ -170,6 +189,8 @@ class PlaybackService : MediaLibraryService() {
         fun hasPrevious(): Boolean
         fun seekToNext()
         fun seekToPrevious()
+        fun canRecoverPlayback(): Boolean = false
+        fun onPlayRequested(): Boolean = false
     }
 
     companion object {

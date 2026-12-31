@@ -66,6 +66,14 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_initCo
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHomeCategories(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    guarded(&mut env, |_| service::get_home_categories())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getHomeFeed(
     mut env: JNIEnv,
     _this: JObject,
@@ -107,6 +115,18 @@ pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSug
 ) -> jstring {
     guarded(&mut env, |env| match get_str(env, query) {
         Ok(q) => service::get_suggestions(&q),
+        Err(e) => service::err_json(e),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_wfsproject_wetubestream_core_NativeBridge_getSuggestionsDetailed(
+    mut env: JNIEnv,
+    _this: JObject,
+    query: JString,
+) -> jstring {
+    guarded(&mut env, |env| match get_str(env, query) {
+        Ok(q) => service::get_suggestions_detailed(&q),
         Err(e) => service::err_json(e),
     })
 }

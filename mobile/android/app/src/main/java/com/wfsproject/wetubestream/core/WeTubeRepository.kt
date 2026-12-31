@@ -132,6 +132,11 @@ object WeTubeRepository {
         unwrap(NativeBridge.initCore(dataDir))
     }
 
+    suspend fun getHomeCategories(): Result<List<CategoryDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.getHomeCategories())
+        }
+
     suspend fun getHomeFeed(
         tabIdx: Int,
         continuation: String = "",
@@ -158,6 +163,15 @@ object WeTubeRepository {
             unwrap(
                 cachedRaw(suggestCache, CachePolicy.feedKey("sug", query.trim().lowercase()), SUGGEST_SPEC, false) {
                     NativeBridge.getSuggestions(query)
+                }
+            )
+        }
+
+    suspend fun getSuggestionsDetailed(query: String): Result<List<SearchSuggestionDto>> =
+        withContext(Dispatchers.IO) {
+            unwrap(
+                cachedRaw(suggestCache, CachePolicy.feedKey("sug_det", query.trim().lowercase()), SUGGEST_SPEC, false) {
+                    NativeBridge.getSuggestionsDetailed(query)
                 }
             )
         }

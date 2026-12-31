@@ -6,11 +6,15 @@ import {
   fmtBytes,
   fmtDate,
   osIcon,
+  pickDesktopRelease,
+  pickMobileRelease,
   recommendedId,
   renderChangelog,
   renderMarkdown,
   renderPanels,
   resolvePackages,
+  resolvePlatformPackages,
+  stripTagPrefix,
 } from './shared.js';
 
 const bootEl = document.getElementById('boot');
@@ -19,7 +23,9 @@ const boot = bootEl ? JSON.parse(bootEl.textContent) : null;
 const CACHE_KEY = 'wetube_stream_releases_v1';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 
-let currentReleases = boot?.latest ? [boot.latest] : [];
+let currentReleases = [boot?.desktopLatest, boot?.mobileLatest, boot?.latest].filter(
+  (r, i, arr) => r && arr.findIndex((x) => x.tag_name === r.tag_name) === i,
+);
 let currentDevice = { os: 'other', arch: 'unknown' };
 
 function readCache() {
@@ -43,14 +49,16 @@ function writeCache(releases) {
 function cmpVer(a, b) {
   const rank = { alpha: 0, beta: 1, rc: 2 };
   const key = (tag) => {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)(\d*))?/i.exec(tag || '') || [];
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)(\d*))?/i.exec(stripTagPrefix(tag)) || [];
     const pre = m[4] ? (rank[m[4].toLowerCase()] ?? 0) : 9;
     return [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0), pre, Number(m[5] || 0)];
   };
   const x = key(a.tag_name);
   const y = key(b.tag_name);
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return y[i] - x[i];
-  return 0;
+  const ta = Date.parse(a.published_at || '') || 0;
+  const tb = Date.parse(b.published_at || '') || 0;
+  return tb - ta;
 }
 
 function webglGpuRenderer() {
@@ -138,16 +146,43 @@ function selectDlTab(os) {
   if (hint) hint.hidden = os !== 'android';
 }
 
+function activeReleaseForOs(os) {
+  if (currentReleases.length) {
+    return os === 'android'
+      ? pickMobileRelease(currentReleases)
+      : pickDesktopRelease(currentReleases);
+  }
+  return os === 'android'
+    ? (boot?.mobileLatest || boot?.latest || null)
+    : (boot?.desktopLatest || boot?.latest || null);
+}
+
 function applyDeviceToUI() {
   if (!boot) return;
   const { os, arch } = currentDevice;
-  const latest = currentReleases[0] || boot.latest;
+  const latest = activeReleaseForOs(os);
   const tag = latest?.tag_name || '';
-  const rows = latest ? resolvePackages(latest) : [];
+  const rows = currentReleases.length
+    ? resolvePlatformPackages(currentReleases)
+    : [
+        ...(boot.desktopLatest ? resolvePackages(boot.desktopLatest, new Set(['windows', 'macos', 'linux'])) : []),
+        ...(boot.mobileLatest ? resolvePackages(boot.mobileLatest, new Set(['android'])) : []),
+        ...(!boot.desktopLatest && !boot.mobileLatest && boot.latest ? resolvePackages(boot.latest) : []),
+      ];
   const recId = recommendedId(os, arch);
   const recPkg = rows.find((r) => r.id === recId);
   const dlText = boot.t.hero.dl[os] || boot.t.hero.dl.other;
   const icoId = osIcon(os);
+
+  for (const el of document.querySelectorAll('.hero-meta [data-ver]')) {
+    if (tag) el.textContent = tag;
+  }
+  for (const el of document.querySelectorAll('.hero-meta [data-rel-kind]')) {
+    if (latest) el.textContent = latest.prerelease ? boot.t.dl.pre : boot.t.dl.stable;
+  }
+  for (const chip of document.querySelectorAll('.hero-meta .chip')) {
+    if (latest) chip.classList.toggle('chip--warn', !!latest.prerelease);
+  }
 
   for (const btn of document.querySelectorAll('[data-dl="auto"]')) {
     const use = btn.querySelector('svg use');
@@ -220,12 +255,19 @@ function applyDeviceToUI() {
 function renderReleaseData(releases, isLive) {
   if (!boot || !releases?.length) return;
   currentReleases = releases;
-  const latest = releases[0];
-  const tag = latest.tag_name || '';
-  const rows = resolvePackages(latest);
+  const desktopLatest = pickDesktopRelease(releases);
+  const mobileLatest = pickMobileRelease(releases);
+  const latest = desktopLatest || mobileLatest || releases[0];
+  const desktopTag = desktopLatest?.tag_name || '';
+  const mobileTag = mobileLatest?.tag_name || '';
+  const verLabel =
+    desktopTag && mobileTag && desktopTag !== mobileTag
+      ? `Desktop ${desktopTag} · Android ${mobileTag}`
+      : latest.tag_name || '';
+  const rows = resolvePlatformPackages(releases);
   const best = getBestIds(currentDevice.os, currentDevice.arch);
 
-  for (const el of document.querySelectorAll('[data-ver]')) el.textContent = tag;
+  for (const el of document.querySelectorAll('.dl-meta [data-ver], [data-ver]')) el.textContent = verLabel;
   for (const el of document.querySelectorAll('[data-rel-kind]')) {
     el.textContent = latest.prerelease ? boot.t.dl.pre : boot.t.dl.stable;
   }
@@ -276,7 +318,7 @@ async function loadLiveReleases() {
     if (Date.now() - (cached.ts || 0) < CACHE_TTL_MS) return;
   }
   try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

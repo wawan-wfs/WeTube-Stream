@@ -1897,8 +1897,11 @@ impl WatchPage {
         let p = pal(cx);
         let cid = c.id.clone();
         let token = c.replies_token.clone();
-        let replies = self.replies.get(&c.id);
         let author_id = c.author_id.clone();
+        let inline_reply = (!is_reply
+            && self.reply_to.as_ref().is_some_and(|(id, _, _)| id == &c.id))
+        .then(|| self.render_comment_box(cx));
+        let replies = self.replies.get(&c.id);
         let mut el = div()
             .flex()
             .gap_4()
@@ -2006,7 +2009,11 @@ impl WatchPage {
                                     d.child(
                                         div()
                                             .id(SharedString::from(format!("cr-reply-{}", c.id)))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_full()
                                             .cursor_pointer()
+                                            .hover(move |s| s.bg(p.hover))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.link)
                                             .child(crate::i18n::t("mobile.comment_reply"))
@@ -2021,6 +2028,18 @@ impl WatchPage {
                                 },
                             ),
                     )
+                    .when_some(inline_reply, |d, box_el| {
+                        d.child(
+                            div()
+                                .mt_2()
+                                .p_3()
+                                .rounded_xl()
+                                .bg(p.surface2)
+                                .border_1()
+                                .border_color(p.accent.opacity(0.45))
+                                .child(box_el),
+                        )
+                    })
                     .when_some(token.filter(|_| !is_reply), |d, tok| {
                         let open = replies.is_some();
                         let cid2 = cid.clone();
@@ -2168,7 +2187,7 @@ impl WatchPage {
         let sort_new = self.comment_sort_new;
         let timed = self.comment_timed;
         let (top, new) = (data.sort_top_token.clone(), data.sort_new_token.clone());
-        let comment_box = self.render_comment_box(cx);
+        let top_comment_box = self.reply_to.is_none().then(|| self.render_comment_box(cx));
         let mut col = div()
             .flex()
             .flex_col()
@@ -2227,7 +2246,7 @@ impl WatchPage {
                             }),
                     ),
             )
-            .child(comment_box);
+            .when_some(top_comment_box, |d, box_el| d.child(box_el));
         if timed {
             // like youtube.com: a comment shows up once the video reaches the moment
             // it's about, the latest one on top

@@ -226,7 +226,7 @@ fun UpdateRequiredScreen(
                 textAlign = TextAlign.Center
             )
             Text(
-                "v${installedVersion.trimStart('v', 'V')}  →  ${release.tag}" +
+                "v${AppUpdater.stripReleasePrefix(installedVersion)}  →  ${release.tag}" +
                     (release.asset?.abiLabel?.let { "  ($it)" } ?: ""),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,

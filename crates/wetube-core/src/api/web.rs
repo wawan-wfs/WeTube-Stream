@@ -82,6 +82,7 @@ pub fn disconnect() {
         save(&s);
     }
     SESSION_EXPIRED.store(false, Ordering::Relaxed);
+    crate::api::innertube::clear_cached_home_chips();
     let _ = reporter().lock().send(Event::Reset);
 }
 
@@ -102,6 +103,7 @@ fn connect(cookies: BTreeMap<String, String>) -> Result<String> {
     });
     save(&s);
     SESSION_EXPIRED.store(false, Ordering::Relaxed);
+    crate::api::innertube::clear_cached_home_chips();
     Ok(name)
 }
 
@@ -226,16 +228,61 @@ fn fetch_account_name_with(cookies: &BTreeMap<String, String>) -> Result<String>
 fn long_videos(p: crate::api::types::Page) -> crate::api::types::Page {
     use crate::api::types::Item;
     let mut seen = std::collections::HashSet::new();
-    crate::api::types::Page {
-        items: p.items.into_iter().filter(|i| matches!(i, Item::Video(v) if !v.is_short && !v.channel_name.is_empty() && seen.insert(v.id.clone()))).collect(),
-        continuation: p.continuation,
+    let cont = p.continuation;
+    let raw_items = p.items;
+    let mut filtered: Vec<Item> = raw_items
+        .iter()
+        .filter(|i| matches!(i, Item::Video(v) if !v.is_short && !v.channel_name.is_empty() && seen.insert(v.id.clone())))
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        seen.clear();
+        filtered = raw_items
+            .into_iter()
+            .filter(|i| matches!(i, Item::Video(v) if !v.is_short && seen.insert(v.id.clone())))
+            .collect();
     }
+    crate::api::types::Page {
+        items: filtered,
+        continuation: cont,
+    }
+}
+
+/// The account's own home feed, the same one youtube.com shows, plus its personalized topic chips.
+pub fn home_with_chips() -> Result<crate::api::types::HomeFeedPage> {
+    let r = web_call("browse", json!({ "browseId": "FEwhat_to_watch" }))?;
+    let chips = crate::api::innertube::extract_home_chips(&r);
+    if !chips.is_empty() {
+        crate::api::innertube::set_cached_home_chips("web", chips.clone());
+    }
+    let page = long_videos(crate::api::innertube::collect_items(&r));
+    Ok(crate::api::types::HomeFeedPage { page, chips })
 }
 
 /// The account's own home feed, the same one youtube.com shows.
 pub fn home() -> Result<crate::api::types::Page> {
-    let r = web_call("browse", json!({ "browseId": "FEwhat_to_watch" }))?;
-    Ok(long_videos(crate::api::innertube::collect_items(&r)))
+    Ok(home_with_chips()?.page)
+}
+
+/// Authenticated browse for personalized Explore / Music / Hype / Gaming feeds.
+pub fn browse(browse_id: &str, params: Option<&str>) -> Result<crate::api::types::Page> {
+    let mut body = json!({ "browseId": browse_id });
+    if let Some(p) = params {
+        body["params"] = json!(p);
+    }
+    let r = web_call("browse", body)?;
+    Ok(crate::api::innertube::collect_items(&r))
+}
+
+/// Loads one of the account's Home filter chips (e.g. Music, Hype, Gaming, Mixes) via cookies.
+pub fn browse_chip(chip: &crate::api::types::HomeChip) -> Result<crate::api::types::Page> {
+    if let Some(tok) = chip.continuation.as_deref() {
+        return browse_continue(tok);
+    }
+    if let Some(bid) = chip.browse_id.as_deref() {
+        return browse(bid, chip.params.as_deref());
+    }
+    Err(anyhow!("Missing chip browse target"))
 }
 
 /// Next page of a feed loaded with the browser session.

@@ -604,6 +604,35 @@ pub fn translations_payload(lang: &str) -> TranslationsPayload {
     }
 }
 
+pub fn home_categories_for(lang: &str) -> Vec<CategoryDto> {
+    [
+        CategoryDto {
+            index: 0,
+            title: i18n::t_for(lang, "home.all").to_string(),
+        },
+        CategoryDto {
+            index: -1,
+            title: i18n::t_for(lang, "home.recent").to_string(),
+        },
+    ]
+    .into_iter()
+    .chain(
+        innertube::active_explore_chips()
+            .into_iter()
+            .enumerate()
+            .map(|(i, chip)| CategoryDto {
+                index: (i + 1) as i32,
+                title: chip.title,
+            }),
+    )
+    .collect()
+}
+
+pub fn get_home_categories() -> String {
+    let s = store::settings_snapshot();
+    ok_json(home_categories_for(&s.ui_language))
+}
+
 pub fn init_core(data_dir: &str) -> String {
     if !data_dir.trim().is_empty() {
         store::set_data_dir(PathBuf::from(data_dir.trim()));
@@ -611,27 +640,7 @@ pub fn init_core(data_dir: &str) -> String {
     store::init();
     let settings = current_settings_dto();
     let i18n_bundle = translations_payload(&settings.ui_language);
-    let categories: Vec<CategoryDto> = [
-        CategoryDto {
-            index: 0,
-            title: i18n::t_for(&settings.ui_language, "home.all").to_string(),
-        },
-        CategoryDto {
-            index: -1,
-            title: i18n::t_for(&settings.ui_language, "home.recent").to_string(),
-        },
-    ]
-    .into_iter()
-    .chain(
-        innertube::EXPLORE
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| CategoryDto {
-                index: (i + 1) as i32,
-                title: (*name).to_string(),
-            }),
-    )
-    .collect();
+    let categories = home_categories_for(&settings.ui_language);
     ok_json(json!({
         "settings": settings,
         "i18n": i18n_bundle,
@@ -943,10 +952,37 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
 
     if tab_idx > 0 {
         let idx = (tab_idx - 1) as usize;
-        let Some((_, chan_id)) = innertube::EXPLORE.get(idx) else {
+        let chips = innertube::active_explore_chips();
+        let Some(chip) = chips.get(idx).cloned() else {
             return err_json("Invalid category index");
         };
-        return match innertube::explore(chan_id) {
+        if web::connected()
+            && let Ok(p) = web::browse_chip(&chip)
+            && !p.items.is_empty()
+        {
+            let (videos, channels, playlists) = split_items(p.items, &s);
+            let next = p.continuation.map(|c| format!("web:{c}"));
+            return ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: next,
+            });
+        }
+        if auth::signed_in()
+            && let Ok(p) = auth::browse_chip(&chip)
+            && !p.items.is_empty()
+        {
+            let (videos, channels, playlists) = split_items(p.items, &s);
+            let next = p.continuation.map(|c| format!("acct:{c}"));
+            return ok_json(FeedPayload {
+                videos,
+                channels,
+                playlists,
+                continuation: next,
+            });
+        }
+        return match innertube::browse_chip(&chip) {
             Ok(p) => {
                 let (videos, channels, playlists) = split_items(p.items, &s);
                 ok_json(FeedPayload {
@@ -961,12 +997,13 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
     }
 
     if web::connected()
-        && let Ok(p) = web::home()
-        && !p.items.is_empty()
+        && let Ok(hp) = web::home_with_chips()
+        && !hp.page.items.is_empty()
     {
-        let (videos, channels, playlists) = split_items(p.items, &s);
+        let (videos, channels, playlists) = split_items(hp.page.items, &s);
         if !videos.is_empty() {
-            let next = p
+            let next = hp
+                .page
                 .continuation
                 .map(|c| format!("web:{c}"))
                 .or_else(|| Some("exp:0:".to_string()));
@@ -980,12 +1017,13 @@ pub fn get_home_feed(tab_idx: i32, continuation: Option<&str>) -> String {
     }
 
     if auth::signed_in()
-        && let Ok(p) = auth::home()
-        && !p.items.is_empty()
+        && let Ok(hp) = auth::home_with_chips()
+        && !hp.page.items.is_empty()
     {
-        let (videos, channels, playlists) = split_items(p.items, &s);
+        let (videos, channels, playlists) = split_items(hp.page.items, &s);
         if !videos.is_empty() {
-            let next = p
+            let next = hp
+                .page
                 .continuation
                 .map(|c| format!("acct:{c}"))
                 .or_else(|| Some("exp:0:".to_string()));
@@ -1213,9 +1251,41 @@ pub fn get_suggestions(query: &str) -> String {
         && let Ok(remote) = innertube::suggestions(q)
     {
         for r in remote {
-            if !out.contains(&r) {
+            if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&r)) {
                 out.push(r);
             }
+        }
+    }
+    out.truncate(10);
+    ok_json(out)
+}
+
+pub fn get_suggestions_detailed(query: &str) -> String {
+    let q = query.trim();
+    let hist = store::search_history(q, 5);
+    let mut out: Vec<SearchSuggestion> = hist
+        .into_iter()
+        .map(|text| SearchSuggestion {
+            text,
+            is_history: true,
+        })
+        .collect();
+    if !q.is_empty()
+        && let Ok(remote) = innertube::suggestions(q)
+    {
+        let all_hist = store::search_history(q, 50);
+        for r in remote {
+            if out
+                .iter()
+                .any(|existing| existing.text.eq_ignore_ascii_case(&r))
+            {
+                continue;
+            }
+            let in_history = all_hist.iter().any(|h| h.eq_ignore_ascii_case(&r));
+            out.push(SearchSuggestion {
+                text: r,
+                is_history: in_history,
+            });
         }
     }
     out.truncate(10);
@@ -3696,5 +3766,28 @@ mod tests {
         assert_eq!(updated["data"]["original_audio"], false);
 
         store::update_settings(|s| *s = prev.as_ref().clone());
+    }
+
+    #[test]
+    fn home_categories_include_hype_and_detailed_suggestions_mark_history() {
+        let _guard = SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_test_dir();
+
+        let cats: Value = serde_json::from_str(&get_home_categories()).unwrap();
+        assert_eq!(cats["ok"], true);
+        let arr = cats["data"].as_array().unwrap();
+        assert!(arr.iter().any(|c| c["title"] == "Hype"));
+
+        let q = "uniq_karaoke_hist_query";
+        store::search_history_add(q);
+        let detailed: Value = serde_json::from_str(&get_suggestions_detailed("")).unwrap();
+        assert_eq!(detailed["ok"], true);
+        let items = detailed["data"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|item| item["text"] == q && item["is_history"] == true)
+        );
+        let _ = remove_search_history(q);
     }
 }

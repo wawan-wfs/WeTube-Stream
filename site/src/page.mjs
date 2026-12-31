@@ -1,4 +1,21 @@
-import { esc, icon, osIcon, OS_ORDER, PKGS, REPO, REPO_URL, fmtDate, renderPanels, renderChangelog, renderMarkdown, resolvePackages } from './assets/shared.js';
+import {
+  esc,
+  icon,
+  osIcon,
+  OS_ORDER,
+  PKGS,
+  REPO,
+  REPO_URL,
+  fmtDate,
+  pickDesktopRelease,
+  pickMobileRelease,
+  renderPanels,
+  renderChangelog,
+  renderMarkdown,
+  resolvePackages,
+  resolvePlatformPackages,
+  stripTagPrefix,
+} from './assets/shared.js';
 
 const SPRITE = `<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
 <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11.5m0 0 4.5-4.5M12 15l-4.5-4.5M4.5 20h15"/></symbol>
@@ -48,18 +65,31 @@ const frame = (kind, inner, extra = '') => `<div class="frame frame--${kind}"${e
 const ticks = (list) => `<ul class="ticks">${list.map((x) => `<li>${icon('i-check')}<span>${esc(x)}</span></li>`).join('')}</ul>`;
 
 export function sigOf(rel) {
-  const r = rel[0];
-  return r ? `${r.tag_name}|${r.published_at || ''}|${(r.assets || []).length}|${(r.body || '').length}|${rel.length}` : '';
+  const d = pickDesktopRelease(rel);
+  const m = pickMobileRelease(rel);
+  return (rel || [])
+    .slice(0, 3)
+    .map((r) => `${r.tag_name}|${r.published_at || ''}|${(r.assets || []).length}`)
+    .concat([d?.tag_name || '', m?.tag_name || '', String(rel?.length || 0)])
+    .join(';');
 }
 
 export function renderPage({ t, p, lang, siteUrl, rel, year, googleVerification, imgs, imgVer = '', dims = {} }) {
   IMG_V = imgVer;
   SHOT_MAP = dims;
   const hasImg = (n) => !imgs || imgs.has(n);
-  const latest = rel[0];
+  const desktopLatest = pickDesktopRelease(rel);
+  const mobileLatest = pickMobileRelease(rel);
+  const latest = desktopLatest || mobileLatest || rel[0];
   const tag = latest?.tag_name || 'v1.0.0';
-  const version = tag.replace(/^v/, '');
-  const rows = latest ? resolvePackages(latest) : [];
+  const desktopTag = desktopLatest?.tag_name || '';
+  const mobileTag = mobileLatest?.tag_name || '';
+  const dlTag =
+    desktopTag && mobileTag && desktopTag !== mobileTag
+      ? `Desktop ${desktopTag} · Android ${mobileTag}`
+      : tag;
+  const version = stripTagPrefix(tag);
+  const rows = rel?.length ? resolvePlatformPackages(rel) : [];
   const defaultBest = new Set(PKGS.filter((x) => x.best).map((x) => x.id));
   const pageUrl = `${siteUrl}${lang === 'en' ? '' : 'id/'}`;
   const altEn = `${siteUrl}`;
@@ -152,25 +182,30 @@ export function renderPage({ t, p, lang, siteUrl, rel, year, googleVerification,
     ],
   };
 
-  const boot = {
-    lang,
-    locale: t.locale,
-    repo: REPO,
-    sig: sigOf(rel),
-    latest: latest
+  const packRel = (r) =>
+    r
       ? {
-          tag_name: latest.tag_name,
-          prerelease: !!latest.prerelease,
-          published_at: latest.published_at || '',
-          html_url: latest.html_url || `${REPO_URL}/releases/tag/${tag}`,
-          assets: (latest.assets || []).map((a) => ({
+          tag_name: r.tag_name,
+          prerelease: !!r.prerelease,
+          published_at: r.published_at || '',
+          html_url: r.html_url || `${REPO_URL}/releases/tag/${r.tag_name}`,
+          assets: (r.assets || []).map((a) => ({
             name: a.name,
             size: a.size || 0,
             digest: a.digest || '',
             browser_download_url: a.browser_download_url || '',
           })),
         }
-      : null,
+      : null;
+
+  const boot = {
+    lang,
+    locale: t.locale,
+    repo: REPO,
+    sig: sigOf(rel),
+    latest: packRel(latest),
+    desktopLatest: packRel(desktopLatest),
+    mobileLatest: packRel(mobileLatest),
     t: { hero: t.hero, dl: t.dl, pkg: t.pkg, cl: t.cl },
     pkgs: PKGS.map((x) => ({ id: x.id, os: x.os })),
   };
@@ -434,7 +469,7 @@ ${SPRITE}
     <div class="dl-top rv">
       <div class="sec-head" style="margin:0"><h2>${esc(t.dl.h)}</h2><p>${esc(t.dl.p)}</p></div>
       <div class="dl-meta">
-        <span class="chip${latest?.prerelease ? ' chip--warn' : ''}"><i></i><span data-ver>${esc(tag)}</span> · <span data-rel-kind>${esc(latest?.prerelease ? t.dl.pre : t.dl.stable)}</span></span>
+        <span class="chip${latest?.prerelease ? ' chip--warn' : ''}"><i></i><span data-ver>${esc(dlTag)}</span> · <span data-rel-kind>${esc(latest?.prerelease ? t.dl.pre : t.dl.stable)}</span></span>
         ${publishedLabel ? `<span>${esc(t.dl.published)} <span data-pub>${esc(publishedLabel)}</span></span>` : ''}
         <a href="${REPO_URL}/releases" rel="noopener">${esc(t.dl.allReleases)}</a>
       </div>

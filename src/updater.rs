@@ -60,8 +60,54 @@ pub fn current_version() -> &'static str {
 
 /// (major, minor, patch, stage, stage number). A plain release ranks above any
 /// alpha / beta / rc of the same number.
+fn strip_release_prefix(v: &str) -> &str {
+    let s = v.trim();
+    for prefix in ["desktop-v", "mobile-v", "android-v"] {
+        if let Some(rest) = s.get(prefix.len()..)
+            && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            return rest.trim_start_matches(['v', 'V']);
+        }
+    }
+    s.trim_start_matches(['v', 'V'])
+}
+
+/// Returns whether a GitHub release tag targets the desktop app (`desktop-v*` or legacy `v<digit>*`).
+pub fn is_desktop_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    if lower.starts_with("mobile-v") || lower.starts_with("android-v") {
+        return false;
+    }
+    if let Some(rest) = lower.strip_prefix("desktop-v") {
+        return rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+    }
+    lower
+        .strip_prefix('v')
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit())
+}
+
+fn has_desktop_files(files: &[String]) -> bool {
+    files
+        .iter()
+        .any(|name| !name.ends_with(".apk") && name != "SHA256SUMS.txt")
+}
+
+fn has_desktop_assets_json(release: &Value) -> bool {
+    let Some(assets) = release.get("assets").and_then(Value::as_array) else {
+        return true;
+    };
+    if assets.is_empty() {
+        return true;
+    }
+    assets
+        .iter()
+        .filter_map(|a| a.get("name").and_then(Value::as_str))
+        .any(|name| !name.ends_with(".apk") && name != "SHA256SUMS.txt")
+}
+
 fn parse_version(v: &str) -> (u64, u64, u64, u32, u64) {
-    let v = v.trim().trim_start_matches(['v', 'V']);
+    let v = strip_release_prefix(v);
     let (core, pre) = v.split_once('-').unwrap_or((v, ""));
     let mut n = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
     let (a, b, c) = (
@@ -362,8 +408,9 @@ fn parse_sha256sums(text: &str) -> std::collections::HashMap<String, String> {
 fn check_via_web_feed() -> Result<CheckOutcome> {
     let atom = http::get_text(&format!("{REPO_URL}/releases.atom"))?;
     let mut entries = parse_releases_atom(&atom);
+    entries.retain(|entry| is_desktop_tag(&entry.tag));
     entries.sort_by_key(|a| std::cmp::Reverse(parse_version(&a.tag)));
-    for entry in entries.into_iter().take(5) {
+    for entry in entries.into_iter().take(10) {
         let Ok(html) = http::get_text(&format!(
             "{REPO_URL}/releases/expanded_assets/{}",
             entry.tag
@@ -371,7 +418,10 @@ fn check_via_web_feed() -> Result<CheckOutcome> {
             continue;
         };
         let files = parse_expanded_assets(&html, &entry.tag);
-        if files.is_empty() {
+        if files.is_empty()
+            || (!entry.tag.to_ascii_lowercase().starts_with("desktop-v")
+                && !has_desktop_files(&files))
+        {
             continue;
         }
         if !is_newer(&entry.tag, current_version()) {
@@ -408,7 +458,7 @@ fn check_via_web_feed() -> Result<CheckOutcome> {
                 entry.title
             },
             page: format!("{REPO_URL}/releases/tag/{}", entry.tag),
-            prerelease: entry.tag.contains('-'),
+            prerelease: strip_release_prefix(&entry.tag).contains('-'),
             tag: entry.tag,
             notes: entry.notes,
             asset: pick_asset(&assets),
@@ -423,7 +473,7 @@ pub fn check_with_latest() -> Result<CheckOutcome> {
         "Updates are disabled until the official WeTube Stream repository is configured"
     );
     let v = match http::get_json(&format!(
-        "https://api.github.com/repos/{REPO}/releases?per_page=15"
+        "https://api.github.com/repos/{REPO}/releases?per_page=20"
     )) {
         Ok(v) => v,
         Err(e) => {
@@ -442,7 +492,16 @@ pub fn check_with_latest() -> Result<CheckOutcome> {
     let newest = list
         .iter()
         .filter(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
-        .filter_map(|r| Some((r.get("tag_name")?.as_str()?.to_string(), r)))
+        .filter_map(|r| {
+            let tag = r.get("tag_name")?.as_str()?;
+            if !is_desktop_tag(tag) {
+                return None;
+            }
+            if !tag.to_ascii_lowercase().starts_with("desktop-v") && !has_desktop_assets_json(r) {
+                return None;
+            }
+            Some((tag.to_string(), r))
+        })
         .max_by(|a, b| parse_version(&a.0).cmp(&parse_version(&b.0)));
     let Some((tag, r)) = newest else {
         return Ok(CheckOutcome::UpToDate(None));
@@ -1051,5 +1110,18 @@ mod tests {
             Some(hex_b.to_ascii_lowercase().as_str())
         );
         assert!(!map.contains_key("bad.exe"));
+    }
+
+    #[test]
+    fn desktop_tag_filter_and_version_parse_ignore_mobile_releases() {
+        assert!(super::is_desktop_tag("desktop-v1.1.0"));
+        assert!(super::is_desktop_tag("desktop-v1.1.0-rc1"));
+        assert!(super::is_desktop_tag("v1.0.0"));
+        assert!(!super::is_desktop_tag("mobile-v2.0.0"));
+        assert!(!super::is_desktop_tag("android-v2.0.0"));
+        assert!(super::is_newer("desktop-v1.1.0", "1.0.0"));
+        assert!(!super::is_newer("desktop-v1.0.0", "1.0.0"));
+        assert!(!super::strip_release_prefix("desktop-v1.0.0").contains('-'));
+        assert!(super::strip_release_prefix("desktop-v1.1.0-beta1").contains('-'));
     }
 }

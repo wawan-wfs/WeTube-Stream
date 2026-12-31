@@ -67,6 +67,27 @@ pub struct Page {
     pub continuation: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct HomeChip {
+    pub title: String,
+    pub continuation: Option<String>,
+    pub browse_id: Option<String>,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HomeFeedPage {
+    pub page: Page,
+    pub chips: Vec<HomeChip>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SearchSuggestion {
+    pub text: String,
+    pub is_history: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Chapter {
     pub title: String,
