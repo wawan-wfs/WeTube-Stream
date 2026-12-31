@@ -104,9 +104,13 @@ jobs:
               f"WeTubeStream-{v}-android-{abi}.apk"
               for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")
           }
-          assert set(p.name for p in root.iterdir()) == {"android-apks"}, "Unexpected or missing Android artifact group"
-          files = list((root / "android-apks").iterdir())
-          assert {p.name for p in files} == expected, "Unexpected or missing Android APKs"
+          subdir = root / "android-apks"
+          if subdir.is_dir():
+              assert set(p.name for p in root.iterdir()) == {"android-apks"}, f"Unexpected artifact dirs: {[p.name for p in root.iterdir()]}"
+              files = list(subdir.iterdir())
+          else:
+              files = list(root.iterdir())
+          assert {p.name for p in files} == expected, f"Unexpected or missing Android APKs: {[p.name for p in files]}"
           dist = Path("dist")
           dist.mkdir()
           for p in files:
