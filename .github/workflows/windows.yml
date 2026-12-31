@@ -11,7 +11,7 @@ on:
         description: "Also build the installer and the zip"
         type: boolean
         default: false
-  # release.yml builds the release packages with this
+  # release-desktop.yml builds the release packages with this
   workflow_call:
     inputs:
       package:
@@ -22,10 +22,6 @@ permissions:
   contents: read
 
 env:
-  # libmpv from shinchiro's mpv builds, pinned to one release and checked against
-  # its SHA-256, so a release always ships the same, known libmpv
-  MPV_URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
-  MPV_SHA256: 273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452
   # libmpv links against vulkan-1.dll, which PCs without a Vulkan GPU driver
   # (e.g. Intel HD 4000) don't have; the app ships the Khronos loader, built
   # here from a pinned tag, and loads it only when Windows has none
@@ -33,7 +29,21 @@ env:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            cmake_arch: x64
+            mpv_url: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+            mpv_sha256: 273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452
+          - arch: arm64
+            os: windows-11-arm
+            cmake_arch: ARM64
+            mpv_url: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-aarch64-20261111-git-bcde6b93cc.7z
+            mpv_sha256: a42c1cebf7366a957c7c321a20df414b80d4a55bbc65ded032d78b749c8d6445
     steps:
       - uses: actions/checkout@v5
 
@@ -42,8 +52,11 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: win-${{ matrix.arch }}
 
       - name: Format & Clippy
+        if: matrix.arch == 'x64'
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --exclude wetube-android-ffi --no-deps --all-targets --locked -- -D warnings
@@ -60,10 +73,17 @@ jobs:
       - name: Get libmpv
         if: inputs.package
         shell: pwsh
+        env:
+          MPV_URL: ${{ matrix.mpv_url }}
+          MPV_SHA256: ${{ matrix.mpv_sha256 }}
         run: |
           Invoke-WebRequest -Uri $env:MPV_URL -OutFile mpv.7z
           $hash = (Get-FileHash mpv.7z -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne $env:MPV_SHA256) { throw "libmpv archive checksum mismatch: $hash" }
+          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
+            choco install 7zip -y --no-progress | Out-Null
+            $env:Path = "$env:ProgramFiles\7-Zip;$env:Path"
+          }
           New-Item -ItemType Directory -Force third_party/mpv | Out-Null
           7z e -y mpv.7z libmpv-2.dll -othird_party/mpv | Out-Null
           Get-Item third_party/mpv/libmpv-2.dll
@@ -73,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           git clone --quiet --depth 1 --branch $env:VULKAN_LOADER_TAG https://github.com/KhronosGroup/Vulkan-Loader.git vulkan-loader
-          cmake -S vulkan-loader -B vulkan-loader/build -A x64 -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF -D CMAKE_BUILD_TYPE=Release
+          cmake -S vulkan-loader -B vulkan-loader/build -A ${{ matrix.cmake_arch }} -D UPDATE_DEPS=ON -D BUILD_TESTS=OFF -D CMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build vulkan-loader/build --config Release --target vulkan
           if ($LASTEXITCODE -ne 0) { throw "Vulkan loader build failed" }
@@ -107,11 +127,11 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress | Out-Null
           }
-          & $iscc /Q "/DAppVersion=$version" installer\wetube-stream.iss
+          & $iscc /Q "/DAppVersion=$version" "/DArch=${{ matrix.arch }}" installer\wetube-stream.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
           # zip: the app and libmpv, to run without installing
-          $name = "WeTubeStream-$version-windows-x64-portable"
+          $name = "WeTubeStream-$version-windows-${{ matrix.arch }}-portable"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
           Copy-Item target/release/wetube-stream.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
           New-Item -ItemType Directory -Force "dist/$name/vulkan" | Out-Null
@@ -124,7 +144,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: inputs.package
         with:
-          name: windows-x64
+          name: windows-${{ matrix.arch }}
           path: |
             dist/*-setup.exe
             dist/*.zip

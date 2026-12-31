@@ -180,16 +180,29 @@ fn pick_asset_for(assets: &[Value], os: &str, arch: &str, portable: bool) -> Opt
     };
     match os {
         "windows" => {
+            let arch_tok = if arch == "aarch64" { "arm64" } else { "x64" };
+            let is_win_portable_arch = |n: &str| {
+                n.contains("windows")
+                    && n.contains(arch_tok)
+                    && n.ends_with(".zip")
+                    && n.contains("portable")
+            };
+            let is_win_setup_arch =
+                |n: &str| n.contains(arch_tok) && n.ends_with(".exe") && n.contains("setup");
             let is_win_portable =
                 |n: &str| n.contains("windows") && n.ends_with(".zip") && n.contains("portable");
             let is_win_zip = |n: &str| n.contains("windows") && n.ends_with(".zip");
             let is_win_setup = |n: &str| n.ends_with(".exe") && n.contains("setup");
             if portable {
-                find(&is_win_portable)
+                find(&is_win_portable_arch)
+                    .or_else(|| find(&is_win_setup_arch))
+                    .or_else(|| find(&is_win_portable))
                     .or_else(|| find(&is_win_zip))
                     .or_else(|| find(&is_win_setup))
             } else {
-                find(&is_win_setup)
+                find(&is_win_setup_arch)
+                    .or_else(|| find(&is_win_portable_arch))
+                    .or_else(|| find(&is_win_setup))
                     .or_else(|| find(&is_win_portable))
                     .or_else(|| find(&is_win_zip))
             }

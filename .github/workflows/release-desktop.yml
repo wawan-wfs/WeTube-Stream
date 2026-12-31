@@ -2,7 +2,7 @@ name: Release Desktop
 
 # Builds Windows, macOS, and Linux desktop packages on GitHub's runners, stages
 # them on a draft release with SHA256SUMS.txt and signed build provenance
-# attestations, verifies all 11 uploaded assets, then publishes automatically
+# attestations, verifies all 13 uploaded assets, then publishes automatically
 # (keeping pre-release versions marked as Pre-release).
 #
 # Start it by pushing a desktop tag:
@@ -96,7 +96,7 @@ jobs:
           path: staging
           merge-multiple: false
 
-      - name: Verify and collect exactly 10 standalone desktop packages
+      - name: Verify and collect exactly 12 standalone desktop packages
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
@@ -111,6 +111,10 @@ jobs:
               "windows-x64": {
                   f"WeTubeStream-{v}-windows-x64-setup.exe",
                   f"WeTubeStream-{v}-windows-x64-portable.zip",
+              },
+              "windows-arm64": {
+                  f"WeTubeStream-{v}-windows-arm64-setup.exe",
+                  f"WeTubeStream-{v}-windows-arm64-portable.zip",
               },
               "linux-x86_64": {
                   f"WeTubeStream-{v}-linux-x86_64-portable.tar.gz",
@@ -138,7 +142,7 @@ jobs:
                   out = dist / p.name
                   assert not out.exists(), f"Duplicate package: {p.name}"
                   shutil.copy2(p, out)
-          assert len(list(dist.iterdir())) == 10, "Expected exactly 10 desktop packages"
+          assert len(list(dist.iterdir())) == 12, "Expected exactly 12 desktop packages"
           PY
 
       - name: Checksums
@@ -146,7 +150,7 @@ jobs:
         run: |
           ls -l
           sha256sum -- * > SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq 10
+          test "$(wc -l < SHA256SUMS.txt)" -eq 12
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -193,7 +197,7 @@ jobs:
           gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > actual-assets.txt
           (cd dist && printf '%s\n' *) | LC_ALL=C sort > expected-assets.txt
           diff -u expected-assets.txt actual-assets.txt
-          test "$(wc -l < actual-assets.txt)" -eq 11
+          test "$(wc -l < actual-assets.txt)" -eq 13
 
           if [ "$expect_pre" = "true" ]; then
             gh release edit "$TAG" --draft=false --prerelease \
@@ -209,7 +213,7 @@ jobs:
           {
             echo "### Desktop Release $TAG published (prerelease=$expect_pre)"
             echo
-            echo "All 11 desktop release assets verified and published."
+            echo "All 13 desktop release assets verified and published."
             echo
             echo '```'
             cat dist/SHA256SUMS.txt

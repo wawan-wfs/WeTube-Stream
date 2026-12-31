@@ -12,11 +12,13 @@ Independent **Desktop** release (`desktop-v1.1.0`) for **Windows**, **Linux**, a
 
 ---
 
-### Downloads (10 Desktop Packages + `SHA256SUMS.txt`)
+### Downloads (12 Desktop Packages + `SHA256SUMS.txt`)
 | Platform | Package File | Type |
 |---|---|---|
 | Windows x64 | `WeTubeStream-1.1.0-windows-x64-setup.exe` | Installer (recommended) |
 | Windows x64 | `WeTubeStream-1.1.0-windows-x64-portable.zip` | Portable ZIP |
+| Windows ARM64 | `WeTubeStream-1.1.0-windows-arm64-setup.exe` | Installer (ARM64) |
+| Windows ARM64 | `WeTubeStream-1.1.0-windows-arm64-portable.zip` | Portable ZIP (ARM64) |
 | Linux x64 | `WeTubeStream-1.1.0-linux-x86_64.AppImage` | AppImage (universal Linux) |
 | Linux x64 | `wetube-stream_1.1.0_amd64.deb` | Debian / Ubuntu package |
 | Linux x64 | `wetube-stream-1.1.0.x86_64.rpm` | Fedora / RHEL / openSUSE package |

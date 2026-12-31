@@ -282,8 +282,10 @@ export default {
     androidHint: 'Not sure which APK? Most phones made after 2016 use arm64-v8a. Pick universal if you are unsure.',
   },
   pkg: {
-    'win-setup': { title: 'Installer', desc: 'Recommended. Adds Start menu shortcuts, the wetube-stream:// link handler and in-app updates.' },
-    'win-portable': { title: 'Portable ZIP', desc: 'Unzip anywhere and run. No installation, nothing written outside its own folder.' },
+    'win-setup': { title: 'Installer (x64)', desc: 'Recommended for Intel/AMD PCs. Adds Start menu shortcuts, the wetube-stream:// link handler and in-app updates.' },
+    'win-portable': { title: 'Portable ZIP (x64)', desc: 'Unzip anywhere and run on Intel/AMD PCs. No installation, nothing written outside its own folder.' },
+    'win-arm-setup': { title: 'Installer (ARM64)', desc: 'Native build for Windows on ARM PCs (Snapdragon X / Surface). Adds Start menu shortcuts and in-app updates.' },
+    'win-arm-portable': { title: 'Portable ZIP (ARM64)', desc: 'Unzip anywhere and run natively on Windows on ARM PCs.' },
     'mac-arm-dmg': { title: 'Apple Silicon DMG', desc: 'For Macs with M1, M2, M3 or M4 chips. Drag to Applications.' },
     'mac-x64-dmg': { title: 'Intel DMG', desc: 'For Intel-based Macs. Drag to Applications.' },
     'mac-arm-zip': { title: 'Apple Silicon portable', desc: 'Zipped .app for Apple Silicon.' },

@@ -6,8 +6,10 @@ export const REPO_URL = `https://github.com/${REPO}`;
 
 /** One row per downloadable file; `file(v)` is the exact asset name the release workflow publishes. */
 export const PKGS = [
-  { os: 'windows', id: 'win-setup', best: true, file: (v) => `WeTubeStream-${v}-windows-x64-setup.exe` },
-  { os: 'windows', id: 'win-portable', file: (v) => `WeTubeStream-${v}-windows-x64-portable.zip` },
+  { os: 'windows', id: 'win-setup', best: true, arch: 'x64', file: (v) => `WeTubeStream-${v}-windows-x64-setup.exe` },
+  { os: 'windows', id: 'win-portable', arch: 'x64', file: (v) => `WeTubeStream-${v}-windows-x64-portable.zip` },
+  { os: 'windows', id: 'win-arm-setup', arch: 'arm64', file: (v) => `WeTubeStream-${v}-windows-arm64-setup.exe` },
+  { os: 'windows', id: 'win-arm-portable', arch: 'arm64', file: (v) => `WeTubeStream-${v}-windows-arm64-portable.zip` },
   { os: 'macos', id: 'mac-arm-dmg', best: true, arch: 'arm64', file: (v) => `WeTubeStream-${v}-macos-arm64.dmg` },
   { os: 'macos', id: 'mac-x64-dmg', arch: 'x64', file: (v) => `WeTubeStream-${v}-macos-x86_64.dmg` },
   { os: 'macos', id: 'mac-arm-zip', arch: 'arm64', file: (v) => `WeTubeStream-${v}-macos-arm64-portable.zip` },
@@ -25,7 +27,7 @@ export const OS_ORDER = ['windows', 'macos', 'linux', 'android'];
 
 /** Which package is the best default for a detected platform. */
 export function recommendedId(os, arch) {
-  if (os === 'windows') return 'win-setup';
+  if (os === 'windows') return arch === 'arm64' ? 'win-arm-setup' : 'win-setup';
   if (os === 'linux') return 'linux-appimage';
   if (os === 'macos') return arch === 'x64' ? 'mac-x64-dmg' : 'mac-arm-dmg';
   if (os === 'android') return arch === 'x64' ? 'and-x64' : arch === 'arm32' ? 'and-v7' : 'and-arm64';

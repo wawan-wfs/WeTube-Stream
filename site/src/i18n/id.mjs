@@ -282,8 +282,10 @@ export default {
     androidHint: 'Bingung memilih APK? Kebanyakan HP keluaran setelah 2016 memakai arm64-v8a. Pilih universal jika ragu.',
   },
   pkg: {
-    'win-setup': { title: 'Installer', desc: 'Disarankan. Menambah pintasan Start menu, penangan tautan wetube-stream://, dan pembaruan di dalam aplikasi.' },
-    'win-portable': { title: 'ZIP portabel', desc: 'Ekstrak di mana saja lalu jalankan. Tanpa instalasi, tidak menulis di luar foldernya sendiri.' },
+    'win-setup': { title: 'Installer (x64)', desc: 'Disarankan untuk PC Intel/AMD. Menambah pintasan Start menu, penangan tautan wetube-stream://, dan pembaruan di dalam aplikasi.' },
+    'win-portable': { title: 'ZIP portabel (x64)', desc: 'Ekstrak di mana saja lalu jalankan di PC Intel/AMD. Tanpa instalasi, tidak menulis di luar foldernya sendiri.' },
+    'win-arm-setup': { title: 'Installer (ARM64)', desc: 'Build native untuk PC Windows on ARM (Snapdragon X / Surface). Menambah pintasan Start menu dan pembaruan di dalam aplikasi.' },
+    'win-arm-portable': { title: 'ZIP portabel (ARM64)', desc: 'Ekstrak di mana saja lalu jalankan secara native di PC Windows on ARM.' },
     'mac-arm-dmg': { title: 'DMG Apple Silicon', desc: 'Untuk Mac dengan chip M1, M2, M3, atau M4. Seret ke Applications.' },
     'mac-x64-dmg': { title: 'DMG Intel', desc: 'Untuk Mac berbasis Intel. Seret ke Applications.' },
     'mac-arm-zip': { title: 'Portabel Apple Silicon', desc: 'Berkas .app terkompresi untuk Apple Silicon.' },

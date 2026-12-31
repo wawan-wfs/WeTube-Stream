@@ -6,6 +6,9 @@
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #define AppName "WeTube Stream"
 #define AppExe "wetube-stream.exe"
 #define Root ".."
@@ -27,7 +30,7 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#Root}\dist
-OutputBaseFilename=WeTubeStream-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=WeTubeStream-{#AppVersion}-windows-{#Arch}-setup
 SetupIconFile={#Root}\assets\wetube-stream.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
@@ -35,8 +38,13 @@ LicenseFile={#Root}\LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 CloseApplications=yes
 RestartApplications=yes
